@@ -42,13 +42,14 @@ A request belongs to one person, and so does every alert about it.
 | Scan failing · Scan working again | everyone with an open request in that event |
 | New event on a site | everyone on the team |
 | Summary | each person, with their own requests only |
-| No tickets yet · Reservation not confirmed · Take it off | the person who bought those tickets |
+| No tickets yet · Reservation not confirmed · Double sale risk | the person who bought those tickets |
 | Command answers · Test | whoever sent it |
 
 **Your tickets' alerts come from your own PCs.** The tickets you bought, their listings and
 reservations are yours alone (a teammate's PC cannot read them), so these three are worked out only
-on a PC where **you** are signed in, every 10 minutes after it syncs. If all of your PCs are off,
-they wait until one is on.
+on a PC where **you** are signed in: the first two every 10 minutes after it syncs, the double sale risk
+every 30 seconds. If all of your PCs are off, they wait until one is on (the app still shows the double
+sale risk the moment you open it).
 
 **Sent once, whichever PC scanned.** Any PC may run the scan. Before alerting, the PC records the new
 status in the shared database; if another PC recorded the same change a moment earlier, it stays
@@ -109,9 +110,9 @@ notification, their mute and their quiet hours all apply.
 | **New event on a site** | the new-event check finds an unseen event | on | on | 4 | the event | — |
 | **A sector with no seats now has some** | a sweep finds a sector that was empty and is on sale, and nobody has a request in it | on | on | 5 (max) | the event | — |
 | **Message from a teammate** | a teammate typed one and pressed send | on | on | 4 | the event, when the message is about one | — |
-| **No tickets yet** | a ticket you bought still has no PDF (or a mobile transfer is not received) 7 days, and again 2 days, before its event | on | on | 4 (5 when some are listed or sold) | — | — |
+| **No tickets yet** | a ticket you bought still has no PDF (or a mobile transfer is not received) 7 days, and again 2 days, before its event | on | on | 4 | — | — |
 | **Reservation not confirmed** | a reservation you marked is still not confirmed 48 hours later | on | on | 4 | the listing | Viagogo listing (phone) |
-| **Take it off** | a ticket you sold is still on another active listing | on | on | 5 (max) | the listing | Viagogo listing(s) (phone) |
+| 🚨 **Double sale risk** | a ticket you sold (or maybe sold) is still on another active listing: **every minute** until it is off | always | always | 5 (max), the only alert of yours that goes through mute and quiet hours | the listing | Viagogo listing · Taken off (phone) |
 | **Summary** | after every auto-check, or once a day | off | on | 2 | seat map² | — |
 | Command answer | you sent a phone command | — | always | 3 (4 if failed) | — | — |
 | Test | you pressed a Test button | once | once | 3 | — | — |
@@ -122,7 +123,8 @@ notification still opens the map.
 ² Only when every open request belongs to one event.
 
 Every row with on/off in the Desktop and Phone columns has its own switch in
-**Settings → Notifications**. The defaults are shown above.
+**Settings → Notifications**. The defaults are shown above. **Double sale risk** has none: it is always
+on, on every PC signed in as you (even one set to Silent) and on your phone.
 
 ---
 
@@ -329,8 +331,10 @@ Attach the PDF, or tap Received for a mobile transfer, on the lot in the app.
 | Title | When | Phone priority |
 |---|---|---|
 | **No tickets yet** | none of the missing tickets is on sale yet | 4 |
-| **Listed, no tickets yet** | some of them are on an active listing | 5 |
-| **Sold, no tickets yet** | some of them are sold, or held for a buyer (reserved) | 5 |
+| **Listed, no tickets yet** | some of them are on an active listing | 4 |
+| **Sold, no tickets yet** | some of them are sold, or held for a buyer (reserved) | 4 |
+
+(The top priority, 5, is the double sale risk's alone among the alerts about your tickets.)
 
 - **What counts:** the tickets of your lots with no PDF yet, and mobile transfers not received. Not
   the ones sold outside viagogo. A frozen lot (from before PDFs were kept) never counts. A lot with no
@@ -357,22 +361,43 @@ Reserved 2 days ago, still not confirmed. Check viagogo's email or My Sales, the
 
 Tapping it, or **Viagogo listing** on the phone, opens the listing on my.viagogo.com.
 
-### Take it off
+### 🚨 Double sale risk
 
-**When:** a ticket you sold (by a viagogo sale, or outside viagogo) is still on **another** active
-listing: another market, or a second listing of the same seats. It could sell twice. One notification
-per event, a line per ticket; each ticket and listing is told once. Nothing after the event.
+The highest alert Seat Tracker has. **When:** a ticket of a lot of tickets, before its event, is still
+on an active listing it did not sell from, and
+
+- **sold**: a sale took it (viagogo's, read on My Sales, or a **StubHub** one recorded by hand in the
+  app or the popup), a confirmed reservation holds it, or it sold outside viagogo; or
+- **maybe sold**: a sale of one of its listings has not said which tickets it took (fewer tickets name
+  it than it sold, after that listing's confirmed reservations): every unsold ticket of that listing may
+  be one. Once it is known which sold, the others drop out.
+
+A PC first matches a viagogo sale to its tickets by its Seats (`1-4`, in its row), the app's own rule,
+so the alarm does not wait for the app to be opened. A counted lot (no tickets yet) names no tickets
+and is not watched.
 
 ```
-Take it off · 1 ticket
-Albania - Serbia
-W105 row 5 seat 1: sold (sale 656096343), still on listing 13990000002 (Active)
-Take it off that listing on viagogo, or it can sell twice.
+DOUBLE SALE RISK · take it off StubHub
+Albania - Serbia · Tue 1 Dec 20:45
+StubHub listing 4455667 (Active) still has:
+W105 row 5 seat 1: sold on viagogo (sale 656096343)
+Take it off StubHub now, then Done in the app or the popup (or Taken off here). This comes every minute until then.
 ```
 
-- Tapping it opens that listing (your listings page when there are several).
-- Only tickets whose sale says which ones it took: a sale that never said is no guess here. The app's
-  **Take it off** list in Inventory shows the same tickets.
+- **Every minute**, one push per listing to take down, from whichever PC of yours claims that minute
+  (never two). ntfy priority 5 with 🚨‼️. It goes through **mute and quiet hours** and has no switch.
+- **On every PC signed in as you**, even one set to Silent: a pop-up that stays until clicked, again
+  every minute with an **alarm sound**; a red **!!** on the toolbar icon (over every other badge); a red
+  banner on top of the popup and of the site sidebar (whose folded tab turns red), with **Done**.
+- **One row in your alerts** (the app's Inbox) per incident; the repeats are pushes and pop-ups only.
+- **Buttons on the phone:** **Viagogo listing** (when the listing to take down is viagogo's; a StubHub
+  one is named by its number) and **Taken off**, which sends `off listing=<id>` to your command topic:
+  a PC signed in as you then does Done. Needs your command topic.
+- **It stops** once the tickets are off that listing in Seat Tracker (**Done** in the app or the popup,
+  or **Taken off**), once a PC reads the viagogo listing as ended, or once you end or lower the StubHub
+  listing in the app. Nothing after the event.
+- The app shows the very same list: a red strip on every screen, a red count on Inventory, buzzing and
+  sound every minute while it is open.
 
 ### Summary
 
@@ -424,8 +449,12 @@ long as it lasts. If you want a regular reminder of everything, turn on **Summar
 auto-check, or once a day).
 
 **The alerts about your tickets go out once each**: **No tickets yet** once at 7 days and once at 2
-days, **Reservation not confirmed** once per reservation, **Take it off** once per ticket and listing.
-They are never repeated, whichever of your PCs is on; each one is remembered for 60 days.
+days, **Reservation not confirmed** once per reservation. They are never repeated, whichever of your
+PCs is on; each one is remembered for 60 days.
+
+**Except the double sale risk, which repeats every minute** until the tickets are off the listing: one
+push a minute from one PC (the minute is claimed in the database, so two PCs never both send it), and a
+pop-up with the alarm sound on every PC of yours.
 
 ---
 

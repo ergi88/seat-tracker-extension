@@ -192,6 +192,7 @@ const Commands = (() => {
     'set poll=5 newevents=30 (shared) · set together=on warn=2 opts=3 notify=on summary=off|every|daily quiet=on cooldown=10 confirm=on buttons=on',
     'set event=1 poll=2 · set event=1 poll=0 · set event=1 poll=default   (auto-check for one event)',
     'mute 60 · unmute',
+    'off listing=sh:123456    the double-sale alarm\'s Taken off: its tickets come off that listing (a PC signed in as you)',
     '',
     'Requests and #numbers are your own. event= is optional when only one event has your open requests.',
     'Links: spaces → +, names with spaces → _, never & or #'
@@ -490,8 +491,28 @@ const Commands = (() => {
     async unmute(c) {
       await setSnooze(c.uid, 0);
       return { title: 'Unmuted', message: 'Your alerts are on again.', tags: ['bell'] };
+    },
+
+    /* The double-sale alarm's Taken off button: the tickets at risk on that
+     * listing come off it, as Done in the app. Your tickets are yours alone,
+     * so a PC signed in as you runs it (pollOwn, below). */
+    async off(c) {
+      const m = await fresh();
+      if (c.uid !== m.meId) return fail('A PC signed in as someone else got this: tap Done in the app instead.');
+      const id = String(c.args.listing || c.bare[0] || '').trim();
+      if (!id) return fail('Say which listing: off listing=<its ID>');
+      const T = SK.ticketAlerts;
+      const items = T.takeOff({
+        purchases: m.purchases, tickets: m.tickets, links: m.ticketLinks, listings: m.listings, sales: m.sales,
+        reservations: m.reservations, events: m.events, me: c.uid, now: Date.now()
+      }).filter(a => String(a.listing.id).toLowerCase() === id.toLowerCase());
+      if (!items.length) return { title: 'Nothing to take off', message: `No ticket of yours is at risk on listing ${id} any more.`, tags: ['white_check_mark'] };
+      const n = await takenOff(items[0].listing.id, items.map(a => a.ticket.id), c.uid);
+      return { title: `Taken off · ${U.plural(n, 'ticket')}`, message: `${T.listingName(items[0].listing)}: the alarm stops for ${n === 1 ? 'it' : 'them'}.`, tags: ['white_check_mark'] };
     }
   };
+  /* "off" needs your own tickets: only a PC signed in as you runs it */
+  const ownOnly = text => parse(text).verb === 'off';
 
   async function flag(c, done) {
     const m = await fresh();
@@ -591,6 +612,32 @@ const Commands = (() => {
 
   let polling = false;
 
+  /* a topic's commands of the last 10 minutes, oldest first */
+  async function readTopic(cfg, nowS) {
+    const res = await fetch(`${cfg.ntfyServer}/${encodeURIComponent(cfg.cmdTopic)}/json?poll=1&since=${nowS - MAX_AGE_S}`, { cache: 'no-store' });
+    if (!res.ok) throw new Error('ntfy HTTP ' + res.status);
+    return (await res.text()).split('\n').filter(Boolean)
+      .map(l => { try { return JSON.parse(l); } catch (e) { return null; } })
+      .filter(x => x && x.event === 'message' && x.id && nowS - (x.time || nowS) <= MAX_AGE_S)
+      .sort((a, b) => (a.time || 0) - (b.time || 0))
+      .slice(0, MAX_PER_TOPIC);
+  }
+
+  /* While the double-sale alarm is on, every PC signed in as you reads your
+   * own topic for its "off" (Taken off): your tickets are yours alone, so the
+   * PC holding the commands lease may not be able to see them. */
+  async function pollOwn(m) {
+    const cfg = m.settingsFor(m.meId);
+    if (!cfg.cmdTopic || !vitalState(m, m.meId).tickets) return;
+    const nowS = Math.floor(Date.now() / 1000);
+    let msgs = [];
+    try { msgs = (await readTopic(cfg, nowS)).filter(x => ownOnly(x.message || '')); } catch (e) { return; }
+    for (const msg of msgs) {
+      if (!(await Remote.markHandled(msg.id, m.meId))) continue;
+      await Notify.reply(await run(msg.message || '', m.meId), m.meId);
+    }
+  }
+
   /* one PC reads every user's shortcuts topic; the lease moves if it goes offline */
   async function poll() {
     if (polling) return;
@@ -598,6 +645,7 @@ const Commands = (() => {
     try {
       const m = await model();
       if (!m.meId) return;
+      try { await pollOwn(m); } catch (e) { /* next tick */ }
       const topics = Object.keys(m.profiles)
         .map(uid => ({ uid, cfg: m.settingsFor(uid) }))
         .filter(x => x.cfg.cmdTopic);
@@ -608,18 +656,13 @@ const Commands = (() => {
       for (const { uid, cfg } of topics) {
         let msgs = [];
         try {
-          const res = await fetch(`${cfg.ntfyServer}/${encodeURIComponent(cfg.cmdTopic)}/json?poll=1&since=${nowS - MAX_AGE_S}`, { cache: 'no-store' });
-          if (!res.ok) throw new Error('ntfy HTTP ' + res.status);
-          msgs = (await res.text()).split('\n').filter(Boolean)
-            .map(l => { try { return JSON.parse(l); } catch (e) { return null; } })
-            .filter(x => x && x.event === 'message' && x.id && nowS - (x.time || nowS) <= MAX_AGE_S)
-            .sort((a, b) => (a.time || 0) - (b.time || 0))
-            .slice(0, MAX_PER_TOPIC);
+          msgs = await readTopic(cfg, nowS);
         } catch (e) {
           await setMeta({ lastError: 'shortcuts topic: ' + (e.message || e) });
           continue;
         }
         for (const msg of msgs) {
+          if (ownOnly(msg.message || '')) continue;                    // a PC signed in as its sender runs it (pollOwn)
           if (!(await Remote.markHandled(msg.id, uid))) continue;      // already run (here or on another PC)
           const answer = await run(msg.message || '', uid);
           await Notify.reply(answer, uid);

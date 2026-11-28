@@ -32,6 +32,10 @@ const Remote = (() => {
   });
 
   const numOr = v => (v === null || v === undefined || v === '' ? null : Number(v));
+  /* a listing or sale is StubHub's when it says so (or, before the schema re-run, by its "sh:" ID) */
+  const marketOf = (market, id) => (market === 'stubhub' || /^sh:/i.test(String(id || '')) ? 'stubhub' : 'viagogo');
+  /* the team's prices are viagogo's (schema.sql team_prices) */
+  const teamPrice = (m, r) => { if (marketOf(r.market, r.listing_id) === 'viagogo') m.teamPrices[r.listing_id] = toTeamPrice(r); };
 
   const toListing = r => ({
     id: r.listing_id, userId: r.user_id, eventKey: r.event_key || null, sectorId: r.sector_id || null, vgEventId: r.vg_event_id || '',
@@ -45,17 +49,20 @@ const Remote = (() => {
     /* what these tickets cost you, typed on the listing: beats the site's price */
     buyPrice: numOr(r.buy_price), buyCurrency: r.buy_currency || 'ALL',
     /* viagogo's PreDelivered: tickets uploaded (null: not read yet, or a database without the column) */
-    uploaded: r.uploaded === true ? true : r.uploaded === false ? false : null
+    uploaded: r.uploaded === true ? true : r.uploaded === false ? false : null,
+    /* viagogo (read here), or StubHub (typed by hand in the app, "sh:<number>") */
+    market: marketOf(r.market, r.listing_id)
   });
 
-  /* one sale from My Sales (owner-only rows) */
+  /* one sale from My Sales (owner-only rows), or a StubHub one typed in the app */
   const toSale = r => ({
     id: r.sale_id, userId: r.user_id, eventKey: r.event_key || null, sectorId: r.sector_id || null,
     vgEventId: r.vg_event_id || '', listingId: r.listing_id || null, title: r.title || '', when: r.event_when || '',
     venue: r.venue || '', section: r.section || '', row: r.row_label || '', seats: r.seats || '', tickets: numOr(r.tickets),
     currency: r.currency || 'USD', amount: numOr(r.amount), status: r.status || '',
     soldOn: r.sold_on ? String(r.sold_on).slice(0, 10) : '',
-    buyPrice: numOr(r.buy_price), buyCurrency: r.buy_currency || 'ALL', seenAt: time(r.seen_at)
+    buyPrice: numOr(r.buy_price), buyCurrency: r.buy_currency || 'ALL', seenAt: time(r.seen_at),
+    market: marketOf(r.market, r.sale_id)
   });
 
   /* viagogo's "just sold" toast, as a sell page showed it (the team's) */
@@ -433,7 +440,7 @@ const Remote = (() => {
       out = await post(rows.map(r => { const x = Object.assign({}, r); delete x.uploaded; return x; }));
     }
     await mutateMirror(m => {
-      for (const r of out || []) { m.listings[r.listing_id] = toListing(r); m.teamPrices[r.listing_id] = toTeamPrice(r); }
+      for (const r of out || []) { m.listings[r.listing_id] = toListing(r); teamPrice(m, r); }
     });
     return (out || []).length;
   }
@@ -501,17 +508,19 @@ const Remote = (() => {
   async function patchListing(id, changes) {
     const r = first(await Supa.rest('PATCH', `listings?${eq('listing_id', id)}`, { body: changes, prefer: 'return=representation' }));
     if (!r) throw new Error('That listing is no longer saved.');
-    await mutateMirror(m => { m.listings[r.listing_id] = toListing(r); m.teamPrices[r.listing_id] = toTeamPrice(r); });
+    await mutateMirror(m => { m.listings[r.listing_id] = toListing(r); teamPrice(m, r); });
     return toListing(r);
   }
 
-  /* Start again: every listing of this person's, gone. Only their own rows are
-   * reachable at all, so this can never touch a teammate's. */
+  /* Start again: every viagogo listing of this person's, gone (a read of
+   * viagogo saves them again). Only their own rows are reachable at all, so
+   * this can never touch a teammate's; a StubHub one is typed by hand and
+   * nothing could read it back, so it stays. */
   async function deleteListings(userId) {
-    await Supa.rest('DELETE', `listings?${eq('user_id', userId)}`, { prefer: 'return=minimal' });
+    await Supa.rest('DELETE', `listings?${eq('user_id', userId)}&listing_id=not.like.sh:*`, { prefer: 'return=minimal' });
     await mutateMirror(m => {
       for (const [id, l] of Object.entries(m.listings)) {
-        if (l.userId === userId) { delete m.listings[id]; delete m.teamPrices[id]; }
+        if (l.userId === userId && l.market !== 'stubhub') { delete m.listings[id]; delete m.teamPrices[id]; }
       }
     });
   }
@@ -523,9 +532,38 @@ const Remote = (() => {
     const out = await Supa.rest('PATCH', `listings?${inList('listing_id', list)}`,
       { body: changes, prefer: 'return=representation' });
     await mutateMirror(m => {
-      for (const r of out || []) { m.listings[r.listing_id] = toListing(r); m.teamPrices[r.listing_id] = toTeamPrice(r); }
+      for (const r of out || []) { m.listings[r.listing_id] = toListing(r); teamPrice(m, r); }
     });
     return (out || []).map(toListing);
+  }
+
+  /* ---------------- tickets and StubHub (the double-sale alarm) -------
+   * Tickets are written by the app, but a PC writes three things too:
+   * which tickets a viagogo sale took (matched by seats, as the app does,
+   * so the alarm does not wait for the app), tickets taken off a listing
+   * (the alarm's Done, from the popup or the push), and a StubHub sale
+   * recorded from the popup. */
+  async function patchTickets(ids, changes) {
+    const list = [...new Set((ids || []).map(String))].filter(Boolean);
+    if (!list.length) return 0;
+    const out = await Supa.rest('PATCH', `tickets?${inList('id', list)}`, { body: changes, prefer: 'return=representation' });
+    await mutateMirror(m => { for (const r of out || []) (m.tickets = m.tickets || {})[String(r.id)] = toTicket(r); });
+    return (out || []).length;
+  }
+
+  async function unlinkTickets(listingId, ticketIds) {
+    const list = [...new Set((ticketIds || []).map(String))].filter(Boolean);
+    if (!list.length) return 0;
+    await Supa.rest('DELETE', `listing_tickets?${eq('listing_id', String(listingId))}&${inList('ticket_id', list)}`, { prefer: 'return=minimal' });
+    await mutateMirror(m => { m.ticketLinks = (m.ticketLinks || []).filter(k => !(k.listingId === String(listingId) && list.includes(k.ticketId))); });
+    return list.length;
+  }
+
+  async function insertSale(row) {
+    const r = first(await Supa.rest('POST', 'sales', { body: [row], prefer: 'return=representation' }));
+    if (!r) throw new Error('The sale was not saved.');
+    await mutateMirror(m => { m.sales[r.sale_id] = toSale(r); });
+    return toSale(r);
   }
 
   /* one row per day for the whole team; a second PC's insert is ignored */
@@ -727,7 +765,8 @@ const Remote = (() => {
   return {
     pull, toEvent, toRequest,
     insertEvent, patchEvent, deleteEvent,
-    insertRequest, insertRequests, patchRequest, insertAccount, insertPurchases, insertTickets, insertReservation, confirmReservation, deleteReservation, deleteRequest, deleteRequests, saveListings, patchListing, patchListings, deleteListings, saveSales, patchSales, insertLastSale, patchLastSale, saveVgScan, listVgScans, deleteVgScan, deleteVgScans, saveFx,
+    insertRequest, insertRequests, patchRequest, insertAccount, insertPurchases, insertTickets, insertReservation, confirmReservation, deleteReservation, deleteRequest, deleteRequests, saveListings, patchListing, patchListings, deleteListings, saveSales, patchSales,
+    patchTickets, unlinkTickets, insertSale, insertLastSale, patchLastSale, saveVgScan, listVgScans, deleteVgScan, deleteVgScans, saveFx,
     baselineState, casState, resetState, forgetRequest,
     saveScans, fetchScans, saveHealth,
     claimLease, releaseLease,

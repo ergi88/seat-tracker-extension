@@ -21,8 +21,12 @@ test('a PC is silent until someone turns it on', () => {
   const d = cfg();
   assert.equal(d.pcNotify.mode, 'off');
   for (const t of SK.settings.NOTIFY_TYPES) {
+    if (t.locked) continue;
     assert.equal(shows(d, t.key), false, `${t.key} stays off on a fresh PC`);
   }
+  assert.equal(shows(d, 'takeOff'), true, 'but the double-sale alarm shows on every PC of yours, even a silent one');
+  const custom = cfg({ pcNotify: { mode: 'custom', desktop: { takeOff: false }, quiet: { enabled: true, from: '00:00', to: '23:59' } } });
+  assert.equal(shows(custom, 'takeOff', new Date(2026, 10, 27, 12)), true, 'nor can a PC\'s own switch or quiet hours stop it');
   assert.equal(SK.settings.showsHere(d, 'available').why, 'desktop alerts are off on this PC',
     'and it says why rather than looking broken');
 });

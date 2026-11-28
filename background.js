@@ -120,6 +120,27 @@ async function syncAlarms() {
   await ensureAlarm(LastSaleScan.ALARM, signedIn && vg.every > 0 && vg.here ? 0.5 : 0, 0.5);
 }
 
+/* THE DOUBLE-SALE ALARM as the badge, the popup and the sidebar show it: a
+ * ticket sold (or maybe sold) still on another active listing
+ * (core/ticketalerts.js takeOff, the app's very rule). Plain texts, so a
+ * page that does not load core/ticketalerts.js can draw it.
+ * -> { groups: [{ key, market, listingName, status, where, url, items: [{ key, ticketId, seat, sold, maybe }] }], tickets } */
+function vitalState(m, me) {
+  const T = SK.ticketAlerts;
+  if (!me || !T) return { groups: [], tickets: 0 };
+  const items = T.takeOff({
+    purchases: m.purchases, tickets: m.tickets, links: m.ticketLinks, listings: m.listings, sales: m.sales,
+    reservations: m.reservations, events: m.events, me, now: Date.now()
+  });
+  const groups = T.toFix(items).map(g => ({
+    key: String(g.key), market: g.market, listingName: T.listingName(g.listing), status: g.listing.status || '',
+    where: [g.name, g.at ? T.whenText(g.at) : ''].filter(Boolean).join(' · '),
+    url: g.market === 'viagogo' ? SK.util.viagogoUrl(g.key) : '',
+    items: g.items.map(a => ({ key: a.key, ticketId: String(a.ticket.id), seat: T.seatText(a), sold: T.soldText(a), maybe: !!a.maybe }))
+  }));
+  return { groups, tickets: new Set(items.map(a => String(a.ticket.id))).size };
+}
+
 async function updateBadge() {
   try {
     const m = await model();
@@ -127,6 +148,14 @@ async function updateBadge() {
       await chrome.action.setBadgeText({ text: m.authProblem || !m.meId ? '!' : '' });
       await chrome.action.setBadgeBackgroundColor({ color: '#b3261e' });
       await chrome.action.setTitle({ title: `Seat Tracker · ${m.authProblem ? m.authProblem.message : 'sign in to start'}` });
+      return;
+    }
+    /* the double-sale alarm beats every other badge */
+    const vital = vitalState(m, m.meId);
+    if (vital.tickets) {
+      await chrome.action.setBadgeText({ text: '!!' });
+      await chrome.action.setBadgeBackgroundColor({ color: '#d93b30' });
+      await chrome.action.setTitle({ title: `Seat Tracker · DOUBLE SALE RISK: ${SK.util.plural(vital.tickets, 'ticket')} still on another listing. Take ${vital.tickets === 1 ? 'it' : 'them'} down now.` });
       return;
     }
     const open = openRequests(m, null, m.meId);
@@ -212,6 +241,9 @@ async function doTick() {
     await showNewAlerts(res.alerts);
     await remindUpdate();
     await Commands.poll();
+    /* the double-sale alarm, every tick: this PC's pop-up and sound, and the
+     * minute's phone push from whichever PC claims it (bg/alerts.js vital) */
+    try { await Alerts.vital(); } catch (e) { /* next tick */ }
     /* the alerts about your tickets, every 10 minutes (bg/alerts.js tickets) */
     if (ticks % 20 === 3) { try { await Alerts.tickets(); } catch (e) { /* next time */ } }
     if (ticks % 240 === 1) {
@@ -245,6 +277,9 @@ async function showNewAlerts(serverMax) {
   const rows = await Remote.alertsSince(m.meId, lastAlertId);
   const cfg = m.settings;
   for (const r of rows) {
+    /* the double-sale alarm's row is for the Inbox: this PC shows the alarm
+     * itself, every minute (bg/alerts.js vital, Notify.vitalHere) */
+    if (r.type === 'takeOff') continue;
     /* the same rule as an alert this PC found itself, so a PC behaves the same
      * whichever one did the scanning — and so a PC set to custom can show a
      * kind your account has switched off, which is the point of custom */
@@ -635,6 +670,14 @@ async function buildState(msg) {
       reservations: Object.values(m.reservations || {}).filter(x => x.listingId === l.id && x.userId === me).sort((a, b) => a.createdAt - b.createdAt),
       /* its sales, and where each one's money stands (core/stages.js) */
       sales: sales.filter(s => s.listingId === l.id).map(s => ({ id: s.id, tickets: s.tickets, soldOn: s.soldOn, stage: s.stage })),
+      /* viagogo (read here) or StubHub (typed in the app); a StubHub one's
+       * unsold tickets, for Sold on StubHub on its card */
+      market: l.market || 'viagogo',
+      shTickets: l.market === 'stubhub'
+        ? (m.ticketLinks || []).filter(k => k.listingId === l.id).map(k => (m.tickets || {})[k.ticketId])
+          .filter(t => t && t.userId === me && !t.saleId)
+          .map(t => ({ id: t.id, label: [t.row ? 'row ' + t.row : '', t.seat ? 'seat ' + t.seat : ''].filter(Boolean).join(' ') || 'a ticket' }))
+        : [],
       buy, money: moneyOf(m, l, buy)
     };
   });
@@ -656,6 +699,8 @@ async function buildState(msg) {
 
   return Object.assign(base, {
     events, requests, scans, catalog, devices, listings, teamPrices, teamRequests, team,
+    /* the double-sale alarm: the popup's and the sidebar's red banner */
+    vital: vitalState(m, me),
     compares: await liveCompares(),
     sales,
     lastSales: lastSalesOf(m),
@@ -1039,6 +1084,9 @@ const HANDLERS = {
   reserveListing: msg => me().then(m => reserveListing(msg.id, msg.tickets, msg.seats, m.meId)),
   confirmReservation: msg => me().then(m => confirmReservation(msg.id, m.meId)),
   cancelReservation: msg => me().then(m => cancelReservation(msg.id, m.meId)),
+  /* the double-sale alarm's Done, and a StubHub sale (bg/events.js) */
+  takenOff: msg => me().then(m => takenOff(msg.listingId, msg.ticketIds, m.meId)),
+  soldOnStubhub: msg => me().then(m => soldOnStubhub(msg.id, msg.order, msg.ticketIds, m.meId)),
   savePurchases: msg => me().then(m => savePurchases(msg.items, m.meId)),
   saveBuyAccount: msg => me().then(m => saveBuyAccount(msg.account, m.meId)),
   setListingBuy: msg => me().then(m => setListingBuy(msg.id, msg.price, msg.currency, m.meId)),

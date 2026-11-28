@@ -34,6 +34,11 @@
  * eventTime reads it from text (a title, the date viagogo gives), and
  * eventTimes finds each tracked event's, the same on a PC and in the app.
  *
+ * Which tickets a sale took, when it names them by seat: seatKey,
+ * parseSeats and autoSellPlan. The app matched them alone at first; a PC
+ * does it too now (bg/alerts.js), so a sold ticket still on another
+ * listing is known without waiting for the app to be opened.
+ *
  * Uses SK.sales.isPaid, SK.viagogo.parseWhen and SK.util.eventInfo: load
  * core/util.js, core/viagogo.js and core/sales.js first. Pure, no chrome.*
  * and no DOM: the app copies it (src/shared/sk/core-stages.js).
@@ -207,9 +212,60 @@
     return out;
   }
 
+  /* ---------------- which tickets a sale took ------------------------ */
+
+  /* "07" and "7", "a1" and "A 1" are the same seat */
+  const seatKey = s => String(s === null || s === undefined ? '' : s).toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/^0+(?=\d)/, '');
+
+  /* viagogo's Seats ("1-4", "1, 2, 3") -> seat keys, or [] when it does not
+   * read as seats. "1-4" "1 - 4" "1 to 4" "1, 2, 3" "A1-A3" "12;13"; a range
+   * of more than 50 is not believed */
+  function parseSeats(text) {
+    const raw = String(text === null || text === undefined ? '' : text).replace(/^\s*seats?\s*:?\s*/i, '').trim();
+    if (!raw) return [];
+    const out = [];
+    for (const part of raw.split(/\s*[,;/&+]\s*|\s+and\s+/i).filter(Boolean)) {
+      const r = /^([A-Za-z]*)\s*0*(\d+)\s*(?:-|–|to)\s*([A-Za-z]*)\s*0*(\d+)$/i.exec(part.trim());
+      if (r) {
+        const [, p1, a, p2, b] = r;
+        if (p2 && p1.toUpperCase() !== p2.toUpperCase()) return [];
+        const from = Number(a), to = Number(b);
+        if (to < from || to - from > 50) return [];
+        for (let i = from; i <= to; i++) out.push(seatKey(p1 + i));
+        continue;
+      }
+      const one = seatKey(part);
+      if (!one) return [];
+      out.push(one);
+    }
+    return [...new Set(out)];
+  }
+
+  /* picks: [{ sale, matched, candidates: [{ ticket }] }] (the app's lots.js
+   * inventory.toPick; a PC's SK.ticketAlerts.salePicks). A sale no ticket
+   * names yet (matched 0) whose Seats name exactly its number of the
+   * candidates, one each, in its row when it gives one -> [{ saleId, ticketIds }] */
+  function autoSellPlan(picks) {
+    const plan = [];
+    for (const k of picks || []) {
+      const s = k.sale;
+      if (!s || k.matched > 0) continue;
+      const want = parseSeats(s.seats);
+      const n = Number(s.tickets) || 0;
+      if (!n || want.length !== n) continue;
+      const row = seatKey(s.row);
+      const fits = (k.candidates || []).filter(e => want.includes(seatKey(e.ticket.seat)) && (!row || seatKey(e.ticket.row) === row));
+      const keys = fits.map(e => seatKey(e.ticket.seat));
+      if (fits.length !== n || new Set(keys).size !== n) continue;
+      plan.push({ saleId: s.id, ticketIds: fits.map(e => e.ticket.id) });
+    }
+    return plan;
+  }
+
   SK.stages = {
     STAGES, KEYS, GROUPS, BADGES, DELIVERY, MONEY, OVER_AFTER, stage, label, tone, keysOf, overAt, isOver,
-    isReceived, eventTime, infoTime, eventTimes, saleStage, ticketStatus, addCounts
+    isReceived, eventTime, infoTime, eventTimes, saleStage, ticketStatus, addCounts,
+    seatKey, parseSeats, autoSellPlan
   };
 
   if (typeof module === 'object' && module.exports) module.exports = SK;

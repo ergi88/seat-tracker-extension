@@ -503,19 +503,44 @@ do $$ begin
   end if;
 end $$;
 
--- Which market a listing is on. viagogo is the only one read so far (its
--- IDs as they are); StubHub's will be prefixed "sh:".
+-- Which market a listing is on. viagogo is the only one read (its IDs as
+-- they are); a StubHub one is typed by hand in the app, its ID "sh:<StubHub's
+-- listing number>".
 alter table public.listings add column if not exists market text not null default 'viagogo';
 do $$ begin
   alter table public.listings add constraint listings_market_check check (market in ('viagogo', 'stubhub'));
 exception when duplicate_object then null; end $$;
+do $$ begin
+  alter table public.listings add constraint listings_market_id check ((market = 'stubhub') = (listing_id like 'sh:%'));
+exception when duplicate_object then null; end $$;
+
+-- Which market a sale is on: viagogo's are read on My Sales; a StubHub one is
+-- recorded by hand in the app ("Sold on StubHub"), its ID "sh:<order number>",
+-- and comes from a StubHub listing. Its status is set by hand ('Complete' once
+-- paid), since nothing reads StubHub.
+alter table public.sales add column if not exists market text not null default 'viagogo';
+do $$ begin
+  alter table public.sales add constraint sales_market_check check (market in ('viagogo', 'stubhub'));
+exception when duplicate_object then null; end $$;
+do $$ begin
+  alter table public.sales add constraint sales_market_id check ((market = 'stubhub') = (sale_id like 'sh:%')
+    and (coalesce(listing_id, '') = '' or (market = 'stubhub') = (listing_id like 'sh:%')));
+exception when duplicate_object then null; end $$;
+
+-- The team's prices are viagogo's: a StubHub listing is no price to compare with.
+create or replace view public.team_prices as
+  select l.listing_id, l.user_id, l.event_key, l.sector_id, l.section, l.row_label, l.status,
+         l.currency, l.price, l.tickets, l.seen_at,
+         l.vg_event_id, l.title, l.event_when
+  from public.listings l
+  where public.is_member() and l.market = 'viagogo';
 
 --   page         the page of the PDF it came from (1 = first)
 --   sector_text  the sector as printed ("TRIBUNA E206"); sector_id: the tracked event's
 --   serial       the ticket number printed on it: one per person, never twice
 --   price        what it cost, bank fee included, in currency
 --   event_at     when the event is, as printed: its PDF is deleted 7 days after
---   sale_id      the viagogo sale that took it (null: not sold on viagogo)
+--   sale_id      the sale that took it: viagogo's, or a StubHub one (null: not sold on either)
 --   file_path    its PDF in the private "tickets" bucket: <user id>/<ticket id>.pdf
 --   file_gone_at when the app deleted that PDF, after the event
 create table if not exists public.tickets (
@@ -978,10 +1003,18 @@ returns void language sql as $$
   -- to stay sent: no tickets 7 days before an event must not come back at 5
   delete from public.handled_commands where handled_at < now() - interval '2 days' and id not like 'once:%';
   delete from public.handled_commands where handled_at < now() - interval '60 days';
+  -- the double-sale alarm claims each minute it pushes ("vital:…", bg/alerts.js
+  -- vital): one PC a minute; that minute is over long before an hour is
+  delete from public.handled_commands where id like 'vital:%' and handled_at < now() - interval '1 hour';
   delete from public.leases where expires_at < now() - interval '1 day';
   -- exchange rates are kept for good: one small row a day, and any day a lot
   -- was bought on or a payout came may need its rate
-  delete from public.listings where seen_at < now() - interval '120 days';
+  -- A viagogo listing not seen for 120 days is long gone from viagogo. A
+  -- StubHub one is typed by hand and never read again: it goes only 120 days
+  -- after it ended (while active it holds tickets the double-sale alarm watches).
+  delete from public.listings where market = 'viagogo' and seen_at < now() - interval '120 days';
+  delete from public.listings where market = 'stubhub' and updated_at < now() - interval '120 days'
+    and btrim(status) !~* '^(active|live|pending|draft|paused|on hold)\y';
   delete from public.vg_last_sales where last_seen < now() - interval '180 days';
   delete from public.vg_scans where scanned_at < now() - interval '120 days';
 $$;

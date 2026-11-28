@@ -28,7 +28,8 @@ const LOCAL_DEFAULTS = {
   meta: { lastError: '', lastSyncAt: 0, lastScanAt: 0 },
   throttle: {},
   pushLog: [],         // [{ at, type, who, ok, reason }] — why the last phone pushes did or did not arrive
-  ticketAlertsSent: {} // "<userId>:<alert key>" -> when this PC claimed it (bg/alerts.js tickets): asked about once
+  ticketAlertsSent: {}, // "<userId>:<alert key>" -> when this PC claimed it (bg/alerts.js tickets): asked about once
+  vitalSeen: {}        // "<userId>:takeoff:<ticket>:<listing>" -> when this PC first saw it at risk (bg/alerts.js vital): one Inbox row per incident
 
 };
 

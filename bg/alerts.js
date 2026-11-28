@@ -235,9 +235,9 @@ const Alerts = (() => {
   }
 
   /* About the tickets you bought (core/ticketalerts.js): still not here 7
-   * and 2 days before their event, a reservation not confirmed after 48
-   * hours, a sold ticket still on another listing. Tickets are their owner's
-   * alone, so a PC tells only the person signed in on it. Each goes out once,
+   * and 2 days before their event, and a reservation not confirmed after 48
+   * hours (a sold ticket still on another listing is vital(), below).
+   * Tickets are their owner's alone, so a PC tells only the person signed in on it. Each goes out once,
    * whichever of their PCs finds it first (the shared handled list, kept 60
    * days for these). While that person's quiet hours or mute are on they wait
    * rather than be spent on a silent phone; a kind switched off for both
@@ -258,7 +258,7 @@ const Alerts = (() => {
       purchases: m.purchases, tickets: m.tickets, links: m.ticketLinks, listings: m.listings, sales: m.sales,
       reservations: m.reservations, events: m.events, me, now
     };
-    const found = [...T.noTickets(x), ...T.reservedLong(x), ...T.takeOff(x)];
+    const found = [...T.noTickets(x), ...T.reservedLong(x)];
     const { ticketAlertsSent } = await readLocal(['ticketAlertsSent']);
     const known = Object.assign({}, ticketAlertsSent);
     const fresh = [];
@@ -283,13 +283,93 @@ const Alerts = (() => {
       const msg = T.message(type, items);
       await Notify.send(type, { userId: me, title: msg.title, message: msg.message, click: msg.click || undefined, clickLabel: msg.clickLabel, priority: msg.priority });
     };
-    for (const a of fresh) if (a.type !== 'takeOff') await send(a.type, [a]);
-    /* the tickets to take off, one notification per event */
-    const off = new Map();
-    for (const a of fresh) if (a.type === 'takeOff') off.set(a.group, (off.get(a.group) || []).concat(a));
-    for (const items of off.values()) await send('takeOff', items);
+    for (const a of fresh) await send(a.type, [a]);
     return { sent: fresh.length };
   }
 
-  return { afterScan, health, newEvents, sectorsOpen, summary, teamMessage, tickets };
+  /* ---------------- THE DOUBLE-SALE ALARM ---------------------------
+   * A ticket sold on one market (or maybe sold) and still on an active
+   * listing elsewhere: it could sell twice (core/ticketalerts.js takeOff).
+   * The highest alert there is. Every tick (30 s) on every PC signed in:
+   *   - first, a viagogo sale this PC read is matched to its tickets by its
+   *     seats (SK.stages.autoSellPlan, the app's own rule), so the alarm
+   *     never waits for the app to be opened;
+   *   - this PC shows it: a pop-up that stays, again every minute with the
+   *     alarm sound, and the red badge (background.js updateBadge), even a
+   *     PC whose desktop alerts are off; gone once nothing is at risk;
+   *   - one row in your alerts (the app's Inbox) per incident, from the
+   *     first PC to find a ticket newly at risk on a listing;
+   *   - the phone push, one per listing to take down, once a minute from
+   *     whichever PC claims that minute ("vital:<you>:<listing>:<minute>"
+   *     in the shared handled list), through mute and quiet hours.
+   * It stops when the tickets come off that listing (Done in the app or the
+   * popup, Taken off on the push), or the listing ends. */
+  const VITAL_SEEN_KEEP = 2 * 24 * 3600000;
+  const MATCH_WAIT = 10 * 60000;
+  const matchHold = {};                      // saleId -> until when a failed match waits
+
+  const ticketsX = (m, me, now) => ({
+    purchases: m.purchases, tickets: m.tickets, links: m.ticketLinks, listings: m.listings, sales: m.sales,
+    reservations: m.reservations, events: m.events, me, now
+  });
+
+  /* which tickets the sales this PC read took, by their seats -> how many tickets it marked */
+  async function matchSales(m, me, now) {
+    const plan = SK.stages.autoSellPlan(SK.ticketAlerts.salePicks(ticketsX(m, me, now))).filter(p => !(matchHold[p.saleId] > now));
+    let n = 0;
+    for (const p of plan) {
+      try { n += await Remote.patchTickets(p.ticketIds, { sale_id: p.saleId }); }
+      catch (e) { matchHold[p.saleId] = now + MATCH_WAIT; }
+    }
+    return n;
+  }
+
+  async function vital() {
+    let m = await model();
+    const me = m.meId;
+    if (!me || !m.profiles[me]) return { groups: [] };
+    const now = Date.now();
+    if (await matchSales(m, me, now)) m = await model();
+    const T = SK.ticketAlerts;
+    const groups = T.toFix(T.takeOff(ticketsX(m, me, now)));
+    const msgs = groups.map(g => T.message('takeOff', g.items));
+    await Notify.vitalHere(groups.map((g, i) => Object.assign({ key: g.key }, msgs[i])));
+    if (!groups.length) return { groups, pushed: 0 };
+
+    const { vitalSeen } = await readLocal(['vitalSeen']);
+    const seen = Object.assign({}, vitalSeen);
+    let learned = false, pushed = 0;
+    const slot = Math.floor(now / 60000);
+    for (let i = 0; i < groups.length; i++) {
+      const g = groups[i], msg = msgs[i];
+      let fresh = false;
+      for (const a of g.items) {
+        const k = `${me}:${a.key}`;
+        if (seen[k]) continue;
+        try { if (await Remote.markHandled('once:' + k, me)) fresh = true; seen[k] = now; learned = true; }
+        catch (e) { /* unreachable: next tick */ }
+      }
+      if (fresh) {
+        try {
+          await Remote.insertAlert({
+            user_id: me, event_key: m.events[g.group] ? g.group : null, request_id: null, type: 'takeOff',
+            title: msg.title, message: msg.message, click: msg.click || null, data: { listingId: g.key }, created_by: m.device.id
+          });
+        } catch (e) { /* the push still goes */ }
+      }
+      let won = false;
+      try { won = await Remote.markHandled(`vital:${me}:${g.key}:${slot}`, me); } catch (e) { won = false; }
+      if (won) { await Notify.vitalPush(me, g, msg); pushed += 1; }
+    }
+    if (learned) {
+      await withLocal(s => {
+        const next = Object.assign({}, s.vitalSeen, seen);
+        for (const k of Object.keys(next)) if (now - next[k] > VITAL_SEEN_KEEP) delete next[k];
+        return patch({ vitalSeen: next });
+      }, ['vitalSeen']);
+    }
+    return { groups, pushed };
+  }
+
+  return { afterScan, health, newEvents, sectorsOpen, summary, teamMessage, tickets, vital };
 })();

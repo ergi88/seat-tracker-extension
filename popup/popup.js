@@ -109,6 +109,7 @@
     renderHeader();
     renderStatus();
     renderUpdateBar();
+    renderVital();
     if (!signedIn) { renderLogin(); return; }
     renderMain();
     renderAdd();
@@ -118,6 +119,20 @@
     renderSettings();
     renderPhone();
     renderBackup();
+  }
+
+  /* THE DOUBLE-SALE ALARM, on top of everything (ui/components.js vitalBanner) */
+  function renderVital() {
+    let slot = $('vital');
+    if (!slot) {
+      slot = ui.el('div');
+      slot.id = 'vital';
+      $('main').before(slot);
+    }
+    slot.textContent = '';
+    const st = ctx.state;
+    const b = st && st.auth.signedIn ? ui.vitalBanner(st.vital, ctx) : null;
+    if (b) slot.append(b);
   }
 
   /* ---------------- sign in ----------------------------------------- */
@@ -1181,13 +1196,15 @@
     table.append(hr);
     for (const t of st.notifyTypes) {
       const tr = ui.el('tr');
-      tr.append(ui.el('td', null, t.label));
+      /* locked: the double-sale alarm, always on, through mute and quiet hours */
+      tr.append(ui.el('td', null, t.locked ? `${t.label} · always on` : t.label));
       for (const ch of ['desktop', 'phone']) {
         const td = ui.el('td');
         const i = ui.el('input');
         i.type = 'checkbox';
-        i.checked = !!s.notify[t.key][ch];
-        i.title = `${t.label} · ${ch}`;
+        i.checked = t.locked || !!s.notify[t.key][ch];
+        i.disabled = !!t.locked;
+        i.title = t.locked ? `${t.label}: always on, on every PC of yours and your phone` : `${t.label} · ${ch}`;
         i.addEventListener('change', () => save({ notify: { [t.key]: { [ch]: i.checked } } }));
         td.append(i);
         tr.append(td);
@@ -1221,6 +1238,7 @@
       h2.append(ui.el('th'), ui.el('th', null, 'Here'));
       t2.append(h2);
       for (const t of st.notifyTypes) {
+        if (t.locked) continue;                                       // the double-sale alarm shows on every PC of yours
         const tr = ui.el('tr');
         tr.append(ui.el('td', null, t.label));
         const td = ui.el('td');

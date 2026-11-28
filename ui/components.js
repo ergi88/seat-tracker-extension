@@ -832,18 +832,25 @@
   function listingCard(l, ctx, opts) {
     const o = opts || {};
     const P = SK.profit;
+    /* a StubHub listing: typed in the app, nothing reads it here */
+    const sh = l.market === 'stubhub';
     const muted = l.state === 'ignored' || l.state === 'done';
-    const li = el('li', `req listing ${listingClass(l)}${muted ? ' done' : ''}`);
+    const li = el('li', `req listing ${listingClass(l)}${muted ? ' done' : ''}${sh ? ' stubhub' : ''}`);
 
     const top = el('div', 'top');
-    top.append(el('span', 'num', l.num ? '#' + l.num : l.id));
+    top.append(el('span', 'num', l.num ? '#' + l.num : sh ? String(l.id).replace(/^sh:/i, '') : l.id));
+    if (sh) {
+      const m = el('span', 'pill market-sh', 'StubHub');
+      m.title = 'A StubHub listing, typed in the app: change it there (and on StubHub)';
+      top.append(m);
+    }
     const sec = el('span', 'sec', l.code || l.section || '?');
-    sec.title = l.section ? `viagogo section ${l.section}` : '';
+    sec.title = l.section ? `${sh ? 'StubHub' : 'viagogo'} section ${l.section}` : '';
     top.append(sec);
     /* what viagogo calls it, in viagogo's own word, matching the stripe */
     if (l.status) {
       const sp = el('span', 'pill ' + listingClass(l), l.status);
-      sp.title = 'viagogo says this listing is ' + l.status;
+      sp.title = (sh ? 'It is ' : 'viagogo says this listing is ') + l.status;
       top.append(sp);
     }
     /* and how it stands here, when that is worth saying */
@@ -887,6 +894,11 @@
      * an event nobody tracks. */
     if (o.onBuy) li.append(buyRow(l, o));
 
+    /* a StubHub listing is sold by hand here (or in the app); viagogo's buttons are not its */
+    if (sh) {
+      li.append(stubhubRow(l, ctx));
+      return li;
+    }
     const acts = el('div', 'row-acts');
     if (o.onOpen) acts.append(button('Open', 'mini', e => { e.stopPropagation(); o.onOpen(l); }, 'Open this listing on viagogo'));
     if (o.onTrackEvent && l.state === 'untracked') {
@@ -902,6 +914,94 @@
     const hint = listingStateHint(l.state);
     if (hint && l.state !== 'tracked') li.append(el('div', 'detail', hint));
     return li;
+  }
+
+  /* Sold on StubHub, on a StubHub listing's card: StubHub's order number and
+   * which of its unsold tickets sold (l.shTickets). The double-sale alarm
+   * then asks for them off viagogo. What it paid, and Paid, are in the app. */
+  function stubhubRow(l, ctx) {
+    const wrap = el('div', 'resline');
+    const stop = e => e.stopPropagation();
+    if (!['active', 'pending'].includes(l.statusKind)) {
+      wrap.append(el('span', 'restext', 'Ended. Sales and money: in the app.'));
+      return wrap;
+    }
+    const open = button('Sold on StubHub…', 'mini', null, 'A ticket of this listing sold on StubHub: record it, then take it off viagogo');
+    const form = el('div', 'resform shform');
+    form.hidden = true;
+    const order = el('input');
+    order.placeholder = 'StubHub order number';
+    order.title = 'The order number StubHub gives the sale';
+    const boxes = (l.shTickets || []).map(t => {
+      const lab = el('label', 'shtick');
+      const c = el('input');
+      c.type = 'checkbox';
+      c.value = t.id;
+      if ((l.shTickets || []).length === 1) c.checked = true;
+      lab.append(c, el('span', null, t.label));
+      return { lab, c };
+    });
+    const save = button('Save', 'mini primary');
+    for (const x of [order, form]) x.addEventListener('click', stop);
+    save.addEventListener('click', e => {
+      stop(e);
+      busy(save, async () => {
+        const ids = boxes.filter(b => b.c.checked).map(b => b.c.value);
+        const s = await send('soldOnStubhub', { id: l.id, order: order.value, ticketIds: ids });
+        ctx.notice(`Sold on StubHub: ${U.plural(s.tickets, 'ticket')}. Take ${s.tickets === 1 ? 'it' : 'them'} off viagogo now if listed there.`);
+        await ctx.refresh(true);
+      }, ctx);
+    });
+    form.append(el('span', 'buylabel', 'Order'), order);
+    if (boxes.length) for (const b of boxes) form.append(b.lab);
+    else form.append(el('span', 'restext', 'None of your unsold tickets is on it: put them on it in the app.'));
+    form.append(save);
+    open.addEventListener('click', e => { stop(e); form.hidden = !form.hidden; if (!form.hidden) order.focus(); });
+    wrap.append(open, form);
+    return wrap;
+  }
+
+  /* THE DOUBLE-SALE ALARM, on top of the popup and the sidebar: a ticket sold
+   * (or maybe sold) still on another active listing. One block per listing to
+   * take down, each ticket and how it sold, the viagogo listing, and Done once
+   * you took them down there. vital: the state's ({ groups, tickets }, plain
+   * texts from background.js vitalState). -> an element, or null */
+  function vitalBanner(vital, ctx) {
+    if (!vital || !vital.groups || !vital.groups.length) return null;
+    const box = el('div', 'vital');
+    box.setAttribute('role', 'alert');
+    const head = el('div', 'vital-head');
+    head.append(el('b', null, '🚨 DOUBLE SALE RISK'),
+      el('span', null, `${U.plural(vital.tickets, 'ticket')} sold but still listed: take ${vital.tickets === 1 ? 'it' : 'them'} down now`));
+    box.append(head);
+    for (const g of vital.groups) {
+      const grp = el('div', 'vital-grp');
+      grp.append(el('div', 'vital-title', `Take ${g.items.length === 1 ? 'it' : U.plural(g.items.length, 'ticket')} off ${g.listingName}${g.status ? ` (${g.status})` : ''}`));
+      if (g.where) grp.append(el('div', 'vital-where', g.where));
+      const ul = el('ul');
+      for (const a of g.items) {
+        const li = el('li', a.maybe ? 'maybe' : '');
+        li.append(el('b', null, a.seat), document.createTextNode(': ' + a.sold));
+        ul.append(li);
+      }
+      grp.append(ul);
+      const acts = el('div', 'row-acts');
+      if (g.url) acts.append(button('viagogo listing', 'mini', e => { e.stopPropagation(); window.open(g.url, '_blank', 'noopener'); }, 'Open it on viagogo to take the tickets down'));
+      const done = button('Done: taken off', 'mini primary', null, 'You took them down on that market: they come off this listing in Seat Tracker, and the alarm stops for them');
+      done.addEventListener('click', e => {
+        e.stopPropagation();
+        busy(done, async () => {
+          if (!confirm(`Did you take ${g.items.length === 1 ? 'it' : 'them'} off ${g.listingName}? Done takes ${g.items.length === 1 ? 'it' : 'them'} off that listing in Seat Tracker too, and the alarm stops for ${g.items.length === 1 ? 'it' : 'them'}.`)) return;
+          const n = await send('takenOff', { listingId: g.key, ticketIds: g.items.map(a => a.ticketId) });
+          ctx.notice(`${U.plural(n, 'ticket')} off ${g.listingName}.`);
+          await ctx.refresh(true);
+        }, ctx);
+      });
+      acts.append(done);
+      grp.append(acts);
+      box.append(grp);
+    }
+    return box;
   }
 
   /* Where a sale's money stands (core/stages.js), as a pill in its colour:
@@ -1558,7 +1658,8 @@
    * after() redraws whatever showed them. */
   function forgetListingsButton(st, ctx, after) {
     const b = button('Forget all listings', 'mini danger', () => busy(b, async () => {
-      const n = ((st && st.listings) || []).length;
+      /* StubHub's are typed in the app, never read: they stay */
+      const n = ((st && st.listings) || []).filter(l => l.market !== 'stubhub').length;
       const ok = confirm(`Forget all ${n} listings read from viagogo?\n\n`
         + 'Your requests, their numbers and their history all stay exactly as they are — only what was read from '
         + 'viagogo is thrown away. Read your listings page again and each one comes back, matched to its request '
@@ -1582,6 +1683,6 @@
     button, dot, labelled, checkbox, numberInput, textInput, segmented, busy,
     helpButton, openHelp, priceChips, fieldBox, sectorPicker, requestCard, requestList, addForm, sectorCard, sectorLabel, sectorHintText,
     listingCard, listingGroups, forgetListingsButton, listingTotals, listingStateHint, trackToggle, sortRequests, sortListings,
-    stagePill, stageCounts
+    stagePill, stageCounts, vitalBanner
   };
 })(globalThis);

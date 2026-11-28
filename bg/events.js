@@ -1372,7 +1372,8 @@ const SWEEP_FIELDS = [
 
 async function sweepListings(msg, userId) {
   const m = await model();
-  const mine = Object.values(m.listings).filter(l => l.userId === userId);
+  /* viagogo's: a StubHub listing (typed in the app) is never on viagogo's pages */
+  const mine = Object.values(m.listings).filter(l => l.userId === userId && l.market !== 'stubhub');
   const before = new Map(mine.map(l => [l.id, l]));
   const items = (msg.items || []).map(cleanListing).filter(Boolean);
   const complete = !!msg.complete;
@@ -1513,6 +1514,60 @@ async function cancelReservation(id, userId) {
   const r = await ownReservation(id, userId);
   await Remote.deleteReservation(r.id);
   return true;
+}
+
+/* ---------------- the double-sale alarm, and StubHub by hand ----------
+ * A ticket can be on a viagogo listing and a StubHub one at once; once one
+ * side sells, the other must come down (core/ticketalerts.js takeOff,
+ * bg/alerts.js vital). StubHub listings are typed in the app (nothing reads
+ * StubHub); the popup can record their sales, as the app does (its
+ * lib/actions.js soldOnStubhub). */
+
+/* The alarm's Done: these tickets of yours are off that listing (you took
+ * them down on its market), so they come off it here too. -> how many */
+async function takenOff(listingId, ticketIds, userId) {
+  if (!userId) throw new Error('Sign in first.');
+  const m = await model();
+  const ids = [...new Set((ticketIds || []).map(String))];
+  for (const id of ids) {
+    const t = (m.tickets || {})[id];
+    if (!t || t.userId !== userId) throw new Error('That ticket is not yours, or this PC has not read it yet: refresh.');
+  }
+  const n = await Remote.unlinkTickets(String(listingId), ids);
+  await updateBadge();
+  return n;
+}
+
+/* Sold on StubHub, from the popup: StubHub's order number ("sh:<n>") and
+ * the tickets of that StubHub listing it sold. The listing lists that many
+ * fewer (none left: Sold). Amount and paid are filled in the app. -> the sale */
+async function soldOnStubhub(listingId, order, ticketIds, userId) {
+  if (!userId) throw new Error('Sign in first.');
+  const m = await model();
+  const l = m.listings[String(listingId)];
+  if (!l || l.userId !== userId) throw new Error('That listing is not yours, or this PC has not read it yet.');
+  if (l.market !== 'stubhub') throw new Error('That is not a StubHub listing.');
+  const n = String(order || '').trim().replace(/^sh:/i, '').replace(/\s+/g, '');
+  if (!/^[A-Za-z0-9-]{3,40}$/.test(n)) throw new Error('Type StubHub\'s order number.');
+  if ((m.sales || {})['sh:' + n]) throw new Error(`Order ${n} is saved already.`);
+  const ids = [...new Set((ticketIds || []).map(String))];
+  if (!ids.length) throw new Error('Tick the tickets it sold.');
+  const tix = ids.map(id => (m.tickets || {})[id]);
+  if (tix.some(t => !t || t.userId !== userId)) throw new Error('A ticket is not yours, or this PC has not read it yet: refresh.');
+  if (tix.some(t => t.saleId)) throw new Error('A ticket you ticked is sold already.');
+  const rows = [...new Set(tix.map(t => t.row).filter(Boolean))];
+  const sale = await Remote.insertSale({
+    sale_id: 'sh:' + n, user_id: userId, market: 'stubhub', listing_id: l.id, event_key: l.eventKey || null, sector_id: l.sectorId || null,
+    vg_event_id: l.vgEventId || '', title: l.title || '', event_when: l.when || '', section: l.section || '',
+    row_label: rows.length === 1 ? rows[0] : l.row || '', seats: tix.map(t => t.seat).filter(Boolean).join(', ').slice(0, 80),
+    tickets: ids.length, currency: l.currency || 'USD', sold_on: new Date().toISOString().slice(0, 10), status: '', seen_by: m.device.name || m.device.id
+  });
+  await Remote.patchTickets(ids, { sale_id: sale.id });
+  const left = Math.max(0, (Number(l.tickets) || 0) - ids.length);
+  const history = (Array.isArray(l.history) ? l.history : []).concat([{ at: Date.now(), price: l.price, tickets: left, status: left ? l.status : 'Sold', by: 'pc' }]).slice(-30);
+  await Remote.patchListing(l.id, { tickets: left, status: left ? l.status : 'Sold', history });
+  await updateBadge();
+  return sale;
 }
 
 /* ================================================================== */

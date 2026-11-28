@@ -242,12 +242,20 @@ https://ntfy.sh/YOUR-SHORTCUTS-TOPIC/publish?message=done+req=3
 ### `mute` · `unmute`
 
 `mute 60` silences every alert (desktop and phone) for 60 minutes; `mute` alone = 60. Command answers
-still arrive. `unmute` ends it.
+still arrive. `unmute` ends it. The **double sale risk** is never muted.
 
 ```
 https://ntfy.sh/YOUR-SHORTCUTS-TOPIC/publish?message=mute+120
 https://ntfy.sh/YOUR-SHORTCUTS-TOPIC/publish?message=unmute
 ```
+
+### `off`
+
+`off listing=sh:4455667` is what **Taken off** on a 🚨 double sale risk push sends: the tickets at risk
+on that listing come off it, as **Done** does in the app, and the alarm stops for them. Take the listing
+down on its market first. Your tickets are yours alone, so it is run by a PC signed in as **you** (while
+the alarm is on, each of your PCs reads your topic for it); the PC that reads everyone's commands leaves
+it to them. The answer: **Taken off · 1 ticket**, or **Nothing to take off** when it already was.
 
 ### `settings`
 

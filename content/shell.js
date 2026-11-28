@@ -31,7 +31,7 @@
   if (!SK || !SK.ui) return;
   const ui = SK.ui;
   const WIDTH = 360;
-  const QUIET_KEYS = new Set(['ui', 'cmdState', 'alertLog']);
+  const QUIET_KEYS = new Set(['ui', 'cmdState', 'alertLog', 'vitalSeen']);
 
   function applyPageTheme(theme) {
     const root = document.documentElement;
@@ -286,7 +286,10 @@
       setPush(isOpen && push);
 
       tab.textContent = '';
-      tab.append(ui.dot(ev && ev.worst), ui.el('span', null, openCount ? `Seat Tracker · ${openCount}` : 'Seat Tracker'));
+      /* the double-sale alarm turns the folded tab red, on every site */
+      const vitalOn = !!(st.vital && st.vital.tickets);
+      tab.classList.toggle('vital-tab', vitalOn);
+      tab.append(ui.dot(ev && ev.worst), ui.el('span', null, vitalOn ? `🚨 Double sale risk · ${st.vital.tickets}` : openCount ? `Seat Tracker · ${openCount}` : 'Seat Tracker'));
 
       const scrollTop = bodyEl ? bodyEl.scrollTop : 0;
       const keepDrawer = panel.querySelector(':scope > .drawer-wrap');
@@ -344,6 +347,9 @@
 
       const status = statusBar(st, ev);
       if (status) panel.append(status);
+      /* THE DOUBLE-SALE ALARM, above everything else (ui/components.js vitalBanner) */
+      const vital = st.auth && st.auth.signedIn ? ui.vitalBanner(st.vital, ctx) : null;
+      if (vital) panel.append(vital);
 
       bodyEl = ui.el('div', 'sk-body');
 

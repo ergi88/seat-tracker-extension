@@ -70,7 +70,7 @@ test('no tickets, 2 days before: the 2-day step, worse when some are sold or lis
   assert.deepEqual([a.key, a.step, a.missing, a.mobile, a.sold, a.listed], ['notix:eb:1:2', 2, 3, 1, 1, 1]);
   const msg = T.message('noTickets', [a]);
   assert.equal(msg.title, 'Sold, no tickets yet · in 1 day');
-  assert.equal(msg.priority, 5, 'worse: the phone rings louder');
+  assert.equal(msg.priority, 4, 'worse, but the top priority is the double-sale alarm\'s alone');
   assert.match(msg.message, /W105 · 2 no PDF yet, 1 not received \(1 sold or reserved, 1 listed\)/);
 });
 
@@ -145,7 +145,7 @@ test('take it off: a ticket sold, still on another active listing; never its own
   assert.deepEqual(T.takeOff(x).map(a => a.key), ['takeoff:t1:L2']);
 });
 
-test('take it off: sold elsewhere counts too; a sale that never said which tickets is not a guess here', () => {
+test('take it off: sold elsewhere counts too; a sale that never said which tickets puts the rest at risk (maybe)', () => {
   const tickets = four({ t1: { saleId: 'S1' } });
   const x = run({
     purchases: byId([purchase('p1', { assigned: { other: [{ id: 'o1', qty: 1, tickets: ['t2'] }] } })]),
@@ -155,14 +155,99 @@ test('take it off: sold elsewhere counts too; a sale that never said which ticke
     links: [{ listingId: 'L2', ticketId: 't1' }, { listingId: 'L2', ticketId: 't2' }, { listingId: 'L1', ticketId: 't3' }, { listingId: 'L2', ticketId: 't3' }]
   });
   const out = T.takeOff(x);
-  assert.deepEqual(out.map(a => [a.key, a.elsewhere]), [['takeoff:t1:L2', false], ['takeoff:t2:L2', true]],
-    't3 is on two listings and S2 sold on one, but nothing says S2 took t3');
-  const msg = T.message('takeOff', out);
-  assert.equal(msg.title, 'Take it off · 2 tickets');
-  assert.match(msg.message, /^Albania - Serbia\nW105 row 5 seat 1: sold \(sale S1\), still on listing L2 \(Active\)\nW105 row 5 seat 2: sold elsewhere, still on listing L2 \(Active\)\n/);
+  assert.deepEqual(out.map(a => [a.key, a.elsewhere, a.maybe]), [['takeoff:t1:L2', false, false], ['takeoff:t2:L2', true, false], ['takeoff:t3:L1', false, true]],
+    'S2 sold one of L2 and named none: t3, unsold on L2, may be it, and it is still on L1');
+  const groups = T.toFix(out);
+  assert.deepEqual(groups.map(g => [g.key, g.market, g.items.length]), [['L1', 'viagogo', 1], ['L2', 'viagogo', 2]], 'one push per listing to fix');
+  const msg = T.message('takeOff', groups[1].items);
+  assert.equal(msg.title, 'DOUBLE SALE RISK · take 2 tickets off viagogo');
+  assert.equal(msg.message, [
+    'Albania - Serbia · Tue 1 Dec 20:45',
+    'viagogo listing L2 (Active) still has:',
+    'W105 row 5 seat 1: sold on viagogo (sale S1)',
+    'W105 row 5 seat 2: sold elsewhere',
+    'Take them off viagogo now, then Done in the app or the popup (or Taken off here). This comes every minute until then.'
+  ].join('\n'));
   assert.match(msg.click, /search=L2/, 'one listing: the button opens it');
   assert.equal(msg.priority, 5);
+  assert.match(T.message('takeOff', groups[0].items).message, /\nW105 row 5 seat 3: maybe sold on viagogo \(sale S2 did not say which tickets\)\n/);
   assert.deepEqual(T.takeOff(Object.assign({}, x, { now: EVENT + 4 * H })), [], 'once the event is over there is nothing to take off');
+});
+
+test('take it off: viagogo and StubHub, both ways; StubHub is named by its number, with no link', () => {
+  const tickets = four({ t1: { saleId: 'S1' }, t2: { saleId: 'sh:900' } });
+  const x = run({
+    purchases: byId([purchase('p1')]), tickets: byId(tickets),
+    listings: byId([listing('V1', { tickets: 4 }), listing('sh:77', { tickets: 4, market: 'stubhub' })]),
+    sales: byId([{ id: 'S1', userId: ME, listingId: 'V1', tickets: 1 }, { id: 'sh:900', userId: ME, listingId: 'sh:77', tickets: 1, market: 'stubhub' }]),
+    links: ['t1', 't2', 't3', 't4'].flatMap(t => [{ listingId: 'V1', ticketId: t }, { listingId: 'sh:77', ticketId: t }])
+  });
+  const out = T.takeOff(x);
+  assert.deepEqual(out.map(a => [a.key, a.market]), [['takeoff:t1:sh:77', 'stubhub'], ['takeoff:t2:V1', 'viagogo']],
+    'sold on viagogo: off StubHub; sold on StubHub: off viagogo; never the listing it sold from');
+  const groups = T.toFix(out);
+  const onSh = groups.find(g => g.key === 'sh:77'), onV = groups.find(g => g.key === 'V1');
+  assert.deepEqual([onSh.market, onV.market], ['stubhub', 'viagogo']);
+  const sh = T.message('takeOff', onSh.items);
+  assert.equal(sh.title, 'DOUBLE SALE RISK · take it off StubHub');
+  assert.match(sh.message, /\nStubHub listing 77 \(Active\) still has:\nW105 row 5 seat 1: sold on viagogo \(sale S1\)\nTake it off StubHub now/);
+  assert.deepEqual([sh.click, sh.clickLabel], ['', ''], 'no StubHub link');
+  assert.match(T.message('takeOff', onV.items).message, /\nviagogo listing V1 \(Active\) still has:\nW105 row 5 seat 2: sold on StubHub \(order 900\)\n/);
+  const ended = Object.assign({}, x, { listings: byId([listing('V1', { tickets: 4 }), listing('sh:77', { tickets: 4, market: 'stubhub', status: 'Deactivated' })]) });
+  assert.deepEqual(T.takeOff(ended).map(a => a.key), ['takeoff:t2:V1'], 'the StubHub listing ended: that one stops');
+  /* sales kept under other keys (an array, or the app's demo): found by their own id all the same */
+  const listed = Object.assign({}, x, { sales: Object.values(x.sales) });
+  assert.deepEqual(T.takeOff(listed).map(a => a.key), ['takeoff:t1:sh:77', 'takeoff:t2:V1'], 'never the listing a ticket sold from');
+});
+
+test('take it off, maybe: every unsold ticket of a sale that named none, until it is known which sold', () => {
+  const links = ['t1', 't2', 't3', 't4'].flatMap(t => [{ listingId: 'V1', ticketId: t }, { listingId: 'sh:77', ticketId: t }]);
+  const base = {
+    purchases: byId([purchase('p1')]), links,
+    listings: byId([listing('V1', { tickets: 4 }), listing('sh:77', { tickets: 4, market: 'stubhub' })]),
+    sales: byId([{ id: 'S1', userId: ME, listingId: 'V1', tickets: 2, seats: '1-2', row: '5' }])
+  };
+  const x = run(Object.assign({ tickets: byId(four()) }, base));
+  const out = T.takeOff(x);
+  assert.deepEqual(out.map(a => [a.ticket.id, a.maybe]), [['t1', true], ['t2', true], ['t3', true], ['t4', true]], 'S1 sold 2 of 4 on viagogo, named none: all 4 may be it');
+  assert.deepEqual(out.map(a => a.sales.map(s => s.id)), [['S1'], ['S1'], ['S1'], ['S1']]);
+  /* a PC matches it by seats, as the app does */
+  const plan = SK.stages.autoSellPlan(T.salePicks(x));
+  assert.deepEqual(plan, [{ saleId: 'S1', ticketIds: ['t1', 't2'] }], 'its Seats 1-2 in row 5 name exactly two of the listing\'s tickets');
+  const known = run(Object.assign({ tickets: byId(four({ t1: { saleId: 'S1' }, t2: { saleId: 'S1' } })) }, base));
+  assert.deepEqual(T.takeOff(known).map(a => [a.ticket.id, a.maybe]), [['t1', false], ['t2', false]], 'known: t3 and t4 drop out, t1 and t2 are sure');
+  assert.deepEqual(T.salePicks(known), [], 'a sale that names its tickets is not matched again');
+  /* one named by hand of two: the other is still unknown */
+  const half = run(Object.assign({ tickets: byId(four({ t3: { saleId: 'S1' } })) }, base));
+  assert.deepEqual(T.takeOff(half).map(a => [a.ticket.id, a.maybe]), [['t1', true], ['t2', true], ['t3', false], ['t4', true]]);
+});
+
+test('take it off: a confirmed reservation is sold; an open one is not; a counted lot names no tickets', () => {
+  const links = ['t1', 't2', 't3', 't4'].flatMap(t => [{ listingId: 'V1', ticketId: t }, { listingId: 'sh:77', ticketId: t }]);
+  const r = (o) => Object.assign({ id: 'R1', userId: ME, listingId: 'V1', tickets: 2, confirmedAt: NOW - H, createdAt: NOW - 2 * H }, o);
+  const base = {
+    purchases: byId([purchase('p1')]), links, tickets: byId(four({ t1: { reservationId: 'R1' }, t2: { reservationId: 'R1' } })),
+    listings: byId([listing('V1', { tickets: 4 }), listing('sh:77', { tickets: 4, market: 'stubhub' })])
+  };
+  const confirmed = T.takeOff(run(Object.assign({ reservations: byId([r()]) }, base)));
+  assert.deepEqual(confirmed.map(a => [a.key, a.maybe]), [['takeoff:t1:sh:77', false], ['takeoff:t2:sh:77', false]]);
+  assert.match(T.soldText(confirmed[0]), /reservation confirmed/);
+  /* its sale read, not joined yet: the reservation is that sale, so the other two are not maybes */
+  const read = run(Object.assign({ reservations: byId([r()]), sales: byId([{ id: 'S1', userId: ME, listingId: 'V1', tickets: 2 }]) }, base));
+  assert.deepEqual(T.takeOff(read).map(a => a.ticket.id), ['t1', 't2']);
+  assert.deepEqual(T.takeOff(run(Object.assign({ reservations: byId([r({ confirmedAt: 0 })]) }, base))), [], 'open: viagogo is still checking, nothing sold yet');
+  const counted = run({ purchases: byId([purchase('p2', { qty: 2, assigned: { listings: { V1: 2, 'sh:77': 2 } } })]), listings: base.listings,
+    sales: byId([{ id: 'S1', userId: ME, listingId: 'V1', tickets: 2 }]) });
+  assert.deepEqual(T.takeOff(counted), [], 'a counted lot is not watched: it has no tickets to name');
+});
+
+test('the double-sale alarm is always on, and the top priority is its alone', () => {
+  require('../core/settings.js');
+  const n = SK.settings.normalize({ notify: { takeOff: { desktop: false, phone: false }, noTickets: { phone: false } } }).notify;
+  assert.deepEqual(n.takeOff, { desktop: true, phone: true }, 'its switches cannot turn it off');
+  assert.deepEqual(n.noTickets, { desktop: true, phone: false }, 'the others still can');
+  const def = SK.settings.notifyType('takeOff');
+  assert.deepEqual([def.title, def.priority, def.locked, def.tags[0]], ['Double sale risk', 5, true, 'rotating_light']);
 });
 
 test('the texts: when an event is, and how long until it', () => {

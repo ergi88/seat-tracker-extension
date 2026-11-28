@@ -95,7 +95,7 @@ Reserved, Sold, Awaiting payout (3 hours after the event starts, viagogo has not
 sale's status is **Complete**), Done (the sale is in a deposit), Sold elsewhere and Unsold. The app
 shows them; see [the app's Ticket statuses](../seat-tracker-app/README.md#ticket-statuses).
 | `deposits`, `deposit_sales` | viagogo payouts that reached your bank, in both currencies with the bank's rate (worked out by the database), and the sales each paid: one currency per deposit, a sale in one deposit at most |
-| `listings.market` | `viagogo` (every listing the extension reads) or `stubhub` (IDs `sh:…`, later) |
+| `listings.market`, `sales.market` | `viagogo` (every listing and sale the extension reads) or `stubhub`: typed by hand in the app (nothing reads StubHub), IDs `sh:<StubHub's listing / order number>`; the database holds `sh:` IDs to StubHub, and a StubHub sale to a StubHub listing. The team's prices are viagogo's only. An active StubHub listing is never cleaned up (an ended one 120 days after it ended) |
 | `sales.seats` | viagogo's Seats on the sale (`1-4`) |
 | Storage bucket `tickets` | private, one PDF per ticket under `<your id>/`, only you can read or write your folder; the app deletes a PDF 7 days after its event |
 
@@ -639,11 +639,17 @@ own desktop and phone switch, plus quiet hours, mute, cooldown, confirmation of 
 and action buttons. **[NOTIFICATIONS.md](NOTIFICATIONS.md)** explains every case.
 
 Three more are about the tickets you bought: **No tickets yet** (a ticket with no PDF, or a mobile
-transfer not received, 7 days and again 2 days before its event; louder when some are already
-listed or sold), **Reservation not confirmed** (48 hours after you marked it) and **Take it off** (a
-sold ticket still on another active listing). Your tickets are yours alone, so a PC works these out
-only for whoever is signed in on it, every 10 minutes, and each goes out once. Quiet hours and mute
-hold them until they end.
+transfer not received, 7 days and again 2 days before its event) and **Reservation not confirmed**
+(48 hours after you marked it), each sent once and held by quiet hours and mute; and the highest
+alert there is, 🚨 **Double sale risk**: a ticket sold (on viagogo, on StubHub, or elsewhere), or maybe
+sold, still on another active listing. It comes **every minute** until the tickets are off that
+listing: a phone push (one PC a minute, through mute and quiet hours, with **Taken off**), and on every
+PC signed in as you a pop-up that stays, an alarm sound, a red **!!** badge and a red banner in the
+popup and the sidebar (with **Done**). It cannot be switched off. A PC also matches a viagogo sale to
+its tickets by its seats, as the app does, so the alarm does not wait for the app. StubHub listings
+show in the popup marked **StubHub**, with **Sold on StubHub…** (order number and which tickets); they
+are added in the app. Your tickets are yours alone, so a PC works these out only for whoever is
+signed in on it.
 
 Alerts are **per person**: about your own requests, to your own ntfy topic, on the PCs where you are
 signed in — once each, no matter which PC ran the scan.

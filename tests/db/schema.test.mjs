@@ -131,10 +131,15 @@ const once = () => as(A, `insert into public.handled_commands (id, user_id) valu
 ok((await once()).rows.length === 1 && (await once()).rows.length === 0, 'an alert about your tickets is sent once, whichever PC finds it');
 await db.query(`update public.handled_commands set handled_at = now() - interval '10 days'`);
 await db.query(`insert into public.handled_commands (id, user_id, handled_at) values ('once:old', '${A}', now() - interval '61 days')`);
+/* the double-sale alarm claims each minute it pushes: one PC a minute */
+const minute = () => as(A, `insert into public.handled_commands (id, user_id) values ('vital:${A}:sh:1:29000000', '${A}') on conflict do nothing returning id`);
+ok((await minute()).rows.length === 1 && (await minute()).rows.length === 0, 'the double-sale alarm goes out once a minute, whichever PC claims that minute');
+await db.query(`update public.handled_commands set handled_at = now() - interval '2 hours' where id like 'vital:%'`);
+await db.query(`insert into public.handled_commands (id, user_id, handled_at) values ('vital:${A}:sh:1:29000100', '${A}', now() - interval '10 minutes')`);
 await db.query('select public.cleanup_old()');
 const handledKept = (await db.query('select id from public.handled_commands order by id')).rows.map(r => r.id);
-ok(handledKept.length === 1 && handledKept[0].startsWith('once:') && handledKept[0] !== 'once:old',
-  'cleanup forgets handled commands after 2 days, but keeps a sent alert about your tickets for 60', handledKept);
+ok(handledKept.length === 2 && handledKept[0].startsWith('once:') && handledKept[0] !== 'once:old' && handledKept[1] === `vital:${A}:sh:1:29000100`,
+  'cleanup forgets handled commands after 2 days, keeps a sent alert about your tickets for 60, and the alarm\'s minute claims for an hour', handledKept);
 await db.query('delete from public.handled_commands');
 
 console.log('\n== viagogo listings: payout private, price shared');
@@ -227,6 +232,10 @@ await lst('sh:5001', 'Active', 4, 'stubhub');
 await lst('14000000003', 'Expired', 0);
 ok((await as(A, `select market from public.listings where listing_id = '13988951528'`)).rows[0].market === 'viagogo', 'a listing read before markets is on viagogo');
 ok(/listings_market_check/.test(await err(lst('14000000009', 'Active', 1, 'ebay'))), 'a listing is on viagogo or StubHub');
+ok(/listings_market_id/.test(await err(lst('sh:5002', 'Active', 1))), 'an "sh:" ID is a StubHub listing\'s, never viagogo\'s');
+ok(/listings_market_id/.test(await err(lst('14000000008', 'Active', 1, 'stubhub'))), 'and a StubHub listing\'s ID starts "sh:"');
+const tpIds = (await as(B, 'select listing_id from public.team_prices')).rows.map(r => r.listing_id);
+ok(tpIds.includes('14000000001') && !tpIds.includes('sh:5001'), 'the team\'s prices are viagogo\'s: a StubHub listing is not one of them', tpIds);
 const link = (who, l, t) => as(who, 'insert into public.listing_tickets (listing_id, ticket_id) values ($1, $2)', [l, t]);
 for (const t of ['t1', 't2', 't3']) await link(A, '14000000001', t);
 ok((await as(A, `select count(*)::int n from public.listing_tickets where listing_id = '14000000001'`)).rows[0].n === 3, 'three tickets go on a listing of three');
@@ -248,6 +257,19 @@ ok((await err(link(A, '14000000001', 't4'))) === '', 'a sold ticket no longer co
 ok((await as(A, `select seats from public.sales where sale_id = '7001'`)).rows[0].seats === '1', 'a sale keeps viagogo\'s seats');
 await as(B, `insert into public.sales (sale_id, user_id, tickets) values ('8001', $1, 1)`, [B]);
 ok(/sale_not_yours/.test(await err(as(A, `update public.tickets set sale_id = '8001' where id = 't2'`))), 'a ticket is sold only by its owner\'s sale');
+
+/* a StubHub sale: recorded by hand in the app, from a StubHub listing */
+const sale = (id, listing, market) => as(A, `insert into public.sales (sale_id, user_id, listing_id, tickets, market) values ($1, $2, $3, 1, $4)`, [id, A, listing, market]);
+ok((await as(A, `select market from public.sales where sale_id = '7001'`)).rows[0].market === 'viagogo', 'a sale is viagogo\'s unless it says otherwise');
+ok((await err(sale('sh:9001', 'sh:5001', 'stubhub'))) === '', 'a StubHub sale, from its StubHub listing');
+await as(A, `update public.tickets set sale_id = 'sh:9001' where id = 't2'`);
+ok((await as(A, `select sale_id from public.tickets where id = 't2'`)).rows[0].sale_id === 'sh:9001', 'takes its ticket like a viagogo sale');
+await as(A, `update public.tickets set sale_id = null where id = 't2'`);
+ok(/sales_market_id/.test(await err(sale('sh:9002', '14000000001', 'stubhub'))), 'a StubHub sale never comes from a viagogo listing');
+ok(/sales_market_id/.test(await err(sale('9003', null, 'stubhub'))), 'its ID starts "sh:"');
+ok(/sales_market_id/.test(await err(sale('sh:9004', null, 'viagogo'))), 'and a viagogo sale never has one');
+ok(/sales_market_id/.test(await err(sale('9005', 'sh:5001', 'viagogo'))), 'nor comes from a StubHub listing');
+ok(/sales_market_check/.test(await err(sale('9006', null, 'ebay'))), 'a sale is on viagogo or StubHub');
 
 /* a status set by hand: kept with what the facts said when it was set */
 await as(A, `update public.tickets set status_pin = 'sold', pinned_over = 'listed' where id = 't2'`);
@@ -330,7 +352,7 @@ ok((await as(A, `delete from storage.objects where name = '${A}/t1.pdf' returnin
 
 /* what these checks added goes, so the counts further down are as before */
 await db.query(`delete from public.listings where listing_id in ('14000000001', '14000000002', 'sh:5001', '14100000001')`);
-await db.query(`delete from public.sales where sale_id = '8001'`);
+await db.query(`delete from public.sales where sale_id in ('8001', 'sh:9001')`);
 await db.query(`delete from public.buy_accounts where id in ('acc9', 'accb')`);
 
 console.log('\n== money in lek: what a lot cost, and deposits in both currencies');
@@ -376,8 +398,15 @@ ok((await as(A, `select count(*)::int n from public.deposit_sales`)).rows[0].n =
   'deleting a deposit deletes what it paid, never the sales');
 
 await db.query(`insert into public.fx_rates (day, lek_per, source) values ('2020-01-02', '{"EUR": 123}', 'test-old')`);
+/* listings 121 days old: viagogo's not seen, a StubHub one still active, a StubHub one that ended */
+const old = `now() - interval '121 days'`;
+await db.query(`insert into public.listings (listing_id, user_id, status, market, seen_at, updated_at) values
+  ('14900000001', '${A}', 'Active', 'viagogo', ${old}, ${old}), ('sh:7701', '${A}', 'Active', 'stubhub', ${old}, ${old}), ('sh:7702', '${A}', 'Ended', 'stubhub', ${old}, ${old})`);
 await db.query('select public.cleanup_old()');
 ok((await db.query(`select count(*)::int n from public.fx_rates where day = '2020-01-02'`)).rows[0].n === 1, 'cleanup keeps old exchange rates: any day may need its rate');
+const leftL = (await db.query(`select listing_id from public.listings where listing_id in ('14900000001', 'sh:7701', 'sh:7702')`)).rows.map(r => r.listing_id);
+ok(leftL.join() === 'sh:7701', 'cleanup drops a viagogo listing not seen for 120 days and an ended StubHub one, never an active StubHub one (it is never read again)', leftL);
+await db.query(`delete from public.listings where listing_id = 'sh:7701'`);
 await db.query(`delete from public.fx_rates where source = 'test-old'`);
 await db.query(`delete from public.sales where sale_id in ('9101', '9103', '9201')`);
 await db.query(`delete from public.deposits where id in ('d2', 'db2')`);

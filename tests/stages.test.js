@@ -135,3 +135,32 @@ test('when each tracked event is: its title first, else your first listing or sa
 test('counts add up', () => {
   assert.deepEqual(S.addCounts([{ listed: 2, sold: 1 }, { listed: 1, unsold: 0 }, null]), { listed: 3, sold: 1 });
 });
+
+/* which tickets a sale took (the app matched them alone at first; a PC does too now) */
+test('viagogo\'s Seats, as written', () => {
+  assert.deepEqual(S.parseSeats('1-4'), ['1', '2', '3', '4']);
+  assert.deepEqual(S.parseSeats('Seats 1 - 3'), ['1', '2', '3']);
+  assert.deepEqual(S.parseSeats('1, 2, 03'), ['1', '2', '3']);
+  assert.deepEqual(S.parseSeats('12 to 13'), ['12', '13']);
+  assert.deepEqual(S.parseSeats('A1-A3'), ['A1', 'A2', 'A3']);
+  assert.deepEqual(S.parseSeats('7; 9 and 11'), ['7', '9', '11']);
+  assert.deepEqual(S.parseSeats(''), []);
+  assert.deepEqual(S.parseSeats(null), []);
+  assert.deepEqual(S.parseSeats('1-400'), [], 'a range that long is not seats');
+  assert.deepEqual(S.parseSeats('A1-B3'), []);
+  assert.equal(S.seatKey(' a-01 '), 'A01', 'letters kept, case folded');
+  assert.equal(S.seatKey('007'), '7');
+  assert.equal(S.seatKey(undefined), '');
+});
+
+test('a sale is matched when its Seats name exactly its tickets, in its row', () => {
+  const entry = (id, seat, row = 'O') => ({ ticket: { id, seat, row, saleId: null } });
+  const candidates = [entry('t1', '1'), entry('t2', '2'), entry('t3', '3'), entry('t4', '4'), entry('t5', '3', 'P')];
+  const pick = (s, extra = {}) => Object.assign({ sale: Object.assign({ id: 'S', tickets: 2, row: 'O' }, s), matched: 0, candidates }, extra);
+  assert.deepEqual(S.autoSellPlan([pick({ seats: '3-4' })]), [{ saleId: 'S', ticketIds: ['t3', 't4'] }]);
+  assert.deepEqual(S.autoSellPlan([pick({ seats: '3-4', row: '' })]), [], 'no row: seat 3 is in two rows, ask');
+  assert.deepEqual(S.autoSellPlan([pick({ seats: '3' })]), [], 'Seats name 1, the sale took 2: ask');
+  assert.deepEqual(S.autoSellPlan([pick({ seats: '' })]), [], 'no Seats: ask');
+  assert.deepEqual(S.autoSellPlan([pick({ seats: '8-9' })]), [], 'not on this listing: ask');
+  assert.deepEqual(S.autoSellPlan([pick({ seats: '3-4' }, { matched: 1 })]), [], 'one already picked by hand: left alone');
+});

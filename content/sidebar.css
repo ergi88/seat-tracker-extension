@@ -108,3 +108,8 @@
 .vg-team-list .p { font-weight: 600; font-variant-numeric: tabular-nums; }
 .vg-team-list .p.low { color: var(--ok, #12875a); }
 .vg-add > .sk-section-title { margin-top: 4px; }
+
+/* the double-sale alarm: the folded tab turns red and pulses (content/shell.js) */
+.sk-tab.vital-tab { background: #d93b30 !important; border-color: #d93b30 !important; color: #fff !important; animation: sk-vital-tab 1.4s ease-in-out infinite; }
+@keyframes sk-vital-tab { 50% { box-shadow: -2px 2px 18px 4px rgba(217, 59, 48, .75); } }
+@media (prefers-reduced-motion: reduce) { .sk-tab.vital-tab { animation: none; } }

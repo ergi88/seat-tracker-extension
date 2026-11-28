@@ -6,7 +6,8 @@
   'use strict';
   const SK = root.SK = root.SK || {};
 
-  /* Every kind of notification. Priorities are ntfy's 1-5. */
+  /* Every kind of notification. Priorities are ntfy's 1-5. locked: always on,
+   * for desktop and phone; its switches cannot turn it off. */
   const NOTIFY_TYPES = [
     { key: 'available', title: 'Tickets available now', label: 'Tickets available now', priority: 5, tags: ['tada'], desktop: true, phone: true },
     { key: 'low', title: 'Running low', label: 'Running low', priority: 4, tags: ['warning'], desktop: true, phone: true },
@@ -20,7 +21,9 @@
     /* about the tickets you bought (core/ticketalerts.js): yours alone */
     { key: 'noTickets', title: 'No tickets yet', label: 'Tickets not here yet, 7 and 2 days before the event', priority: 4, tags: ['tickets'], desktop: true, phone: true },
     { key: 'reservedLong', title: 'Reservation not confirmed', label: 'A reservation not confirmed after 48 hours', priority: 4, tags: ['hourglass'], desktop: true, phone: true },
-    { key: 'takeOff', title: 'Take it off', label: 'A sold ticket still on another listing', priority: 5, tags: ['no_entry'], desktop: true, phone: true },
+    /* the double-sale alarm: the highest there is, every minute until it is off
+     * (the key is the old once-only "Take it off", so saved switches still read) */
+    { key: 'takeOff', title: 'Double sale risk', label: 'Double sale risk: a sold ticket still on another listing (every minute until it is off)', priority: 5, tags: ['rotating_light', 'bangbang'], desktop: true, phone: true, locked: true },
     { key: 'summary', title: 'Summary', label: 'Summary', priority: 2, tags: ['clipboard'], desktop: false, phone: true }
   ];
 
@@ -175,7 +178,7 @@
     out.notify = {};
     for (const t of NOTIFY_TYPES) {
       const cur = (s.notify || {})[t.key] || {};
-      out.notify[t.key] = {
+      out.notify[t.key] = t.locked ? { desktop: true, phone: true } : {
         desktop: cur.desktop === undefined ? t.desktop : !!cur.desktop,
         phone: cur.phone === undefined ? t.phone : !!cur.phone
       };
@@ -227,6 +230,9 @@
    * PC found and synced across — so a PC behaves the same either way.
    * -> { show, why } */
   function showsHere(cfg, type, at) {
+    /* the double-sale alarm shows on every PC signed in as you, even a silent one */
+    const def = notifyType(type);
+    if (def && def.locked) return { show: true, why: '' };
     const pc = (cfg && cfg.pcNotify) || DEFAULTS.pcNotify;
     const route = ((cfg && cfg.notify) || {})[type] || {};
     if (pc.mode === 'off') return { show: false, why: 'desktop alerts are off on this PC' };

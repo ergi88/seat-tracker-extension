@@ -147,6 +147,78 @@ const Notify = (() => {
     } catch (e) { /* the OS may have notifications switched off */ }
   }
 
+  /* ---------------- THE DOUBLE-SALE ALARM (bg/alerts.js vital) -------- */
+
+  /* The push for one listing to take down: ntfy's top priority, through mute
+   * and quiet hours (it cannot be switched off). Its buttons: the viagogo
+   * listing (when it is one) and Taken off, which posts "off listing=<id>"
+   * to your command topic: a PC signed in as you then does Done. */
+  async function vitalPush(userId, g, msg) {
+    const m = await model();
+    const cfg = m.settingsFor(userId);
+    const def = SK.settings.notifyType('takeOff');
+    const actions = [];
+    if (msg.click) actions.push({ action: 'view', label: msg.clickLabel || 'Viagogo listing', url: msg.click, clear: false });
+    if (cfg.cmdTopic) {
+      actions.push({ action: 'http', label: 'Taken off', url: `${cfg.ntfyServer}/${encodeURIComponent(cfg.cmdTopic)}`, method: 'POST', body: `off listing=${g.key}`, clear: true });
+    }
+    const push = cfg.phoneTopic
+      ? await publish(cfg, { title: msg.title, message: msg.message, priority: 5, tags: def.tags, click: msg.click, actions })
+      : { ok: false, reason: 'no ntfy topic set' };
+    await notePush('takeOff', userId, push, m);
+    return push;
+  }
+
+  /* On this PC, whoever pushes: one pop-up that stays until clicked, shown
+   * again with the alarm sound every minute (and at once when what is at
+   * risk changes), gone once nothing is. Every PC signed in as you, even
+   * one whose desktop alerts are off. list: [{ key, title, message, click }] */
+  const VITAL_ID = 'sk-vital';
+  const VITAL_EVERY = 55000;
+  async function vitalHere(list) {
+    const { vitalShown } = await chrome.storage.session.get('vitalShown');
+    if (!list.length) {
+      if (vitalShown) {
+        try { await chrome.notifications.clear(VITAL_ID); } catch (e) { /* gone already */ }
+        await chrome.storage.session.remove('vitalShown');
+      }
+      return false;
+    }
+    const keys = list.map(x => x.key).join('|');
+    const now = Date.now();
+    if (vitalShown && vitalShown.keys === keys && now - vitalShown.at < VITAL_EVERY) return false;
+    const title = list.length === 1 ? list[0].title : `DOUBLE SALE RISK · ${list.length} listings to take down`;
+    const message = list.map(x => x.message).join('\n\n').slice(0, 1000);
+    const click = list.length === 1 && list[0].click ? list[0].click : chrome.runtime.getURL('popup/popup.html?page=1');
+    try {
+      await chrome.notifications.clear(VITAL_ID);
+      await chrome.notifications.create(VITAL_ID, {
+        type: 'basic', iconUrl: chrome.runtime.getURL('icons/128.png'), title: '🚨 ' + title, message, priority: 2, requireInteraction: true
+      });
+      await chrome.storage.session.set({ ['notif:' + VITAL_ID]: { url: click, eventKey: null, buttons: [] } });
+    } catch (e) { /* the OS may have notifications switched off: the badge and the sound still come */ }
+    await chrome.storage.session.set({ vitalShown: { at: now, keys } });
+    await alarmSound();
+    return true;
+  }
+
+  /* The alarm sound. A service worker plays nothing itself: an offscreen page
+   * (offscreen/alarm.html) does, made the first time it is needed. */
+  async function alarmSound() {
+    try {
+      if (!chrome.offscreen) return false;
+      const open = chrome.runtime.getContexts
+        ? (await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] })).length > 0
+        : false;
+      if (!open) {
+        await chrome.offscreen.createDocument({ url: 'offscreen/alarm.html', reasons: ['AUDIO_PLAYBACK'], justification: 'The double-sale alarm sound' })
+          .catch(e => { if (!/single offscreen|already/i.test(String(e && e.message))) throw e; });
+      }
+      await chrome.runtime.sendMessage({ target: 'sk-alarm', type: 'ring' });
+      return true;
+    } catch (e) { return false; }
+  }
+
   async function publish(cfg, msg) {
     if (!cfg.phoneTopic) return { ok: false, reason: 'no ntfy topic set' };
     const bodies = U.splitMessage(msg.message || '', U.NTFY_LIMIT);
@@ -237,5 +309,5 @@ const Notify = (() => {
     else if (b && b.scan && info.eventKey) scanEvent(info.eventKey, 'tracked', { reuse: true }).catch(() => {});
   });
 
-  return { send, reply, publish, showDesktop, local, testPhone, testDesktop };
+  return { send, reply, publish, showDesktop, local, testPhone, testDesktop, vitalPush, vitalHere, alarmSound };
 })();
