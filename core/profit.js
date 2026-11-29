@@ -163,8 +163,10 @@
       const cats = picked.length ? picked : (s.cats || []).map(String);
       const prices = cats.map(k => Number(x.event.cats && x.event.cats[k] && x.event.cats[k].price)).filter(p => p > 0);
       if (prices.length) {
+        /* the currency the event's page sells in ($ in Istanbul), euro before pages said */
+        const cur = currencyOf(x.event.extra && x.event.extra.currency) || 'EUR';
         return {
-          amount: Math.max(...prices), currency: 'EUR', source: picked.length ? 'picked price' : 'section price',
+          amount: Math.max(...prices), currency: cur, source: picked.length ? 'picked price' : 'section price',
           range: prices.length > 1 ? [Math.min(...prices), Math.max(...prices)] : null
         };
       }

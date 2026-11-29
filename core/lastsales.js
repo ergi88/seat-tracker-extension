@@ -203,10 +203,16 @@
     Number(s.tickets) || 0, (Number(s.price) || 0).toFixed(2), s.currency || ''].join('|');
 
   /* The newest sale saved for the same event, and whether `sale` is it.
+   * The same event is the same name and, when both carry one, the same
+   * viagogo event ID: the name leaves the date out, so two nights of one
+   * show (or one tour in two cities) would share one "newest sale", and each
+   * scan of one would save the other's latest sale again (2026-11-28).
    * -> { latest, same } */
   function compare(saved, sale) {
     const key = sale.vgKey || vgKeyOf(sale.title);
-    const latest = (saved || []).filter(s => (s.vgKey || vgKeyOf(s.title)) === key)
+    const id = String(sale.vgEventId || '');
+    const mine = s => (s.vgKey || vgKeyOf(s.title)) === key && !(id && s.vgEventId && String(s.vgEventId) !== id);
+    const latest = (saved || []).filter(mine)
       .sort((a, b) => (b.firstSeen || 0) - (a.firstSeen || 0))[0] || null;
     /* two listings never make the same sale, whatever else they share */
     const other = !!latest && !!latest.listingId && !!sale.listingId && String(latest.listingId) !== String(sale.listingId);

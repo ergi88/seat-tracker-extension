@@ -1,5 +1,5 @@
 /* ------------------------------------------------------------------
- * Seat Tracker on posttick.com/c/*
+ * Seat Tracker on posttick.com/c/* and posttick.com/events/c/*
  * The map is a seats.io chart, so badges sit in a strip under it, and the
  * sidebar drives the site's own chart (zoom + spotlight) through a small
  * page-world script. View only: nothing is ever selected or held.

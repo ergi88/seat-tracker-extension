@@ -211,6 +211,26 @@ test('compare: another listing is another sale, even at the same section, ticket
   assert.equal(L.compare(saved, L.clean(base)).same, true, 'the toast on a page has no listing: same as before');
 });
 
+test('compare: two events with the same name keep their own newest sale', () => {
+  /* two nights of one show: the same name, two viagogo events */
+  const title = 'Dua Lipa - Radical Optimism Tour';
+  const night1 = { title, vgEventId: '161613530', section: 'N207', tickets: 2, price: 120, currency: 'USD', listingId: '14514628268' };
+  const night2 = { title, vgEventId: '161613531', section: 'S105', tickets: 4, price: 300, currency: 'USD', listingId: '14514699999' };
+  const x = Object.assign(L.clean(night1), { id: '1', firstSeen: 1000 });
+  const y = Object.assign(L.clean(night2), { id: '2', firstSeen: 2000 });
+  /* night 2's sale is the newest by name, yet night 1 asked again is still night 1's own sale */
+  assert.deepEqual(L.compare([x, y], L.clean(night1)), { latest: x, same: true });
+  assert.deepEqual(L.compare([x, y], L.clean(night2)), { latest: y, same: true });
+  /* a first sale for night 1 is new even though night 2 has one */
+  assert.deepEqual(L.compare([y], L.clean(night1)), { latest: null, same: false });
+  /* a toast with no event ID still goes by the name */
+  const noId = Object.assign({}, night2, { vgEventId: '', listingId: '' });
+  assert.equal(L.compare([x, y], L.clean(noId)).same, true);
+  /* an old sale saved with no event ID still counts for either night */
+  const old = Object.assign(L.clean(Object.assign({}, night1, { vgEventId: '' })), { id: '0', firstSeen: 500 });
+  assert.deepEqual(L.compare([old], L.clean(night1)), { latest: old, same: true });
+});
+
 test('sessionsFrom reads viagogo\'s list of sell sessions in the browser', () => {
   const raw = JSON.stringify({
     '161613530': { pipelineStateId: '50e4a792-0922-41c1-a78f-4758882389ec', lastUpdated: 1793949954985 },

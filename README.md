@@ -168,7 +168,7 @@ whoever is sitting at it. Nothing is lost — sign in again and everything comes
 | **eBileta Kosovo** | `eu.ebileta.al` — the same software as eBileta, read the same way; prices in euro. Its event page (`listaEventiPub.do`) shows the sector list itself and names no event, so an event is known by the `idSM` in its sector links (e.g. `ebileta-ks:1215`) | 1 request per sector, uses your login |
 | **eFinity** | one public JSON API with the whole venue as SVG | 1 request for every sector |
 | **eFinity · Bar Table** | every `BARSKI STO` article gathered into one sector, a row per table | no extra request — the same response |
-| **Posttick** | the event page's seats.io keys + three public seats.io endpoints | 2–3 requests for every sector |
+| **Posttick** | the event page's seats.io keys + three public seats.io endpoints. Event pages live on two paths: older events on `posttick.com/c/<organiser>/<show>/`, newer ones on `posttick.com/events/c/<organiser>/<show>/` (each a 404 on the other's). Either link tracks the same event; the path it was tracked from is remembered, and the other is tried if the page is not there | 2–3 requests for every sector |
 
 Requests go out **one at a time, at least 0.8 s apart**, whatever asked for them.
 
@@ -557,7 +557,8 @@ the price list, and the inventory: lots put on listings, tickets still to buy) l
 Accounts and purchases are yours alone. The limits and the price list are the team's.
 
 **Tickets** come from their PDF, in the app (**New Lot**): one ticket per page, each with its own
-private PDF, put on listings and marked sold one by one (see [the app's
+private PDF, put on listings and marked sold one by one. A site that sends one PDF per ticket needs
+no merging: the app takes several PDFs at once as one lot (see [the app's
 Inventory](../seat-tracker-app/README.md#inventory) and [Tickets in the database](#tickets-in-the-database)).
 The lots **Add purchase** makes here have their tickets from the start, each **Awaiting tickets** in
 the app: when the PDF comes, **Upload PDF** on the lot puts each page on its ticket (by its number,
@@ -696,8 +697,9 @@ Phone setup: install the **ntfy** app, subscribe to a long, hard-to-guess topic,
   and a Supabase outage never signs anyone out.
 - **eBileta scans use your browser session.** If you are logged out, you get *Scan failing* once and the
   last good scan is kept. Don't scan while you're mid-checkout on eBileta in the same browser.
-- **Posttick prices** come from a checked price table for Max Amini and from each event page for
-  other shows.
+- **Posttick prices** come from a checked price table for the Max Amini Tirana show and from each event
+  page for other shows, in the currency the page sells in (its schema.org `priceCurrency`): euro in
+  Tirana, dollars for Max Amini in Istanbul. The buy price and the face values carry that currency.
 - **eFinity standing areas** (PARTER, FAN PIT) publish no seat data; they stay NOT SCANNED.
 - **eFinity bar tables.** Each `BARSKI STO` is its own article, so asking for "a table" would mean
   picking one of a dozen sectors and hoping. The **Bar Table** sector stands for all of them, one row

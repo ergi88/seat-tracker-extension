@@ -24,6 +24,16 @@
   const REGIONS = ['eu', 'na', 'sa', 'oc'];
   const cdn = region => `https://cdn-${region}.seatsio.net`;
 
+  /* posttick serves event pages on two paths, each a 404 on the other's:
+   *   /c/<organiser>/<show>/<lang>/          the events before December 2026
+   *   /events/c/<organiser>/<show>/<lang>    the newer ones (Max Amini, Istanbul)
+   * The event is "<organiser>/<show>" on either, so its key never changes;
+   * the path it lives on is kept in extra.path, taken from the link it was
+   * tracked with and corrected by loadEvent if posttick ever moves it. */
+  const PATHS = ['c', 'events/c'];
+  const PAGE_URL = /^https?:\/\/(?:www\.)?posttick\.com\/((?:events\/)?c)\/([^/?#]+)\/([^/?#]+)/;
+  const SIGN = { USD: '$', EUR: '€', GBP: '£' };
+
   /* Events that were tracked before the merge. Their price table was
    * checked by hand and wins over the page's own list; the keys are a
    * fallback if the event page ever cannot be read. */
@@ -102,11 +112,43 @@
     return Object.keys(out).length ? out : null;
   }
 
+  /* the currency the page sells in, from its schema.org offer
+   * ("priceCurrency":"USD"), as the sign prices are written with; null when
+   * the page does not say */
+  function parseCurrency(html) {
+    const code = ((/"priceCurrency"\s*:\s*"([A-Z]{3})"/.exec(String(html)) || [])[1]) || null;
+    return code ? SIGN[code] || code : null;
+  }
+
   function parsePage(html) {
     const uuid = key => (new RegExp(`\\b${key}\\s*:\\s*["']([0-9a-f-]{36})["']`, 'i').exec(html) || [])[1] || null;
     const title = ((/<title>([^<]*)<\/title>/i.exec(html) || [])[1] || '')
       .replace(/\s*-\s*posttick\.com\s*$/i, '').replace(/\s+/g, ' ').trim();
-    return { workspaceKey: uuid('publicKey') || uuid('workspaceKey'), eventKey: uuid('event'), prices: parsePrices(html), title: SK.util.decodeHtml(title) };
+    return {
+      workspaceKey: uuid('publicKey') || uuid('workspaceKey'), eventKey: uuid('event'),
+      prices: parsePrices(html), currency: parseCurrency(html), title: SK.util.decodeHtml(title)
+    };
+  }
+
+  /* The event page on the path the event is known to live on, else on the
+   * other one: the first that carries a chart wins, else the first that
+   * answered at all (its title is still worth having). -> { page, path } */
+  async function readPage(ev, ctx) {
+    const known = pathOf(ev);
+    let answered = null;
+    let lastErr = null;
+    for (const path of [known, ...PATHS.filter(p => p !== known)]) {
+      try {
+        const page = parsePage(await ctx.net.text(eventUrl({ siteId: ev.siteId, extra: { path } })));
+        if (page.eventKey) return { page, path };
+        answered = answered || { page, path };
+      } catch (e) {
+        lastErr = e;
+        if (!/HTTP 404/.test(e.message)) throw e;   // only a page that is not there moves on
+      }
+    }
+    if (answered) return answered;
+    throw lastErr || new Error('the event page cannot be read');
   }
 
   /* ---------------- seats.io ---------------------------------------- */
@@ -185,7 +227,13 @@
     return out;
   }
 
-  function eventUrl(ev) { return `https://posttick.com/c/${ev.siteId}/en/`; }
+  /* an event tracked before both paths existed has no extra.path: it is on /c/ */
+  function pathOf(ev) {
+    const p = ev && ev.extra && ev.extra.path;
+    return PATHS.includes(p) ? p : 'c';
+  }
+
+  function eventUrl(ev) { return `https://posttick.com/${pathOf(ev)}/${ev.siteId}/en/`; }
 
   SK.registerSite({
     id: 'posttick',
@@ -197,11 +245,18 @@
     badges: 'badge strip under the map',
     sectorMaxAgeMs: 12 * 3600 * 1000,
 
-    /* https://posttick.com/c/<organiser>/<show>/<lang>/ -> "<organiser>/<show>" */
+    /* https://posttick.com/c/<organiser>/<show>/<lang>/ and
+     * https://posttick.com/events/c/<organiser>/<show>/<lang> -> "<organiser>/<show>" */
     eventFromUrl(url) {
-      const m = /^https?:\/\/(?:www\.)?posttick\.com\/c\/([^/?#]+)\/([^/?#]+)/.exec(String(url || ''));
-      if (!m || /^[a-z]{2}$/i.test(m[2])) return null;
-      return `${m[1]}/${m[2]}`;
+      const m = PAGE_URL.exec(String(url || ''));
+      if (!m || /^[a-z]{2}$/i.test(m[3])) return null;
+      return `${m[2]}/${m[3]}`;
+    },
+
+    /* the path the link was on, so the event page is asked for where it is */
+    extraFromUrl(url) {
+      const m = PAGE_URL.exec(String(url || ''));
+      return m ? { path: m[1] } : {};
     },
 
     eventUrl,
@@ -212,19 +267,21 @@
 
     async loadEvent(ev, ctx) {
       const known = KNOWN[ev.siteId] || {};
+      const had = ev.extra || {};
       let page = {};
-      try { page = parsePage(await ctx.net.text(eventUrl(ev))); }
-      catch (e) { if (!known.workspaceKey) throw e; }
+      let path = pathOf(ev);
+      try { ({ page, path } = await readPage(ev, ctx)); }
+      catch (e) { if (!known.workspaceKey && !had.eventKey) throw e; }   // the chart keys from the last load still work
 
-      const workspaceKey = page.workspaceKey || known.workspaceKey || (ev.extra && ev.extra.workspaceKey);
-      const eventKey = page.eventKey || known.eventKey || (ev.extra && ev.extra.eventKey);
+      const workspaceKey = page.workspaceKey || known.workspaceKey || had.workspaceKey;
+      const eventKey = page.eventKey || known.eventKey || had.eventKey;
       if (!workspaceKey || !eventKey) throw new Error('no seats.io chart on the event page');
 
-      const { info, region } = await renderingInfo(ctx, workspaceKey, eventKey, (ev.extra && ev.extra.region) || known.region);
+      const { info, region } = await renderingInfo(ctx, workspaceKey, eventKey, had.region || known.region);
       const extra = {
-        workspaceKey, eventKey, region, chartKey: info.chartKey,
-        currency: known.currency || '€',
-        pagePrices: page.prices || (ev.extra && ev.extra.pagePrices) || null
+        workspaceKey, eventKey, region, chartKey: info.chartKey, path,
+        currency: known.currency || page.currency || had.currency || '€',
+        pagePrices: page.prices || had.pagePrices || null
       };
       const layout = await layoutFor(ctx, extra, info);
       return {
@@ -261,7 +318,7 @@
     }
   });
 
-  SK.posttick = { decodeSeatsio, parsePage, parsePrices, buildLayout, shortSec, catSlug };
+  SK.posttick = { decodeSeatsio, parsePage, parsePrices, parseCurrency, buildLayout, shortSec, catSlug, pathOf };
 
   if (typeof module === 'object' && module.exports) module.exports = SK;
 })(globalThis);

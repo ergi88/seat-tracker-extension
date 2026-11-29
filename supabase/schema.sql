@@ -447,6 +447,24 @@ create table if not exists public.vg_last_sales (
 alter table public.vg_last_sales add column if not exists listing_id text not null default '';
 create index if not exists vg_last_sales_event on public.vg_last_sales (vg_key, first_seen desc);
 create index if not exists vg_last_sales_tracked on public.vg_last_sales (event_key, sector_id);
+-- Clean-up (2026-11-28). Before core 3.3.1 the scan told events apart by
+-- name alone, so two events with one name (two nights of one show) each
+-- saved the other's latest sale again on every round. A row that repeats the
+-- row before it for the same viagogo event (same section, row, tickets,
+-- price, currency and listing) is that same sale again: the first one stays.
+-- Rows with no viagogo event ID are left as they are. The fixed scan never
+-- writes such a repeat, so running this again finds nothing to remove.
+with seq as (
+  select id,
+         lag(id) over w is not null
+         and (section, row_label, tickets, price, currency, listing_id) is not distinct from
+             (lag(section) over w, lag(row_label) over w, lag(tickets) over w,
+              lag(price) over w, lag(currency) over w, lag(listing_id) over w) as again
+  from public.vg_last_sales
+  where vg_event_id <> ''
+  window w as (partition by vg_event_id order by first_seen, id)
+)
+delete from public.vg_last_sales v using seq where v.id = seq.id and seq.again;
 
 -- ------------------------------------------------ viagogo saved scans
 

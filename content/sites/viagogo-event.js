@@ -2493,7 +2493,10 @@
     const typed = tracked.sectors.find((x) => x.price && x.price.source === "list");
     if (typed) return typed.price.currency;
     const site = SK.sites && SK.sites[tracked.site];
-    return (site && site.priceCurrency) || ({ ebileta: "ALL", efinity: "RSD", posttick: "EUR" })[tracked.site] || "ALL";
+    if (site && site.priceCurrency) return site.priceCurrency;
+    /* Posttick sells each event in its own currency (the event's sign: € or $) */
+    if (tracked.site === "posttick") return P.currencyOf(tracked.currency) || "EUR";
+    return ({ ebileta: "ALL", efinity: "RSD" })[tracked.site] || "ALL";
   }
 
   async function putPrice(s, tracked, sector, keeps) {

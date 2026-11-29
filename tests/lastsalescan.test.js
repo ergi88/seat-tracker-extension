@@ -172,6 +172,24 @@ test('the same sale again is not saved twice; another listing is', async () => {
   assert.equal(w.saved.length, 2);
 });
 
+test('two events with the same name: each one\'s sale is saved once, round after round', async () => {
+  /* two nights of one show: viagogo gives both the same name */
+  const name = 'Dua Lipa - Radical Optimism Tour';
+  const w = world({ answers: { recent: id => ({ status: 200, body: JSON.stringify(id === S1
+    ? { listingId: 14514628268, quantity: 2, section: 'N207', price: '$120.00', eventName: name }
+    : { listingId: 14514699999, quantity: 4, section: 'S105', price: '$300.00', eventName: name }) }) } });
+  await w.S.learn({ '161613530': { id: S1, at: w.now() }, '161600003': { id: S2, at: w.now() } });
+  for (let round = 0; round < 4; round++) {
+    await step(w);
+    await step(w);
+    w.later(30 * 60000);
+  }
+  assert.equal(w.requests.filter(r => /GetRecentlySold/.test(r.url)).length, 8, 'both events asked every round');
+  assert.equal(w.saved.length, 2, 'one sale each, not one more every half hour');
+  assert.deepEqual(w.saved.map(s => s.vgEventId).sort(), ['161600003', '161613530']);
+  assert.equal(w.last().result, 'same');
+});
+
 test('{} is "no sale"; an old session that says {} is renewed', async () => {
   const w = world({ answers: { recent: () => ({ status: 200, body: '{}' }) } });
   w.m.listings = { l1: w.m.listings.l1 };

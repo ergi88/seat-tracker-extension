@@ -438,6 +438,30 @@ ok(/duplicate key/.test(await fails(A, `insert into public.vg_scans (vg_event_id
 ok(/row-level security/.test(await fails(B, `insert into public.vg_scans (user_id, vg_event_id, scanned_at) values ($1, '1', now())`, [A])), 'nobody saves a scan under someone else');
 ok(/\|3$/.test((await as(A, 'select public.sync_status() s')).rows[0].s.vgScans), 'sync status counts your own scans');
 
+console.log('\n== viagogo last sales: the repeats the scan saved before core 3.3.1 go');
+/* two nights of one show (one name): the old scan saved each one's sale again every round */
+const lastSale = (ev, at, section, tickets, price, listing) => as(A, `insert into public.vg_last_sales
+  (vg_key, vg_event_id, title, section, tickets, price, currency, listing_id, first_seen, last_seen)
+  values ('dualiparadicaloptimismtour', $1, 'Dua Lipa - Radical Optimism Tour', $2, $3, $4, 'USD', $5, $6, $6)`,
+  [ev, section, tickets, price, listing, at]);
+await lastSale('161613530', '2026-11-28T09:00:00Z', 'N207', 2, 120, '14514628268');
+await lastSale('161613531', '2026-11-28T09:01:00Z', 'S105', 4, 300, '14514699999');
+await lastSale('161613530', '2026-11-28T09:30:00Z', 'N207', 2, 120, '14514628268');
+await lastSale('161613531', '2026-11-28T09:31:00Z', 'S105', 4, 300, '14514699999');
+await lastSale('161613530', '2026-11-28T10:00:00Z', 'N207', 2, 120, '14514628268');
+/* real sales: a new one, then the first look again from another listing */
+await lastSale('161613530', '2026-11-28T10:30:00Z', 'E106', 1, 80, '14514600001');
+await lastSale('161613530', '2026-11-28T11:00:00Z', 'N207', 2, 120, '14514600002');
+/* a toast with no event ID is left alone, repeat or not */
+await lastSale('', '2026-11-28T11:00:00Z', 'N207', 2, 120, '');
+await lastSale('', '2026-11-28T11:30:00Z', 'N207', 2, 120, '');
+await db.exec(SCHEMA);
+const lastSales = (await as(B, `select vg_event_id, section, listing_id from public.vg_last_sales order by vg_event_id, first_seen`)).rows
+  .map(r => `${r.vg_event_id || '-'}:${r.section}:${r.listing_id || '-'}`);
+ok(lastSales.join() === '-:N207:-,-:N207:-,161613530:N207:14514628268,161613530:E106:14514600001,161613530:N207:14514600002,161613531:S105:14514699999',
+  'each night keeps its sale once; real sales and rows with no event ID stay', lastSales);
+await db.exec(SCHEMA);
+ok((await db.query('select count(*)::int n from public.vg_last_sales')).rows[0].n === 6, 'running schema.sql again removes nothing more');
 
 console.log('\n== shared tickets: teammates who buy together');
 await as(A, `insert into public.buy_accounts (id, user_id, email) values ('accs', $1, 'shared@example.com')`, [A]);

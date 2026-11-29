@@ -125,7 +125,7 @@
       "run_at": "document_idle"
     },
     {
-      "matches": ["https://posttick.com/c/*"],
+      "matches": ["https://posttick.com/c/*", "https://posttick.com/events/c/*"],
       "js": [
         "core/util.js",
         "core/rules.js",
