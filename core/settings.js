@@ -24,6 +24,8 @@
     /* the double-sale alarm: the highest there is, every minute until it is off
      * (the key is the old once-only "Take it off", so saved switches still read) */
     { key: 'takeOff', title: 'Double sale risk', label: 'Double sale risk: a sold ticket still on another listing (every minute until it is off)', priority: 5, tags: ['rotating_light', 'bangbang'], desktop: true, phone: true, locked: true },
+    /* a ticket shared with teammates sold: every one of them hears at once, as loud */
+    { key: 'sharedSold', title: 'Shared tickets sold', label: 'Shared tickets sold: whoever sold them, every partner hears at once', priority: 5, tags: ['rotating_light', 'handshake'], desktop: true, phone: true, locked: true },
     { key: 'summary', title: 'Summary', label: 'Summary', priority: 2, tags: ['clipboard'], desktop: false, phone: true }
   ];
 
