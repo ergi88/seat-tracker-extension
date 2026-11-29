@@ -16,6 +16,25 @@ test('eBileta: month first, time in the same part, venue in capitals', () => {
 test('Posttick: date and time in parts of their own', () => {
   assert.deepEqual(split('Max Amini - 27.11.2026 - 9:30 PM - Pallati i Kongreseve, Tirana'),
     { name: 'Max Amini', date: '2026-11-27', time: '21:30', venue: 'Pallati i Kongreseve, Tirana' });
+  assert.deepEqual(split('Max Amini - 11.12.2026 - 7:00 PM - Lutfi Kirdar ICEC - Istanbul - Turkey'),
+    { name: 'Max Amini', date: '2026-12-11', time: '19:00', venue: 'Lutfi Kirdar ICEC, Istanbul, Turkey' });
+});
+
+test('Posttick\'s newer pages: the date month first, the time from the page', () => {
+  const ISTANBUL = 'Max Amini - 12/15/2026 - Istanbul - Turkey';
+  assert.deepEqual(split(ISTANBUL), { name: 'Max Amini', date: '2026-12-15', time: '', venue: 'Istanbul, Turkey' });
+  assert.deepEqual(split(ISTANBUL, { date: '2026-12-15 19:30' }),
+    { name: 'Max Amini', date: '2026-12-15', time: '19:30', venue: 'Istanbul, Turkey' });
+  /* 12/11/2026 reads both ways: the date the page states wins */
+  assert.deepEqual(split('Max Amini - 12/11/2026 - Istanbul - Turkey', { date: '2026-12-11 22:00' }),
+    { name: 'Max Amini', date: '2026-12-11', time: '22:00', venue: 'Istanbul, Turkey' });
+  /* with nothing else to go by it stays day first, as it always was */
+  assert.equal(split('Max Amini - 12/11/2026 - Istanbul - Turkey').date, '2026-11-12');
+  /* a slashed date that can only be day first, and dots, stay day first */
+  assert.equal(split('Concert - 15/12/2026').date, '2026-12-15');
+  assert.equal(split('Concert - 05.12.2026', { date: '2026-05-12' }).date, '2026-12-05');
+  /* a title date that reads one way only still beats the site's */
+  assert.equal(split('Max Amini - 27.11.2026 - 9:30 PM', { date: '2026-11-28 20:00' }).date, '2026-11-27');
 });
 
 test('eFinity: venue and date share a part; a title without a date stays whole', () => {

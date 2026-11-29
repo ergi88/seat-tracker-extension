@@ -796,6 +796,8 @@ function salesOf(m, me) {
     const eventAt = ev && times[ev.key] !== undefined ? times[ev.key] : SK.stages.eventTime(s.when, now);
     return Object.assign({}, s, {
       eventNum: ev ? ev.num : null, eventTitle: ev ? SK.util.eventInfo(ev).name : '', requestNum: r ? r.num : null,
+      /* when its event is (ms, or null): the sales drawer dates the event by it when viagogo's text has no date */
+      time: Number.isFinite(eventAt) ? eventAt : null,
       stage: SK.stages.saleStage(s, { eventAt, deposited: !!g, now }),
       buy, money: Object.assign(SK.sales.saleMoney(s, buy, live.rates, g), { rateDay: g ? g.on : live.day })
     });

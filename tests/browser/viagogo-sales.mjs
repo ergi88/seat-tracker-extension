@@ -86,8 +86,9 @@ const STUB = `(() => {
     const sales = Object.values(window.__saved).map(s => {
       const buy = s.buyPrice ? { amount: s.buyPrice, currency: s.buyCurrency, source: 'typed on the section' }
         : s.section === 'N105' ? { amount: 2000, currency: 'ALL', source: 'typed on the listing' } : null;
+      const eventAt = SK.stages.eventTime(s.when);
       return Object.assign({}, s, { buy, money: Object.assign(SK.sales.saleMoney(s, buy, rates), { rateDay: '2026-10-04' }),
-        stage: SK.stages.saleStage(s, { eventAt: SK.stages.eventTime(s.when), deposited: false }) });
+        time: Number.isFinite(eventAt) ? eventAt : null, stage: SK.stages.saleStage(s, { eventAt, deposited: false }) });
     });
     return { auth: { signedIn: true, email: 'you@example.com' }, settings: SK.settings.normalize({}),
       sites: SK.siteList().map(x => ({ id: x.id, label: x.label, can: x.can, pages: x.pages, badges: x.badges, pushSelectors: x.pushSelectors })),
@@ -265,15 +266,16 @@ async function load(t) {
       'tiles: +4,200 L profit (x1.4), $2,442 sold for 50 tickets, 12,000 L spent', tiles);
     expect(!!tiles && /16,200 L\s*you get · spent \+ profit/.test(tiles), 'and what you get: 12,000 spent + 4,200 profit = 16,200 L', tiles);
     const events = await t.eval(`[...${R}.querySelectorAll('.sl-event')].map(e => e.innerText.replace(/\\s+/g, ' '))`);
-    expect(events.length === 2 && /^▸ Albania vs San Marino - Nations League 1 unpaid/.test(events[0]) && /^▸ England vs France/.test(events[1]),
-      'grouped by event, newest first, the unpaid one flagged', events);
+    expect(events.length === 2 && /^▸ Albania vs San Marino - Nations League · Tue 06 Oct( 2026)? 20:45 1 unpaid/.test(events[0]) && /^▸ England vs France/.test(events[1]),
+      'grouped by event, newest first, the event\'s date beside its name, the unpaid one flagged', events);
     expect(/10 tickets · 3 sales/.test(events[0]) && /\+4,200 L/.test(events[0]) && /sold \$252\.00 · spent 12,000 L \(2 of 3 sales\) · you get 16,200 L/.test(events[0]),
       'with tickets, sales, profit, what it sold for in $, what it cost and what you get (spent + profit), per event', events[0]);
-    expect(/Tue, 06 Oct 2026 · 20:45 · last sale Sun, 04 Oct 2026/.test(events[0]), 'the event date and the last sale are written out', events[0]);
+    expect(/(\d+ days ago|in \d+ days|today|tomorrow|yesterday) · last sale Sun, 04 Oct 2026/.test(events[0]), 'how far the event is, and the last sale written out', events[0]);
     expect(/Awaiting payout 1 sale Paid out 2 sales$/i.test(events[0]) && /Paid out 20 sales$/i.test(events[1]),
       'each event counts its sales at each stage: the event is over, one not paid out yet', events);
-    const titles = await t.eval(`[...${R}.querySelectorAll('.sl-event .detail span')].slice(0, 2).map(x => x.title)`);
-    expect(titles[0] === 'When the event takes place' && /newest sale/.test(titles[1]), 'and each says what it is on hover', titles);
+    const titles = await t.eval(`[${R}.querySelector('.sl-event .top .sl-when'), ...${R}.querySelectorAll('.sl-event .detail span')].slice(0, 3).map(x => x && x.title)`);
+    expect(titles[0] === 'When the event takes place: Tue, 06 Oct 2026 · 20:45' && /to the event/.test(titles[1]) && /newest sale/.test(titles[2]),
+      'and each says what it is on hover, the date in full', titles);
 
     await t.eval(`(() => { ${R}.querySelector('.sl-event .top').click(); return true; })()`);
     const secs = await until(() => t.eval(`(() => { const s = [...${R}.querySelectorAll('.sl-sec-head')].map(x => x.innerText.replace(/\\s+/g, ' ')); return s.length ? s : null; })()`), 3000);
@@ -281,8 +283,8 @@ async function load(t) {
       'inside the event: N105 and S102, each with its own totals, you get only where there is a buy price', secs);
     await t.eval(`(() => { [...${R}.querySelectorAll('.sl-sec-head')][1].click(); return true; })()`);
     const s102 = await until(() => t.eval(`(() => { const s = ${R}.querySelector('.sl-sec.open'); return s ? s.innerText.replace(/\\s+/g, ' ') : null; })()`), 3000);
-    expect(!!s102 && /30 Sep\b/.test(s102) && /#655666275 · no buy price/.test(s102) && /\$90\.00/.test(s102) && /1 with no buy price/.test(s102),
-      'S102 lists its sale and asks for a buy price', s102);
+    expect(!!s102 && /30 Sep 12:00\b/.test(s102) && /#655666275 · listing 14123898198 no buy price/.test(s102) && /\$90\.00/.test(s102) && /1 with no buy price/.test(s102),
+      'S102 lists its sale, when it sold to the minute, its sale and listing numbers, and asks for a buy price', s102);
     const pill = await t.eval(`(() => { const p = ${R}.querySelector('.sl-sec.open .sl-sales .pill'); return p ? [p.textContent, p.className, p.title] : null; })()`);
     expect(!!pill && pill[0] === 'Paid out' && /stg-accent/.test(pill[1]) && /PayPal/.test(pill[2]),
       'its sale shows its stage: Paid out (viagogo says Complete), and what that means on hover', pill);

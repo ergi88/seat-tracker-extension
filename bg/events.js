@@ -1257,7 +1257,9 @@ async function saveListings(items, userId, opts) {
  * and written only when new or changed.                               *
  * ------------------------------------------------------------------ */
 
-const SALE_KEYS = ['listingId', 'title', 'section', 'row', 'seats', 'tickets', 'currency', 'amount', 'status', 'soldOn'];
+/* soldAt (viagogo's SaleDate with its time) came after soldOn: a sale saved
+ * before it is written again once, with its time, the next time it is read */
+const SALE_KEYS = ['listingId', 'title', 'section', 'row', 'seats', 'tickets', 'currency', 'amount', 'status', 'soldOn', 'soldAt'];
 
 function cleanSale(x) {
   const s = SK.sales.saleFromApi({
@@ -1287,7 +1289,7 @@ async function saveSales(items, userId) {
       sale_id: it.id, user_id: userId, event_key: match.eventKey, sector_id: match.sectorId, vg_event_id: it.vgEventId,
       listing_id: it.listingId, title: it.title, event_when: it.when, venue: it.venue, section: it.section, row_label: it.row,
       seats: it.seats, tickets: it.tickets, currency: it.currency, amount: it.amount, status: it.status, sold_on: it.soldOn || null,
-      seen_at: new Date(now).toISOString(), seen_by: m.device.name || m.device.id
+      sold_at: it.soldAt || '', seen_at: new Date(now).toISOString(), seen_by: m.device.name || m.device.id
     });
   }
   const saved = rows.length ? await Remote.saveSales(rows) : 0;

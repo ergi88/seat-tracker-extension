@@ -120,13 +120,24 @@
     return code ? SIGN[code] || code : null;
   }
 
+  /* When the show starts, from its schema.org event ("startDate":
+   * "2026-12-15T19:30:00+03:00") -> "2026-12-15 19:30": the venue's own clock,
+   * as the title and viagogo write it. The newer pages' titles say only
+   * "12/15/2026", month first and no time, so this is what tells the shows of
+   * one day apart. '' when the page does not say (the older /c/ pages, whose
+   * titles carry "11.12.2026 - 7:00 PM"). */
+  function parseStart(html) {
+    const m = /"startDate"\s*:\s*"(\d{4}-\d{2}-\d{2})(?:T(\d{2}:\d{2}))?/.exec(String(html));
+    return m ? (m[2] ? `${m[1]} ${m[2]}` : m[1]) : '';
+  }
+
   function parsePage(html) {
     const uuid = key => (new RegExp(`\\b${key}\\s*:\\s*["']([0-9a-f-]{36})["']`, 'i').exec(html) || [])[1] || null;
     const title = ((/<title>([^<]*)<\/title>/i.exec(html) || [])[1] || '')
       .replace(/\s*-\s*posttick\.com\s*$/i, '').replace(/\s+/g, ' ').trim();
     return {
       workspaceKey: uuid('publicKey') || uuid('workspaceKey'), eventKey: uuid('event'),
-      prices: parsePrices(html), currency: parseCurrency(html), title: SK.util.decodeHtml(title)
+      prices: parsePrices(html), currency: parseCurrency(html), date: parseStart(html), title: SK.util.decodeHtml(title)
     };
   }
 
@@ -286,6 +297,7 @@
       const layout = await layoutFor(ctx, extra, info);
       return {
         title: page.title || known.title || ev.title,
+        date: page.date || '',
         sectors: layout.map(s => ({ id: s.label, code: shortSec(s.label), name: s.label, meta: { seats: s.rows.reduce((n, r) => n + r.seats.length, 0) } })),
         extra,
         cats: buildCategories(info, extra.pagePrices, known.prices)
@@ -318,7 +330,7 @@
     }
   });
 
-  SK.posttick = { decodeSeatsio, parsePage, parsePrices, parseCurrency, buildLayout, shortSec, catSlug, pathOf };
+  SK.posttick = { decodeSeatsio, parsePage, parsePrices, parseCurrency, parseStart, buildLayout, shortSec, catSlug, pathOf };
 
   if (typeof module === 'object' && module.exports) module.exports = SK;
 })(globalThis);

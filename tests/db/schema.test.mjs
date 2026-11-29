@@ -255,6 +255,9 @@ ok(/listing_over_count/.test(await err(link(A, '14000000001', 't4'))), 'viagogo 
 await as(A, `update public.listings set tickets = 3 where listing_id = '14000000001'`);
 ok((await err(link(A, '14000000001', 't4'))) === '', 'a sold ticket no longer counts: three unsold on a listing of three');
 ok((await as(A, `select seats from public.sales where sale_id = '7001'`)).rows[0].seats === '1', 'a sale keeps viagogo\'s seats');
+ok((await as(A, `select sold_at from public.sales where sale_id = '7001'`)).rows[0].sold_at === '', 'a sale read with no time has none');
+await as(A, `update public.sales set sold_at = '2026-10-04T08:17:16' where sale_id = '7001'`);
+ok((await as(A, `select sold_at from public.sales where sale_id = '7001'`)).rows[0].sold_at === '2026-10-04T08:17:16', 'and keeps viagogo\'s sale time as viagogo wrote it');
 await as(B, `insert into public.sales (sale_id, user_id, tickets) values ('8001', $1, 1)`, [B]);
 ok(/sale_not_yours/.test(await err(as(A, `update public.tickets set sale_id = '8001' where id = 't2'`))), 'a ticket is sold only by its owner\'s sale');
 
@@ -527,10 +530,11 @@ ok((await as(A, `select listing_id from public.shared_listings where listing_id 
 ok((await as(A, 'select * from public.shared_links')).rows.length === 8 && (await as(B, 'select * from public.shared_links')).rows.length === 8, 'each sees the other\'s links of the shared tickets');
 
 /* the member sells on their own viagogo listing */
-await as(B, `insert into public.sales (sale_id, user_id, listing_id, tickets, currency, amount, sold_on, status) values ('7700', $1, '15000000002', 2, 'USD', 300, current_date, 'Complete')`, [B]);
+await as(B, `insert into public.sales (sale_id, user_id, listing_id, tickets, currency, amount, sold_on, sold_at, status) values ('7700', $1, '15000000002', 2, 'USD', 300, current_date, '2026-10-04T21:14:00', 'Complete')`, [B]);
 await as(B, `insert into public.sales (sale_id, user_id, tickets, currency, amount, status) values ('7701', $1, 1, 'USD', 100, 'Complete')`, [B]);
 ok((await as(A, 'select sale_id from public.shared_sales')).rows.map(r => r.sale_id).join() === '7700', 'the buyer sees the member\'s sale on a listing holding shared tickets (maybe sold), not their other sales');
 ok((await as(A, `select named from public.shared_sales where sale_id = '7700'`)).rows[0].named === 0, 'it names no tickets yet');
+ok((await as(A, `select sold_at from public.shared_sales where sale_id = '7700'`)).rows[0].sold_at === '2026-10-04T21:14:00', 'with the time it sold');
 ok((await as(B, `update public.tickets set sale_id = '7700' where id = 's1' returning 1`)).rows.length === 0, 'the member cannot change the buyer\'s ticket straight');
 const sold = (await as(B, `select id, sale_id, sold_at from public.share_sell('{s1,s2}', '7700') order by id`)).rows;
 ok(sold.length === 2 && sold.every(t => t.sale_id === '7700' && t.sold_at), 'the member marks which shared tickets their sale took; when they sold is kept', sold);

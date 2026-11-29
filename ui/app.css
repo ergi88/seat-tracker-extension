@@ -313,6 +313,10 @@
 .sk-app .vg-tile.warn b { color: var(--low); }
 /* viagogo sales: events, then sections, then sales */
 .sk-app .sl-event .top .sec { max-width: none; white-space: normal; }
+/* the event's date right after its name, in the same run of text; a long name wraps, the date never splits */
+.sk-app .sl-event.lcard .top { flex-wrap: nowrap; }
+.sk-app .sl-event .top .sl-title { flex: 1; min-width: 0; }
+.sk-app .sl-event .top .sl-when { white-space: nowrap; color: var(--muted); font-size: 11.5px; font-weight: 500; font-variant-numeric: tabular-nums; }
 .sk-app .sl-sum { display: grid; gap: 1px; font-size: 11.5px; color: var(--muted); margin-top: 4px; }
 .sk-app .sl-sum.inline { margin-top: 0; flex: 1; min-width: 0; }
 .sk-app .sl-sum-row { display: flex; align-items: center; gap: 6px; }
@@ -339,7 +343,8 @@
 .sk-app .sl-sales .sp { text-align: right; }
 .sk-app .sl-sales .sr { text-align: right; font-weight: 600; white-space: nowrap; }
 .sk-app .sl-sales .sr.up { color: var(--ok); } .sk-app .sl-sales .sr.dn { color: var(--bad); } .sk-app .sl-sales .sr.mut { color: var(--muted); font-weight: 400; }
-.sk-app .sl-sales .sg { grid-column: 2 / -1; grid-row: 3; color: var(--ink); font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sk-app .sl-sales .sb { grid-column: 2 / -1; grid-row: 3; color: var(--muted); font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sk-app .sl-sales .sg { grid-column: 2 / -1; grid-row: 4; color: var(--ink); font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sk-app .sl-sales .pill { grid-column: 1 / -1; justify-self: start; }
 .sk-app .sl-sales li.unpaid .sp { color: var(--low); }
 .sk-app .sl-buy { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin: 5px 0 2px; font-size: 11.5px; }

@@ -360,11 +360,14 @@ Buyer names, emails and phone numbers in that list are never saved.
 - **Four tiles:** profit (with the win rate), sold (what viagogo pays, in its currency), spent, and
   **you get** = spent + profit. Sales with no buy price are left out of profit, spent and you get, and
   a line says how many.
-- **Events**, newest sale first, each with tickets, sales, profit and win rate. Open one for **By
-  section** or **All sales**.
-- **Every sale** shows its date, section, tickets, row, sale number, buy price, what it sold for and
-  its profit with its own win rate: `+2,640 L (x1.4)`. Under it: `spent 6,000 + profit +2,640 = you
-  get 8,640 L`. Each sale shows where its money stands: **Sold** (its event has not happened yet),
+- **Events**, newest sale first, each with its date right after its name (`Albania vs San Marino ·
+  Tue 06 Oct 20:45`, the year only when it is not this one), how far off it is (`in 12 days`, `3
+  days ago`), and tickets, sales, profit and win rate. With no date from viagogo, the tracked event's
+  is used. Open one for **By section** or **All sales**.
+- **Every sale** shows when it sold, to the minute (`04 Oct 08:17`), its section, tickets, row and
+  seats, its sale number with the listing it sold from and its request
+  (`#656096343 · listing 14123898111 · request #42`), the buy price, what it sold for and its profit
+  with its own win rate: `+2,640 L (x1.4)`. Under it: `spent 6,000 + profit +2,640 = you get 8,640 L`. Each sale shows where its money stands: **Sold** (its event has not happened yet),
   **Awaiting payout** (the event is over and viagogo has not paid; viagogo's cards say "Completed"
   either way, so this comes from the sale's status), **Paid out** (viagogo says Complete: in PayPal)
   or **Done** (its money reached your bank: a deposit, recorded in the app). A Done sale counts what
@@ -374,6 +377,9 @@ Buyer names, emails and phone numbers in that list are never saved.
   whose sales have none gets a box: type one price and **Save** puts it on all of them.
 - **Seats.** A sale keeps viagogo's Seats (`1-4`), so the app can mark which of a listing's tickets
   it took. A database that has not run the newer `schema.sql` still saves the rest of the sale.
+- **Sale time.** A sale keeps viagogo's sale date with its time, so the app shows it too. Sales saved
+  before 7.12.0 have only their day until they are read again: **Rescan all** once gives every sale
+  its time. Run `schema.sql` again first; until then sales still save, without the time.
 
 Sales are saved for you alone, so every PC you sign in on, and the app, sees them.
 
@@ -705,6 +711,12 @@ Phone setup: install the **ntfy** app, subscribe to a long, hard-to-guess topic,
 - **Posttick prices** come from a checked price table for the Max Amini Tirana show and from each event
   page for other shows, in the currency the page sells in (its schema.org `priceCurrency`): euro in
   Tirana, dollars for Max Amini in Istanbul. The buy price and the face values carry that currency.
+- **Posttick dates.** The older pages put the day and time in the title, day first
+  (`11.12.2026 - 7:00 PM`); the newer ones only the day, month first (`12/15/2026`). So the start is read
+  from the page itself (its schema.org `startDate`, on the venue's clock) and saved as the event's date.
+  A title date that reads only one way is read that way (`12/15` is 15 December); one that reads both
+  ways (`12/11`) gives way to the date the page states. The date is what tells the shows of one tour
+  apart, on viagogo too.
 - **eFinity standing areas** (PARTER, FAN PIT) publish no seat data; they stay NOT SCANNED.
 - **eFinity bar tables.** Each `BARSKI STO` is its own article, so asking for "a table" would mean
   picking one of a dozen sectors and hoping. The **Bar Table** sector stands for all of them, one row

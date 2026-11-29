@@ -1368,15 +1368,68 @@
   const lek = (n, signed) => P.formatLek(n, signed);
   const profitCls = n => (n >= 0 ? 'up' : 'dn');
 
+  /* dates are written out by hand: browsers disagree on "Sep" and "Sept" */
+  const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const ISO_DAY = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}))?/;
+  const pad2 = n => String(n).padStart(2, '0');
+  /* " 2025" when it is not this year, else nothing */
+  const yearIfOther = y => (+y === new Date().getFullYear() ? '' : ` ${y}`);
+
   /* "2026-10-06T20:45:00" -> "Tue, 06 Oct 2026 · 20:45"; anything else is shown as viagogo wrote it */
   function fmtDate(v, withTime) {
-    const m = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}))?/.exec(String(v || ''));
+    const m = ISO_DAY.exec(String(v || ''));
     if (!m) return String(v || '');
     const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
-    /* written out by hand: browsers disagree on "Sep" and "Sept" */
-    const day = `${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getUTCDay()]}, ${m[3]} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][+m[2] - 1]} ${m[1]}`;
+    const day = `${WEEKDAYS[d.getUTCDay()]}, ${m[3]} ${MONTHS[+m[2] - 1]} ${m[1]}`;
     return withTime && m[4] ? `${day} · ${m[4]}:${m[5]}` : day;
   }
+
+  /* An event's date beside its name: "Tue 06 Oct 20:45", the year only when
+   * it is not this one. From viagogo's own date ("2026-10-06T20:45:00"), else
+   * from the event's time (ms, the tracked event's when it has one), else
+   * viagogo's words as they are; '' when nothing says when. The app writes it
+   * the same way (src/lib/fmt.js eventDate). */
+  function eventDate(text, t) {
+    const m = ISO_DAY.exec(String(text || ''));
+    if (m) {
+      const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+      const hm = m[4] ? `${m[4]}:${m[5]}` : '';
+      return `${WEEKDAYS[d.getUTCDay()]} ${m[3]} ${MONTHS[+m[2] - 1]}${yearIfOther(m[1])}${hm && hm !== '00:00' ? ` ${hm}` : ''}`;
+    }
+    if (Number.isFinite(t)) {
+      const d = new Date(t);
+      const hm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+      return `${WEEKDAYS[d.getDay()]} ${pad2(d.getDate())} ${MONTHS[d.getMonth()]}${yearIfOther(d.getFullYear())}${hm !== '00:00' ? ` ${hm}` : ''}`;
+    }
+    return String(text || '').trim();
+  }
+
+  /* When a sale sold: "04 Oct 08:17" from viagogo's SaleDate, else its day
+   * ("04 Oct"); the year only when it is not this one (src/lib/fmt.js soldDate) */
+  function soldDate(s) {
+    const m = ISO_DAY.exec(String((s && (s.soldAt || s.soldOn)) || ''));
+    if (!m) return '—';
+    return `${m[3]} ${MONTHS[+m[2] - 1]}${yearIfOther(m[1])}${m[4] ? ` ${m[4]}:${m[5]}` : ''}`;
+  }
+
+  /* "today", "tomorrow", "in 12 days", "3 days ago", as the popup says it */
+  function fromToday(t) {
+    const day = x => { const d = new Date(x); d.setHours(0, 0, 0, 0); return d.getTime(); };
+    const n = Math.round((day(t) - day(Date.now())) / 86400000);
+    if (n === 0) return 'today';
+    if (n === 1) return 'tomorrow';
+    if (n === -1) return 'yesterday';
+    return n > 0 ? `in ${n} days` : `${-n} days ago`;
+  }
+
+  /* a sale's numbers: "#656096343 · listing 14123898111 · request #42"; a
+   * StubHub order by its own number (src/lib/fmt.js saleRefs) */
+  const saleRefs = s => [
+    s.market === 'stubhub' ? `StubHub order ${String(s.id).replace(/^sh:/, '')}` : `#${s.id}`,
+    s.listingId ? `listing ${String(s.listingId).replace(/^sh:/, '')}` : '',
+    s.requestNum ? `request #${s.requestNum}` : ''
+  ].filter(Boolean).join(' · ');
 
   /* { USD: 162 } -> "$162.00", several currencies joined */
   const soldText = sold => Object.entries(sold || {}).map(([c, n]) => P.formatMoney(n, c)).join(' + ') || '—';
@@ -1410,17 +1463,18 @@
   function saleRow(s, withSection) {
     const li = ui.el('li', SK.sales.isPaid(s) ? '' : 'unpaid');
     const m = s.money || {};
-    /* short in the row ("04 Oct", the year only when it is not this one), in full on hover */
-    const full = fmtDate(s.soldOn);
-    const short = full ? full.replace(/^\w+, /, '').replace(` ${new Date().getFullYear()}`, '') : '—';
-    const sd = ui.el('span', 'sd', short);
-    sd.title = s.soldAt ? `Sold ${fmtDate(s.soldAt, true)}` : full ? `Sold ${full}` : 'Sale date';
-    const what = [withSection ? s.section : '', `${s.tickets || '?'} tkt`, s.row ? 'row ' + s.row : ''].filter(Boolean).join(' · ');
+    /* when it sold, short in the row ("04 Oct 08:17", the year only when it is not this one), in full on hover */
+    const sd = ui.el('span', 'sd', soldDate(s));
+    sd.title = s.soldAt ? `Sold ${fmtDate(s.soldAt, true)}` : s.soldOn ? `Sold ${fmtDate(s.soldOn)}` : 'Sale date';
+    const what = [withSection ? s.section : '', `${s.tickets || '?'} tkt`, s.row ? 'row ' + s.row : '', s.seats ? 'seats ' + s.seats : ''].filter(Boolean).join(' · ');
     const buy = s.buy ? `bought ${P.formatMoney(s.buy.amount, s.buy.currency)} each` : 'no buy price';
+    const refs = ui.el('span', 'sn', saleRefs(s));
+    refs.title = 'The sale\'s number, the listing it sold from and its request';
     li.append(
       sd,
       ui.el('span', 'sq', what),
-      ui.el('span', 'sn', `#${s.id} · ${buy}`),
+      refs,
+      ui.el('span', 'sb', buy),
       ui.el('span', 'sp', P.formatMoney(s.amount, s.currency)),
       /* the profit, and what the sale got back for what the tickets cost: (x2.5) */
       ui.el('span', 'sr ' + (m.missing === null ? profitCls(m.profitL) : 'mut'), m.missing === null ? `${lek(m.profitL, true)} ${P.winRateText(m.winRate)}`.trim() : '—')
@@ -1513,14 +1567,25 @@
     const open = salesOpen.has(ev.key);
     const li = ui.el('li', 'req lcard sl-event' + (open ? ' open' : ''));
     const top = ui.el('div', 'top');
-    top.append(ui.el('span', 'caret', '▸'), ui.el('span', 'sec', ev.title || 'Unknown event'), ui.el('span', 'spacer'));
+    /* the event's date right beside its name: viagogo's, else its event's time (background.js salesOf) */
+    const t = (ev.sections.flatMap(x => x.sales).find(s => Number.isFinite(s.time)) || {}).time;
+    const date = eventDate(ev.when, t);
+    /* the name, then the date in the same run of text: it follows the name's last word */
+    const name = ui.el('span', 'sl-title');
+    name.append(ui.el('span', 'sec', ev.title || 'Unknown event'));
+    if (date) {
+      const w = ui.el('span', 'sl-when', `· ${date}`);
+      w.title = `When the event takes place${ISO_DAY.test(String(ev.when || '')) ? `: ${fmtDate(ev.when, true)}` : ''}`;
+      name.append(document.createTextNode(' '), w);
+    }
+    top.append(ui.el('span', 'caret', '▸'), name);           // the name takes the room, the pill goes right
     if (ev.total.unpaid) top.append(ui.el('span', 'dpill d-warn', `${ev.total.unpaid} unpaid`));
     top.addEventListener('click', () => { if (salesOpen.has(ev.key)) salesOpen.delete(ev.key); else salesOpen.add(ev.key); ctx.rerender(); });
     li.append(top);
     const when = ui.el('div', 'detail');
-    if (ev.when) {
-      const w = ui.el('span', null, fmtDate(ev.when, true));
-      w.title = 'When the event takes place';
+    if (Number.isFinite(t)) {
+      const w = ui.el('span', null, fromToday(t));
+      w.title = 'From today to the event';
       when.append(w, document.createTextNode(' · '));
     }
     const last = ui.el('span', null, `last sale ${fmtDate(ev.lastSold) || '—'}`);

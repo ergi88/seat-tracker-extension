@@ -28,6 +28,7 @@ const EV = '8a48aff2-240a-4cbc-8e82-e5ceb35fd602';
 /* the parts of the Istanbul page the adapter reads, as posttick writes them */
 const PAGE = `<html><head><title>Max Amini - 12/15/2026 - Istanbul - Turkey - posttick.com</title>
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"Event","name":"Max Amini Live in Istanbul",
+"startDate":"2026-12-15T19:30:00+03:00","doorTime":"2026-12-15T18:30:00+03:00","eventStatus":"https://schema.org/EventScheduled",
 "offers":{"@type":"AggregateOffer","priceCurrency":"USD","availability":"https://schema.org/InStock","lowPrice":"25.00","highPrice":"350.00"}}</script>
 </head><body><div id="seat_plan"></div><script>
   new seatsio.SeatingChart({
@@ -87,6 +88,14 @@ test('the Istanbul page: chart keys, prices and their currency', () => {
   assert.equal(PT.parseCurrency('<html>no offer</html>'), null);
 });
 
+test('the Istanbul page: when the show starts, on the venue\'s clock (not the door time)', () => {
+  assert.equal(PT.parsePage(PAGE).date, '2026-12-15 19:30');
+  assert.equal(PT.parseStart('"startDate": "2026-12-11T22:00:00+03:00"'), '2026-12-11 22:00');
+  assert.equal(PT.parseStart('"startDate":"2026-12-11"'), '2026-12-11');
+  /* the older /c/ pages say nothing: their title has the date and time */
+  assert.equal(PT.parseStart('<title>Max Amini - 11.12.2026 - 7:00 PM - posttick.com</title>'), '');
+});
+
 /* a stand-in for the service worker's request queue and cache */
 function fakeCtx(pages) {
   const asked = [];
@@ -126,6 +135,10 @@ test('a newer event is loaded from /events/c/, in dollars', async () => {
   const got = await site.loadEvent({ siteId, extra: site.extraFromUrl(ISTANBUL) }, ctx);
   assert.equal(ctx.asked[0], url);
   assert.equal(got.title, 'Max Amini - 12/15/2026 - Istanbul - Turkey');
+  assert.equal(got.date, '2026-12-15 19:30');
+  /* what the lists show, as the worker saves it from the load */
+  assert.deepEqual(SK.util.splitEventTitle(got.title, { date: got.date }),
+    { name: 'Max Amini', date: '2026-12-15', time: '19:30', venue: 'Istanbul, Turkey' });
   assert.equal(got.extra.path, 'events/c');
   assert.equal(got.extra.workspaceKey, WS);
   assert.equal(got.extra.eventKey, EV);

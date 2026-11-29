@@ -318,12 +318,35 @@ test('sales are saved once, matched through their listing, and their profit uses
   };
   ctx.__M = M;
   ctx.__rows = [];
+
+  /* the real Remote.saveSales on a database that has not run the newer
+   * schema.sql: each column it does not know yet is left out, the rest saved */
+  vm.runInContext(`
+    __posts = []; __mirror = { sales: {} };
+    mutateMirror = async fn => fn(__mirror);
+    Supa.rest = async (method, table, opts) => {
+      const body = opts.body;
+      __posts.push(Object.keys(body[0]).sort().join());
+      const late = ['seats', 'sold_at'].find(c => c in body[0]);
+      if (late) throw new Error("Could not find the '" + late + "' column of 'sales' in the schema cache");
+      return body;
+    };
+  `, ctx);
+  const n = await vm.runInContext(`Remote.saveSales([{ sale_id: '7001', user_id: 'me', tickets: 2, seats: '1-2', sold_at: '2026-10-04T08:17:16' }])`, ctx);
+  assert.equal(n, 1, 'an older database still saves the sale');
+  assert.deepEqual([...ctx.__posts], ['sale_id,seats,sold_at,tickets,user_id', 'sale_id,sold_at,tickets,user_id', 'sale_id,tickets,user_id'],
+    'without seats, then without sold_at too');
+  assert.equal(ctx.__mirror.sales['7001'].soldAt, '', 'and keeps no time it could not save');
+  vm.runInContext(`Supa.rest = async () => { throw new Error('permission denied for table sales'); };`, ctx);
+  await assert.rejects(vm.runInContext(`Remote.saveSales([{ sale_id: '7002', user_id: 'me', sold_at: '' }])`, ctx), /permission denied/,
+    'any other error still fails the save');
+
   vm.runInContext(`
     model = async () => __M;
     Remote.saveSales = async rows => { __rows.push(...rows); for (const r of rows) __M.sales[r.sale_id] = {
       id: r.sale_id, userId: r.user_id, eventKey: r.event_key, sectorId: r.sector_id, vgEventId: r.vg_event_id, listingId: r.listing_id,
-      title: r.title, when: r.event_when, venue: r.venue, section: r.section, row: r.row_label, tickets: r.tickets, currency: r.currency,
-      amount: r.amount, status: r.status, soldOn: r.sold_on || '', buyPrice: null, buyCurrency: 'ALL', seenAt: Date.now() }; return rows.length; };
+      title: r.title, when: r.event_when, venue: r.venue, section: r.section, row: r.row_label, seats: r.seats, tickets: r.tickets, currency: r.currency,
+      amount: r.amount, status: r.status, soldOn: r.sold_on || '', soldAt: r.sold_at || '', buyPrice: null, buyCurrency: 'ALL', seenAt: Date.now() }; return rows.length; };
   `, ctx);
 
   const sale = { id: '656096343', listingId: '14123898111', vgEventId: '161613551', title: 'Albania vs San Marino - Nations League', section: 'N105',
@@ -334,16 +357,24 @@ test('sales are saved once, matched through their listing, and their profit uses
   assert.equal(row.event_key, 'ebileta:2154', 'its listing knows the event');
   assert.equal(row.sector_id, '1705', 'and the sector');
   assert.equal(row.sold_on, '2026-10-04');
+  assert.equal(row.sold_at, '2026-10-04T08:17:16', 'and the time it sold, as viagogo wrote it');
   assert.doesNotMatch(JSON.stringify(row), /kept\.example/, 'nothing of the buyer is written');
 
   const again = await ctx.saveSales([sale], 'me');
   assert.equal(again.saved, 0, 'the same sale read again writes nothing');
   const paid = await ctx.saveSales([Object.assign({}, sale, { status: 'Complete' })], 'me');
   assert.equal(paid.saved, 1, 'but a payout that came in is written');
+  /* a sale saved before its time was kept: written once more, with it */
+  M.sales['656096343'].soldAt = '';
+  const timed = await ctx.saveSales([Object.assign({}, sale, { status: 'Complete' })], 'me');
+  assert.equal(timed.saved, 1, 'a sale saved with no time gets its time the next time it is read');
+  assert.equal((await ctx.saveSales([Object.assign({}, sale, { status: 'Complete' })], 'me')).saved, 0, 'and only once');
 
   const [s] = ctx.salesOf(M, 'me');
   assert.equal(s.buy.amount, 3000, 'the profit uses the buy price typed on its listing');
   assert.equal(s.buy.source, 'typed on the listing');
+  assert.equal(s.requestNum, null, 'no request behind it');
+  assert.equal(new Date(s.time).getDate(), 6, 'its event\'s time, from the tracked event (Mar 06 tet 2026 20:45), for the drawer to date it');
 });
 
 test('a bought request stops driving anything, with or without a listing', () => {

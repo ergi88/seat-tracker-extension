@@ -61,6 +61,8 @@ const Remote = (() => {
     venue: r.venue || '', section: r.section || '', row: r.row_label || '', seats: r.seats || '', tickets: numOr(r.tickets),
     currency: r.currency || 'USD', amount: numOr(r.amount), status: r.status || '',
     soldOn: r.sold_on ? String(r.sold_on).slice(0, 10) : '',
+    /* viagogo's SaleDate with its time, as viagogo wrote it; '' when not kept */
+    soldAt: r.sold_at ? String(r.sold_at) : '',
     buyPrice: numOr(r.buy_price), buyCurrency: r.buy_currency || 'ALL', seenAt: time(r.seen_at),
     market: marketOf(r.market, r.sale_id),
     /* a teammate's sale of shared tickets (shared_sales): how many tickets it
@@ -487,16 +489,19 @@ const Remote = (() => {
   }
 
   /* sales as read on My Sales; a sale already saved is updated in place.
-   * seats came later: a database that has not run schema.sql since still takes the rest */
+   * seats and sold_at came later: a database that has not run schema.sql
+   * since still takes the rest (each column the error names is left out) */
+  const LATE_SALE_COLS = ['seats', 'sold_at'];
   async function saveSales(rows) {
     if (!rows.length) return 0;
     const post = body => Supa.rest('POST', 'sales', { body, prefer: 'resolution=merge-duplicates,return=representation' });
-    let out;
-    try {
-      out = await post(rows);
-    } catch (e) {
-      if (!/seats/i.test(String(e && e.message))) throw e;
-      out = await post(rows.map(r => { const rest = Object.assign({}, r); delete rest.seats; return rest; }));
+    let out, body = rows;
+    for (;;) {
+      try { out = await post(body); break; } catch (e) {
+        const col = LATE_SALE_COLS.find(c => body.some(r => c in r) && new RegExp(`\\b${c}\\b`, 'i').test(String(e && e.message)));
+        if (!col) throw e;
+        body = body.map(r => { const rest = Object.assign({}, r); delete rest[col]; return rest; });
+      }
     }
     await mutateMirror(m => { for (const r of out || []) m.sales[r.sale_id] = toSale(r); });
     return (out || []).length;

@@ -59,6 +59,7 @@
       month = +m[2]; day = +m[3];
     } else if ((m = /(?:^|\D)(\d{1,2})[./](\d{1,2})[./](\d{2,4})(?!\d)/.exec(t))) {
       day = +m[1]; month = +m[2];
+      if (month > 12 && day <= 12) { month = day; day = +m[2]; }   // 12/15/2026: month first (posttick's newer pages)
     } else {
       const re = /(?:^|\D)(\d{1,2})\.?\s*([a-z]{3})/g;
       while ((m = re.exec(t))) {

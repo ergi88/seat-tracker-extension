@@ -132,6 +132,14 @@ test('when each tracked event is: its title first, else your first listing or sa
     'a teammate\'s listing says nothing about yours');
 });
 
+test('Posttick Istanbul: 12/15/2026 is 15 December, at the time the page states', () => {
+  const now = at(2026, 11, 29, 12);
+  const ev = { key: 'i', title: 'Max Amini - 12/15/2026 - Istanbul - Turkey' };
+  assert.deepEqual(S.eventTimes([Object.assign({ date: '2026-12-15 19:30' }, ev)], [], 'me', now), { i: at(2026, 12, 15, 19, 30) });
+  assert.deepEqual(S.eventTimes([Object.assign({ date: '' }, ev)], [], 'me', now), { i: at(2026, 12, 15) }, 'the day alone, before the page was read');
+  assert.equal(S.eventTime('Max Amini - 12/15/2026 - Istanbul - Turkey', now), at(2026, 12, 15));
+});
+
 test('counts add up', () => {
   assert.deepEqual(S.addCounts([{ listed: 2, sold: 1 }, { listed: 1, unsold: 0 }, null]), { listed: 3, sold: 1 });
 });

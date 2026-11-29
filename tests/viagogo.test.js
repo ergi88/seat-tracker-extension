@@ -32,6 +32,24 @@ test('dates: viagogo, eBileta (weekday first), Posttick, eFinity', () => {
   assert.deepEqual(V.parseWhen('Max Amini - 27.11.2026 - 9:30 PM'), { day: 27, month: 11, minutes: 21 * 60 + 30 });
   assert.deepEqual(V.parseWhen('SENIDAH - SC Cair, 22.10.2026'), { day: 22, month: 10, minutes: null });
   assert.equal(V.parseWhen('10x e-ticket Section S103 Listing ID: 14062612642').day, null);
+  /* posttick's newer pages write the month first */
+  assert.deepEqual(V.parseWhen('Max Amini - 12/15/2026 - Istanbul - Turkey'), { day: 15, month: 12, minutes: null });
+  assert.deepEqual(V.parseWhen('2026-12-15 19:30 Max Amini - 12/15/2026 - Istanbul - Turkey'), { day: 15, month: 12, minutes: 19 * 60 + 30 });
+});
+
+test('the five Istanbul shows: the date and time the page states pick the right one', () => {
+  const shows = [
+    { key: 'posttick:a', title: 'Max Amini - 11.12.2026 - 7:00 PM - Lutfi Kirdar ICEC - Istanbul - Turkey', date: '' },
+    { key: 'posttick:b', title: 'Max Amini - 11.12.2026 - 10:00 PM - Lutfi Kirdar ICEC - Istanbul - Turkey', date: '' },
+    { key: 'posttick:c', title: 'Max Amini - 12.12.2026 - 7:30 PM - Lutfi Kirdar ICEC - Istanbul - Turkey', date: '' },
+    { key: 'posttick:d', title: 'Max Amini - 12.12.2026 - 10:30 PM - Lutfi Kirdar ICEC - Istanbul - Turkey', date: '' },
+    { key: 'posttick:e', title: 'Max Amini - 12/15/2026 - Istanbul - Turkey', date: '2026-12-15 19:30' }
+  ];
+  assert.equal(V.pickEvent({ title: 'Max Amini', when: '15 Dec Tue 19:30' }, shows).key, 'posttick:e');
+  assert.equal(V.pickEvent({ title: 'Max Amini', when: '11 Dec Fri 22:00' }, shows).key, 'posttick:b');
+  /* before the page's date was read the title alone still finds the day */
+  const bare = shows.map(s => Object.assign({}, s, { date: '' }));
+  assert.equal(V.pickEvent({ title: 'Max Amini', when: '15 Dec Tue 19:30' }, bare).key, 'posttick:e');
 });
 
 test('Albanian team names meet the English ones', () => {

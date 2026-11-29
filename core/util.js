@@ -190,7 +190,7 @@
   const MONTH_RE = Object.keys(MONTH_WORDS).sort((a, b) => b.length - a.length).join('|');
   const DATE_RES = [
     { re: /(?<!\d)(\d{4})-(\d{1,2})-(\d{1,2})(?!\d)/, y: 1, m: 2, d: 3 },                       // 2026-11-27
-    { re: /(?<!\d)(\d{1,2})[./](\d{1,2})[./](\d{4}|\d{2})(?!\d)/, d: 1, m: 2, y: 3 },           // 27.11.2026
+    { re: /(?<!\d)(\d{1,2})([./])(\d{1,2})[./](\d{4}|\d{2})(?!\d)/, d: 1, sep: 2, m: 3, y: 4 }, // 27.11.2026, 12/15/2026
     { re: new RegExp(`\\b(${MONTH_RE})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?!\\d)(?:,?\\s+(\\d{4}))?`, 'i'), m: 1, d: 2, y: 3 }, // November 12, 2026
     { re: new RegExp(`(?<!\\d)(\\d{1,2})(?:st|nd|rd|th)?\\.?\\s+(${MONTH_RE})\\b\\.?(?:,?\\s+(\\d{4}))?`, 'i'), d: 1, m: 2, y: 3 } // 12 Nov 2026
   ];
@@ -213,13 +213,23 @@
     return text.slice(0, start) + ' ' + text.slice(start + len);
   }
 
+  /* -> { iso, rest, ambiguous } or null. Numbers are day first (27.11.2026),
+   * except a date whose second number cannot be a month: 12/15/2026 is month
+   * first, as posttick's newer English pages write it. A slashed date that
+   * reads both ways (12/11/2026) is taken day first and called ambiguous, so
+   * a date the site states on its own can win over it. */
   function readDate(text, now) {
     const t = foldSame(text);
     for (const p of DATE_RES) {
       const m = p.re.exec(t);
       if (!m) continue;
-      const month = /\d/.test(m[p.m]) ? +m[p.m] : MONTH_WORDS[m[p.m].toLowerCase()];
-      const day = +m[p.d];
+      let month = /\d/.test(m[p.m]) ? +m[p.m] : MONTH_WORDS[m[p.m].toLowerCase()];
+      let day = +m[p.d];
+      let ambiguous = false;
+      if (p.sep) {
+        if (month > 12 && day >= 1 && day <= 12) [day, month] = [month, day];
+        else if (m[p.sep] === '/' && day <= 12 && day !== month) ambiguous = true;
+      }
       if (!(month >= 1 && month <= 12 && day >= 1 && day <= 31)) continue;
       let year = m[p.y] ? +m[p.y] : 0;
       if (year && year < 100) year += 2000;
@@ -229,7 +239,7 @@
         year = n.getFullYear();
         if (new Date(year, month - 1, day).getTime() < now - 60 * 86400000) year++;
       }
-      return { iso: `${year}-${pad2(month)}-${pad2(day)}`, rest: cut(text, m.index, m[0].length) };
+      return { iso: `${year}-${pad2(month)}-${pad2(day)}`, rest: cut(text, m.index, m[0].length), ambiguous };
     }
     return null;
   }
@@ -257,18 +267,19 @@
    * The parts are cut on " - "; whatever comes before the first part with a
    * date or time is the name, whatever is left after it is the venue.
    * opts: { date, venue, now } - a date or venue the site gave on its own,
-   * used when the title has none.
+   * used when the title has none, and its date over a title date that reads
+   * two ways (12/11/2026).
    * -> { name, date: 'YYYY-MM-DD' | '', time: 'HH:MM' | '', venue } */
   function splitEventTitle(title, opts) {
     opts = opts || {};
     const now = opts.now || Date.now();
     const full = String(title || '').replace(/\s+/g, ' ').trim();
-    let date = '', time = '';
+    let date = '', time = '', ambiguous = false;
     const bits = full.split(/(\s+[-–—|]\s+)/);       // part, separator, part...
     const parts = bits.filter((x, i) => i % 2 === 0).map(text => {
       let rest = text, found = false;
       const d = date ? null : readDate(rest, now);
-      if (d) { date = d.iso; rest = d.rest; found = true; }
+      if (d) { date = d.iso; ambiguous = d.ambiguous; rest = d.rest; found = true; }
       const t = time ? null : readTime(rest);
       if (t) { time = t.hm; rest = t.rest; found = true; }
       return { text, found, rest: found ? trimJunk(rest.replace(WEEKDAY_RE, ' ').replace(FILLER_RE, ' ')) : text };
@@ -282,9 +293,9 @@
       if (!name) name = after.shift() || full;
       venue = after.join(', ');
     }
-    if (opts.date && (!date || !time)) {
+    if (opts.date && (!date || !time || ambiguous)) {
       const side = splitEventTitle(opts.date, { now });
-      date = date || side.date;
+      date = (ambiguous && side.date) || date || side.date;
       time = time || side.time;
     }
     return { name, date, time, venue: tidyCaps(venue || String(opts.venue || '').trim()) };

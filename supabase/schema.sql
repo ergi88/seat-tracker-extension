@@ -326,6 +326,11 @@ create index if not exists sales_by_event on public.sales (event_key, sector_id)
 -- seats: viagogo's Seats on the sale ("1-4"), so the app can tell which of
 -- the listing's tickets it took
 alter table public.sales add column if not exists seats text not null default '';
+-- sold_at: viagogo's own SaleDate with its time ("2026-10-04T08:17:16"),
+-- as viagogo wrote it (it gives no time zone), so a sale shows when in the
+-- day it sold; '' for StubHub orders typed by hand, and for sales read
+-- before it was kept until My Sales is read again (Rescan all)
+alter table public.sales add column if not exists sold_at text not null default '';
 
 -- exchange rates: lek per unit of each currency, one row per day
 create table if not exists public.fx_rates (
@@ -1314,7 +1319,9 @@ create or replace view public.shared_sales as
          b.lek as banked_all, b.received_on as banked_on,
          /* how many tickets it names, the seller's own you do not see too: so
           * a sale that named its tickets is never a "maybe" for you */
-         (select count(*)::int from public.tickets t where t.sale_id = s.sale_id) as named
+         (select count(*)::int from public.tickets t where t.sale_id = s.sale_id) as named,
+         /* added last: a view only takes new columns at its end */
+         s.sold_at
   from public.sales s
   left join lateral public.banked(s.sale_id) b on true
   where s.user_id <> auth.uid() and public.sees_sale(s.sale_id);
