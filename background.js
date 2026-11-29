@@ -124,18 +124,20 @@ async function syncAlarms() {
  * ticket sold (or maybe sold) still on another active listing
  * (core/ticketalerts.js takeOff, the app's very rule). Plain texts, so a
  * page that does not load core/ticketalerts.js can draw it.
- * -> { groups: [{ key, market, listingName, status, where, url, items: [{ key, ticketId, seat, sold, maybe }] }], tickets } */
+ * Shared tickets (teammates who bought together) are watched on everyone's
+ * listings: a teammate's is named as theirs ("Ana's viagogo listing"), with
+ * no viagogo link (it opens only for them); its Done is anyone's.
+ * -> { groups: [{ key, market, listingName, status, where, url, mine, ownerName, shared,
+ *      items: [{ key, ticketId, seat, sold, maybe }] }], tickets } */
 function vitalState(m, me) {
   const T = SK.ticketAlerts;
   if (!me || !T) return { groups: [], tickets: 0 };
-  const items = T.takeOff({
-    purchases: m.purchases, tickets: m.tickets, links: m.ticketLinks, listings: m.listings, sales: m.sales,
-    reservations: m.reservations, events: m.events, me, now: Date.now()
-  });
+  const items = T.takeOff(Alerts.ticketsX(m, me, Date.now()));
   const groups = T.toFix(items).map(g => ({
-    key: String(g.key), market: g.market, listingName: T.listingName(g.listing), status: g.listing.status || '',
+    key: String(g.key), market: g.market, listingName: T.listingName(g.listing, g.mine ? '' : g.ownerName), status: g.listing.status || '',
     where: [g.name, g.at ? T.whenText(g.at) : ''].filter(Boolean).join(' · '),
-    url: g.market === 'viagogo' ? SK.util.viagogoUrl(g.key) : '',
+    url: g.mine && g.market === 'viagogo' ? SK.util.viagogoUrl(g.key) : '',
+    mine: g.mine, ownerName: g.ownerName || '', shared: g.items.some(a => !!a.share),
     items: g.items.map(a => ({ key: a.key, ticketId: String(a.ticket.id), seat: T.seatText(a), sold: T.soldText(a), maybe: !!a.maybe }))
   }));
   return { groups, tickets: new Set(items.map(a => String(a.ticket.id))).size };
@@ -244,6 +246,8 @@ async function doTick() {
     /* the double-sale alarm, every tick: this PC's pop-up and sound, and the
      * minute's phone push from whichever PC claims it (bg/alerts.js vital) */
     try { await Alerts.vital(); } catch (e) { /* next tick */ }
+    /* a shared ticket sold: every partner hears of it once, at once (bg/alerts.js sharedSold) */
+    try { await Alerts.sharedSold(); } catch (e) { /* next tick */ }
     /* the alerts about your tickets, every 10 minutes (bg/alerts.js tickets) */
     if (ticks % 20 === 3) { try { await Alerts.tickets(); } catch (e) { /* next time */ } }
     if (ticks % 240 === 1) {
@@ -280,6 +284,13 @@ async function showNewAlerts(serverMax) {
     /* the double-sale alarm's row is for the Inbox: this PC shows the alarm
      * itself, every minute (bg/alerts.js vital, Notify.vitalHere) */
     if (r.type === 'takeOff') continue;
+    /* a shared ticket sold (bg/alerts.js sharedSold, or the app): a pop-up
+     * that stays, with the alarm sound, on every PC of yours; it cannot be
+     * switched off */
+    if (r.type === 'sharedSold') {
+      await Notify.soldHere({ id: r.id, title: r.title, message: r.message, click: r.click });
+      continue;
+    }
     /* the same rule as an alert this PC found itself, so a PC behaves the same
      * whichever one did the scanning — and so a PC set to custom can show a
      * kind your account has switched off, which is the point of custom */
@@ -643,6 +654,16 @@ async function buildState(msg) {
 
   /* this person's viagogo listings, joined with their requests */
   const sales = salesOf(m, me);
+  /* the tickets on a listing of yours: yours, and teammates' shared with you */
+  const TA = SK.ticketAlerts;
+  const ticketById = id => (m.tickets || {})[id] || (m.sharedTickets || {})[id] || null;
+  const onListing = id => (m.ticketLinks || []).filter(k => k.listingId === id).map(k => ticketById(k.ticketId)).filter(Boolean);
+  /* who else is in the shares of a listing's tickets: its Shared pill */
+  const sharedWith = id => {
+    const who = [];
+    for (const t of onListing(id)) for (const u of TA.usersOf((m.shares || {})[t.shareId])) if (u !== me && !who.includes(u)) who.push(u);
+    return who.length ? { with: who.map(ownerName) } : null;
+  };
   const listings = Object.values(m.listings).filter(l => l.userId === me).map(l => {
     const r = m.requests.find(x => x.userId === me && x.listing === l.id) || null;
     const ev = m.events[r ? r.eventKey : l.eventKey] || null;
@@ -674,10 +695,12 @@ async function buildState(msg) {
        * unsold tickets, for Sold on StubHub on its card */
       market: l.market || 'viagogo',
       shTickets: l.market === 'stubhub'
-        ? (m.ticketLinks || []).filter(k => k.listingId === l.id).map(k => (m.tickets || {})[k.ticketId])
-          .filter(t => t && t.userId === me && !t.saleId)
-          .map(t => ({ id: t.id, label: [t.row ? 'row ' + t.row : '', t.seat ? 'seat ' + t.seat : ''].filter(Boolean).join(' ') || 'a ticket' }))
+        ? onListing(l.id)
+          .filter(t => !t.saleId && (t.userId === me || TA.inShare((m.shares || {})[t.shareId], me)))
+          .map(t => ({ id: t.id, label: ([t.row ? 'row ' + t.row : '', t.seat ? 'seat ' + t.seat : ''].filter(Boolean).join(' ') || 'a ticket') + (t.shareId ? ' · shared' : '') }))
         : [],
+      /* it holds tickets shared with teammates: a sale of them alerts everyone */
+      shared: sharedWith(l.id),
       buy, money: moneyOf(m, l, buy)
     };
   });

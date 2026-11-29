@@ -62,7 +62,11 @@ const Remote = (() => {
     currency: r.currency || 'USD', amount: numOr(r.amount), status: r.status || '',
     soldOn: r.sold_on ? String(r.sold_on).slice(0, 10) : '',
     buyPrice: numOr(r.buy_price), buyCurrency: r.buy_currency || 'ALL', seenAt: time(r.seen_at),
-    market: marketOf(r.market, r.sale_id)
+    market: marketOf(r.market, r.sale_id),
+    /* a teammate's sale of shared tickets (shared_sales): how many tickets it
+     * names, theirs you do not see too, so it is never a false "maybe"; and
+     * its lek from their deposit, once the money is in their bank */
+    ...(r.named === undefined ? {} : { named: Number(r.named) || 0, bankedAll: numOr(r.banked_all), bankedOn: r.banked_on ? String(r.banked_on).slice(0, 10) : '' })
   });
 
   /* viagogo's "just sold" toast, as a sell page showed it (the team's) */
@@ -117,10 +121,21 @@ const Remote = (() => {
     sectorText: r.sector_text || '', row: r.row_label || '', seat: r.seat || '', eventAt: time(r.event_at),
     saleId: r.sale_id ? String(r.sale_id) : null, reservationId: r.reservation_id ? String(r.reservation_id) : null,
     delivery: r.delivery === 'mobile' ? 'mobile' : 'pdf', receivedAt: time(r.received_at),
-    filePath: r.file_path || '', fileGoneAt: time(r.file_gone_at), createdAt: time(r.created_at)
+    filePath: r.file_path || '', fileGoneAt: time(r.file_gone_at), createdAt: time(r.created_at),
+    /* the share it is in (teammates who bought together), and when a sale took it */
+    shareId: r.share_id ? String(r.share_id) : null, soldAt: time(r.sold_at)
   });
   /* a ticket on a listing (it stays once the listing ends, as history) */
   const toTicketLink = r => ({ listingId: String(r.listing_id), ticketId: String(r.ticket_id) });
+
+  /* a share: the buyer (userId) and the members, the buyer first, each with
+   * how many of the shared tickets are theirs (the round-robin's order) */
+  const toShare = r => ({
+    id: String(r.id), userId: r.user_id, purchaseId: String(r.purchase_id),
+    members: (Array.isArray(r.members) ? r.members : []).filter(x => x && x.user)
+      .map(x => ({ user: String(x.user), qty: Math.max(0, Math.round(Number(x.qty)) || 0) })),
+    createdAt: time(r.created_at)
+  });
 
   /* a payout that reached the bank, in both currencies, and the sales it paid
    * (owner-only rows, typed in the app) */
@@ -208,7 +223,27 @@ const Remote = (() => {
       put: (m, r) => { (m.tickets = m.tickets || {})[String(r.id)] = toTicket(r); },
       idCol: 'id', keep: (m, ids) => { for (const k of Object.keys(m.tickets || {})) if (!ids.has(k)) delete m.tickets[k]; } },
     { name: 'ticketLinks', table: 'listing_tickets', select: 'listing_id,ticket_id', optional: true,
-      replace: (m, rows) => { m.ticketLinks = (rows || []).map(toTicketLink); } }
+      replace: (m, rows) => { m.ticketLinks = (rows || []).map(toTicketLink); } },
+    /* optional: shared tickets (teammates who bought together). The shares
+     * you are in, and the others' part of them through the read-only shared_*
+     * views, each in a map of its own: never mixed into your own rows, which
+     * every screen here takes as yours. Always fetched whole (replace): a
+     * row leaves a view when it stops being shared, which no "newer than"
+     * would tell. */
+    { name: 'shares', table: 'shares', optional: true,
+      replace: (m, rows) => { m.shares = {}; for (const r of rows || []) m.shares[String(r.id)] = toShare(r); } },
+    { name: 'sharedLots', table: 'shared_lots', optional: true,
+      replace: (m, rows) => { m.sharedLots = {}; for (const r of rows || []) m.sharedLots[String(r.id)] = toPurchase(r); } },
+    { name: 'sharedTickets', table: 'shared_tickets', optional: true,
+      replace: (m, rows) => { m.sharedTickets = {}; for (const r of rows || []) m.sharedTickets[String(r.id)] = toTicket(r); } },
+    { name: 'sharedLinks', table: 'shared_links', select: 'listing_id,ticket_id', optional: true,
+      replace: (m, rows) => { m.sharedLinks = (rows || []).map(toTicketLink); } },
+    { name: 'sharedListings', table: 'shared_listings', optional: true,
+      replace: (m, rows) => { m.sharedListings = {}; for (const r of rows || []) m.sharedListings[String(r.listing_id)] = toListing(r); } },
+    { name: 'sharedSales', table: 'shared_sales', optional: true,
+      replace: (m, rows) => { m.sharedSales = {}; for (const r of rows || []) m.sharedSales[String(r.sale_id)] = toSale(r); } },
+    { name: 'sharedReservations', table: 'shared_reservations', optional: true,
+      replace: (m, rows) => { m.sharedReservations = {}; for (const r of rows || []) m.sharedReservations[String(r.id)] = toReservation(r); } }
   ];
   const specOf = name => SPECS.find(s => s.name === name);
 
@@ -224,7 +259,13 @@ const Remote = (() => {
     if (m.depositSales) m.depositSales = m.depositSales.filter(k => (m.deposits || {})[k.depositId]);
     for (const [id, r] of Object.entries(m.reservations || {})) if (!m.listings[r.listingId]) delete m.reservations[id];
     for (const [id, t] of Object.entries(m.tickets || {})) if (!(m.purchases || {})[t.purchaseId]) delete m.tickets[id];
-    if (m.ticketLinks) m.ticketLinks = m.ticketLinks.filter(k => (m.tickets || {})[k.ticketId]);
+    /* a teammate's shared ticket goes with its lot (theirs, or yours) */
+    for (const [id, t] of Object.entries(m.sharedTickets || {})) if (!(m.sharedLots || {})[t.purchaseId] && !(m.purchases || {})[t.purchaseId]) delete m.sharedTickets[id];
+    /* a link goes with its ticket: yours, or a teammate's shared with you (your
+     * listing may hold theirs) */
+    const known = id => (m.tickets || {})[id] || (m.sharedTickets || {})[id];
+    if (m.ticketLinks) m.ticketLinks = m.ticketLinks.filter(k => known(k.ticketId));
+    if (m.sharedLinks) m.sharedLinks = m.sharedLinks.filter(k => known(k.ticketId));
   }
 
   async function applyRows(name, rows) {
@@ -559,6 +600,38 @@ const Remote = (() => {
     return list.length;
   }
 
+  /* Shared tickets (a teammate's, shared with you) are never written
+   * directly: the database's share_* functions check you are in their share.
+   * A ticket comes back into whichever map holds it (yours, or the shared one). */
+  const putTicket = (m, r) => {
+    const t = toTicket(r);
+    if ((m.tickets || {})[t.id]) m.tickets[t.id] = t;
+    else (m.sharedTickets = m.sharedTickets || {})[t.id] = t;
+  };
+
+  /* which shared tickets a sale took (anyone's sale in their share) -> how many */
+  async function shareSell(ids, saleId) {
+    const list = [...new Set((ids || []).map(String))].filter(Boolean);
+    if (!list.length) return 0;
+    const out = await Supa.rpc('share_sell', { p_ids: list, p_sale: saleId ? String(saleId) : '' });
+    await mutateMirror(m => { for (const r of out || []) putTicket(m, r); });
+    return (out || []).length;
+  }
+
+  /* the alarm's Done for shared tickets on anyone's listing (a teammate's
+   * too): they come off it -> how many links went */
+  async function shareUnlink(listingId, ticketIds) {
+    const list = [...new Set((ticketIds || []).map(String))].filter(Boolean);
+    if (!list.length) return 0;
+    const n = await Supa.rpc('share_unlink', { p_listing: String(listingId), p_ids: list });
+    const gone = k => k.listingId === String(listingId) && list.includes(k.ticketId);
+    await mutateMirror(m => {
+      m.ticketLinks = (m.ticketLinks || []).filter(k => !gone(k));
+      m.sharedLinks = (m.sharedLinks || []).filter(k => !gone(k));
+    });
+    return Number(n) || 0;
+  }
+
   async function insertSale(row) {
     const r = first(await Supa.rest('POST', 'sales', { body: [row], prefer: 'return=representation' }));
     if (!r) throw new Error('The sale was not saved.');
@@ -766,7 +839,7 @@ const Remote = (() => {
     pull, toEvent, toRequest,
     insertEvent, patchEvent, deleteEvent,
     insertRequest, insertRequests, patchRequest, insertAccount, insertPurchases, insertTickets, insertReservation, confirmReservation, deleteReservation, deleteRequest, deleteRequests, saveListings, patchListing, patchListings, deleteListings, saveSales, patchSales,
-    patchTickets, unlinkTickets, insertSale, insertLastSale, patchLastSale, saveVgScan, listVgScans, deleteVgScan, deleteVgScans, saveFx,
+    patchTickets, unlinkTickets, shareSell, shareUnlink, insertSale, insertLastSale, patchLastSale, saveVgScan, listVgScans, deleteVgScan, deleteVgScans, saveFx,
     baselineState, casState, resetState, forgetRequest,
     saveScans, fetchScans, saveHealth,
     claimLease, releaseLease,

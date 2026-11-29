@@ -28,7 +28,7 @@ const LOCAL_DEFAULTS = {
   meta: { lastError: '', lastSyncAt: 0, lastScanAt: 0 },
   throttle: {},
   pushLog: [],         // [{ at, type, who, ok, reason }] — why the last phone pushes did or did not arrive
-  ticketAlertsSent: {}, // "<userId>:<alert key>" -> when this PC claimed it (bg/alerts.js tickets): asked about once
+  ticketAlertsSent: {}, // "<userId>:<alert key>" -> when this PC claimed it (bg/alerts.js tickets, sharedSold): asked about once
   vitalSeen: {}        // "<userId>:takeoff:<ticket>:<listing>" -> when this PC first saw it at risk (bg/alerts.js vital): one Inbox row per incident
 
 };
@@ -57,6 +57,16 @@ const EMPTY_MIRROR = {
   reservations: {},    // id -> this person's reservation on a listing { listingId, tickets, seats, confirmedAt } (a buyer viagogo is checking)
   tickets: {},         // id -> this person's ticket { purchaseId, row, seat, saleId, reservationId, delivery, receivedAt, filePath, … }
   ticketLinks: [],     // [{ listingId, ticketId }]: the tickets each of this person's listings holds
+  /* shared tickets: teammates who bought together (core/ticketalerts.js withShared).
+   * shares: the ones you are in; the rest is the others' part, read through
+   * the database's read-only shared_* views (never put in the owner-only maps above) */
+  shares: {},          // id -> { userId (the buyer), purchaseId, members: [{ user, qty }], createdAt }
+  sharedLots: {},      // id -> a teammate's lot you share tickets of (no account, notes or order number)
+  sharedTickets: {},   // id -> a teammate's ticket shared with you
+  sharedLinks: [],     // [{ listingId, ticketId }]: teammates' listings holding shared tickets
+  sharedListings: {},  // listingId -> a teammate's listing holding shared tickets (payout too)
+  sharedSales: {},     // saleId -> a teammate's sale that took shared tickets (+ named, bankedAll)
+  sharedReservations: {}, // id -> a teammate's reservation on a listing holding shared tickets
   sectorPrices: {},    // eventKey -> sectorId -> { amount, currency } — the team's price list, typed in the app
   lastSales: {},       // id -> a sale viagogo's "just sold" toast showed on a sell page (the team's)
   fingerprints: {}

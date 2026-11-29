@@ -545,5 +545,7 @@
 @media (prefers-reduced-motion: reduce) { .sk-app .vital { animation: none; } }
 /* a StubHub listing (typed in the app) */
 .sk-app .pill.market-sh { color: #fff; background: #3f1dcb; }
+/* a listing holding tickets shared with teammates (background.js buildState: shared) */
+.sk-app .pill.shared { color: #fff; background: #0f766e; }
 .sk-app .shform { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .sk-app .shtick { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; }

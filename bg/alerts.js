@@ -15,8 +15,10 @@
  * Each alert goes to the request's owner, with the owner's settings.
  *
  * tickets(): the alerts about the tickets you bought (no tickets near the
- * event, a reservation left unconfirmed, a sold ticket still listed), every
- * 10 minutes after a sync.
+ * event, a reservation left unconfirmed), every 10 minutes after a sync.
+ * vital(): the double-sale alarm, every tick, to you and to the teammates
+ * you share tickets with. sharedSold(): a shared ticket sold, to every one
+ * of them at once.
  * ------------------------------------------------------------------ */
 'use strict';
 
@@ -245,6 +247,28 @@ const Alerts = (() => {
    * remembers what it already claimed, so it asks the database only about new ones. */
   const TICKET_SENT_KEEP = 60 * 24 * 3600000;
 
+  /* everyone's name, for "Ana's viagogo listing" (the app's very names) */
+  const namesOf = m => {
+    const out = {};
+    for (const [uid, p] of Object.entries(m.profiles || {})) out[uid] = (p && p.displayName) || 'someone';
+    return out;
+  };
+
+  /* What the rules about tickets read (core/ticketalerts.js), as `me` sees
+   * them: your own rows, and what teammates share with you merged in
+   * (withShared). `me` may be a teammate: their alarm is worked out from what
+   * this PC holds of the shares you are both in, to push it to them too. */
+  function ticketsX(m, me, now) {
+    return SK.ticketAlerts.withShared({
+      purchases: m.purchases, tickets: m.tickets, links: m.ticketLinks, listings: m.listings, sales: m.sales,
+      reservations: m.reservations, events: m.events, shares: m.shares || {}, names: namesOf(m), me, now,
+      shared: {
+        lots: m.sharedLots || {}, tickets: m.sharedTickets || {}, links: m.sharedLinks || [],
+        listings: m.sharedListings || {}, sales: m.sharedSales || {}, reservations: m.sharedReservations || {}
+      }
+    });
+  }
+
   async function tickets() {
     const m = await model();
     const me = m.meId;
@@ -254,10 +278,7 @@ const Alerts = (() => {
     if ((m.profiles[me].snoozeUntil || 0) > now) return { sent: 0, waiting: 'mute' };
     if (cfg.quiet.enabled && U.inDailyWindow(new Date(now), cfg.quiet.from, cfg.quiet.to)) return { sent: 0, waiting: 'quiet hours' };
     const T = SK.ticketAlerts;
-    const x = {
-      purchases: m.purchases, tickets: m.tickets, links: m.ticketLinks, listings: m.listings, sales: m.sales,
-      reservations: m.reservations, events: m.events, me, now
-    };
+    const x = ticketsX(m, me, now);
     const found = [...T.noTickets(x), ...T.reservedLong(x)];
     const { ticketAlertsSent } = await readLocal(['ticketAlertsSent']);
     const known = Object.assign({}, ticketAlertsSent);
@@ -302,26 +323,62 @@ const Alerts = (() => {
    *   - the phone push, one per listing to take down, once a minute from
    *     whichever PC claims that minute ("vital:<you>:<listing>:<minute>"
    *     in the shared handled list), through mute and quiet hours.
+   * Shared tickets (teammates who bought together): the alarm is every one
+   * of theirs too, whoever's listing it is. This PC works out each teammate's
+   * own (their wording: "yours", "Ana's listing") and pushes it to them, an
+   * Inbox row and the minute's push, the same keys their own PCs would claim:
+   * so they hear it while every PC of theirs is off, and never twice. Their
+   * Taken off posts to your command topic (a PC of yours is on: this one).
    * It stops when the tickets come off that listing (Done in the app or the
    * popup, Taken off on the push), or the listing ends. */
   const VITAL_SEEN_KEEP = 2 * 24 * 3600000;
   const MATCH_WAIT = 10 * 60000;
   const matchHold = {};                      // saleId -> until when a failed match waits
 
-  const ticketsX = (m, me, now) => ({
-    purchases: m.purchases, tickets: m.tickets, links: m.ticketLinks, listings: m.listings, sales: m.sales,
-    reservations: m.reservations, events: m.events, me, now
-  });
-
-  /* which tickets the sales this PC read took, by their seats -> how many tickets it marked */
+  /* which tickets the sales this PC read took, by their seats -> how many
+   * tickets it marked. Yours directly; a teammate's shared ticket through the
+   * database's share_sell (it checks the share). */
   async function matchSales(m, me, now) {
     const plan = SK.stages.autoSellPlan(SK.ticketAlerts.salePicks(ticketsX(m, me, now))).filter(p => !(matchHold[p.saleId] > now));
     let n = 0;
     for (const p of plan) {
-      try { n += await Remote.patchTickets(p.ticketIds, { sale_id: p.saleId }); }
-      catch (e) { matchHold[p.saleId] = now + MATCH_WAIT; }
+      const own = p.ticketIds.filter(id => ((m.tickets || {})[id] || {}).userId === me);
+      const shared = p.ticketIds.filter(id => !own.includes(id));
+      try {
+        if (own.length) n += await Remote.patchTickets(own, { sale_id: p.saleId });
+        if (shared.length) n += await Remote.shareSell(shared, p.saleId);
+      } catch (e) { matchHold[p.saleId] = now + MATCH_WAIT; }
     }
     return n;
+  }
+
+  /* one person's alarm (you, or a teammate): one Inbox row per incident, the
+   * minute's push per listing. from: whose command topic Taken off posts to */
+  async function reach(m, uid, from, groups, msgs, seen, now) {
+    let pushed = 0, learned = false;
+    const slot = Math.floor(now / 60000);
+    for (let i = 0; i < groups.length; i++) {
+      const g = groups[i], msg = msgs[i];
+      let fresh = false;
+      for (const a of g.items) {
+        const k = `${uid}:${a.key}`;
+        if (seen[k]) continue;
+        try { if (await Remote.markHandled('once:' + k, uid)) fresh = true; seen[k] = now; learned = true; }
+        catch (e) { /* unreachable: next tick */ }
+      }
+      if (fresh) {
+        try {
+          await Remote.insertAlert({
+            user_id: uid, event_key: m.events[g.group] ? g.group : null, request_id: null, type: 'takeOff',
+            title: msg.title, message: msg.message, click: msg.click || null, data: { listingId: g.key }, created_by: m.device.id
+          });
+        } catch (e) { /* the push still goes */ }
+      }
+      let won = false;
+      try { won = await Remote.markHandled(`vital:${uid}:${g.key}:${slot}`, uid); } catch (e) { won = false; }
+      if (won) { await Notify.vitalPush(uid, g, msg, from); pushed += 1; }
+    }
+    return { pushed, learned };
   }
 
   async function vital() {
@@ -334,32 +391,23 @@ const Alerts = (() => {
     const groups = T.toFix(T.takeOff(ticketsX(m, me, now)));
     const msgs = groups.map(g => T.message('takeOff', g.items));
     await Notify.vitalHere(groups.map((g, i) => Object.assign({ key: g.key }, msgs[i])));
-    if (!groups.length) return { groups, pushed: 0 };
+    if (!groups.length) return { groups, pushed: 0, partners: [] };
 
     const { vitalSeen } = await readLocal(['vitalSeen']);
     const seen = Object.assign({}, vitalSeen);
-    let learned = false, pushed = 0;
-    const slot = Math.floor(now / 60000);
-    for (let i = 0; i < groups.length; i++) {
-      const g = groups[i], msg = msgs[i];
-      let fresh = false;
-      for (const a of g.items) {
-        const k = `${me}:${a.key}`;
-        if (seen[k]) continue;
-        try { if (await Remote.markHandled('once:' + k, me)) fresh = true; seen[k] = now; learned = true; }
-        catch (e) { /* unreachable: next tick */ }
-      }
-      if (fresh) {
-        try {
-          await Remote.insertAlert({
-            user_id: me, event_key: m.events[g.group] ? g.group : null, request_id: null, type: 'takeOff',
-            title: msg.title, message: msg.message, click: msg.click || null, data: { listingId: g.key }, created_by: m.device.id
-          });
-        } catch (e) { /* the push still goes */ }
-      }
-      let won = false;
-      try { won = await Remote.markHandled(`vital:${me}:${g.key}:${slot}`, me); } catch (e) { won = false; }
-      if (won) { await Notify.vitalPush(me, g, msg); pushed += 1; }
+    const mine = await reach(m, me, me, groups, msgs, seen, now);
+    let pushed = mine.pushed, learned = mine.learned;
+    /* the teammates in the shares at risk: each one's own alarm (only shared
+     * tickets: all this PC holds of theirs) */
+    const partners = [];
+    for (const uid of T.peopleOf(groups.flatMap(g => g.items))) {
+      if (uid === me || !m.profiles[uid]) continue;
+      const theirs = T.toFix(T.takeOff(ticketsX(m, uid, now)));
+      if (!theirs.length) continue;
+      const r = await reach(m, uid, me, theirs, theirs.map(g => T.message('takeOff', g.items)), seen, now);
+      pushed += r.pushed;
+      learned = learned || r.learned;
+      partners.push(uid);
     }
     if (learned) {
       await withLocal(s => {
@@ -368,8 +416,66 @@ const Alerts = (() => {
         return patch({ vitalSeen: next });
       }, ['vitalSeen']);
     }
-    return { groups, pushed };
+    return { groups, pushed, partners };
   }
 
-  return { afterScan, health, newEvents, sectorsOpen, summary, teamMessage, tickets, vital };
+  /* ---------------- A SHARED TICKET SOLD ----------------------------
+   * Teammates who bought together (core/ticketalerts.js sharedSold): a sale
+   * of their shared tickets (a viagogo sale this PC read, a StubHub one or
+   * one outside viagogo typed anywhere, a confirmed reservation, a sale that
+   * may have taken them) goes to every one of them at once, the seller too:
+   * ntfy's top priority, through mute and quiet hours (it cannot be switched
+   * off), and one row in each one's alerts, which every PC of theirs shows
+   * as a pop-up that stays, with the alarm sound (background.js
+   * showNewAlerts). Once per sale and person, whichever PC (or the app, for
+   * a sale typed there) claims it first ("once:<user>:sharedsold:<…>" in the
+   * shared handled list). Each one's text is their own: whose listings still
+   * hold the tickets ("yours", "Ana's"). Every tick, and at once when the
+   * popup records a StubHub sale of them. */
+  async function sharedSold() {
+    const m = await model();
+    const me = m.meId;
+    if (!me || !m.profiles[me]) return { sent: 0 };
+    const T = SK.ticketAlerts;
+    const now = Date.now();
+    const found = T.sharedSold(ticketsX(m, me, now));
+    if (!found.length) return { sent: 0 };
+    const { ticketAlertsSent } = await readLocal(['ticketAlertsSent']);
+    const known = Object.assign({}, ticketAlertsSent);
+    const claimed = {};
+    const views = {};                                   // userId -> their own items, by key
+    const viewOf = uid => views[uid] || (views[uid] = new Map(T.sharedSold(ticketsX(m, uid, now)).map(a => [a.key, a])));
+    let sent = 0;
+    outer: for (const a of found) {
+      for (const uid of T.usersOf(a.share)) {
+        const k = `${uid}:${a.key}`;
+        if (known[k] || !m.profiles[uid]) continue;
+        let won;
+        try { won = await Remote.markHandled('once:' + k, uid); } catch (e) { break outer; }   // unreachable: the rest next tick
+        claimed[k] = now;
+        if (!won) continue;
+        const msg = T.message('sharedSold', [viewOf(uid).get(a.key) || a]);
+        let row = null;
+        try {
+          row = await Remote.insertAlert({
+            user_id: uid, event_key: m.events[a.group] ? a.group : null, request_id: null, type: 'sharedSold',
+            title: msg.title, message: msg.message, click: msg.click || null, data: { key: a.key }, created_by: m.device.id
+          });
+        } catch (e) { /* the push still goes */ }
+        await Notify.sharedSoldPush(uid, msg);
+        if (uid === me) await Notify.soldHere({ id: row ? row.id : null, title: msg.title, message: msg.message, click: msg.click });
+        sent += 1;
+      }
+    }
+    if (Object.keys(claimed).length) {
+      await withLocal(s => {
+        const next = Object.assign({}, s.ticketAlertsSent, claimed);
+        for (const k of Object.keys(next)) if (now - next[k] > TICKET_SENT_KEEP) delete next[k];
+        return patch({ ticketAlertsSent: next });
+      }, ['ticketAlertsSent']);
+    }
+    return { sent };
+  }
+
+  return { afterScan, health, newEvents, sectorsOpen, summary, teamMessage, tickets, vital, sharedSold, ticketsX };
 })();

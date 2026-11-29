@@ -847,6 +847,12 @@
     const sec = el('span', 'sec', l.code || l.section || '?');
     sec.title = l.section ? `${sh ? 'StubHub' : 'viagogo'} section ${l.section}` : '';
     top.append(sec);
+    /* it holds tickets shared with teammates (they may list them too) */
+    if (l.shared) {
+      const sp = el('span', 'pill shared', 'Shared');
+      sp.title = `Tickets shared with ${l.shared.with.join(' and ')}. Whoever sells them first, everyone hears at once and the others take theirs down.`;
+      top.append(sp);
+    }
     /* what viagogo calls it, in viagogo's own word, matching the stripe */
     if (l.status) {
       const sp = el('span', 'pill ' + listingClass(l), l.status);
@@ -964,7 +970,9 @@
   /* THE DOUBLE-SALE ALARM, on top of the popup and the sidebar: a ticket sold
    * (or maybe sold) still on another active listing. One block per listing to
    * take down, each ticket and how it sold, the viagogo listing, and Done once
-   * you took them down there. vital: the state's ({ groups, tickets }, plain
+   * you took them down there. A teammate's listing (shared tickets) says to
+   * call them, with no link (it opens only for them); anyone may press its
+   * Done once it is down. vital: the state's ({ groups, tickets }, plain
    * texts from background.js vitalState). -> an element, or null */
   function vitalBanner(vital, ctx) {
     if (!vital || !vital.groups || !vital.groups.length) return null;
@@ -976,8 +984,13 @@
     box.append(head);
     for (const g of vital.groups) {
       const grp = el('div', 'vital-grp');
-      grp.append(el('div', 'vital-title', `Take ${g.items.length === 1 ? 'it' : U.plural(g.items.length, 'ticket')} off ${g.listingName}${g.status ? ` (${g.status})` : ''}`));
-      if (g.where) grp.append(el('div', 'vital-where', g.where));
+      const what = g.items.length === 1 ? 'it' : U.plural(g.items.length, 'ticket');
+      const theirs = g.mine === false;
+      const them = g.items.length === 1 ? 'it' : 'them';
+      grp.append(el('div', 'vital-title', theirs
+        ? `Call ${g.ownerName}: ${what} must come off ${g.listingName}${g.status ? ` (${g.status})` : ''}`
+        : `Take ${what} off ${g.listingName}${g.status ? ` (${g.status})` : ''}`));
+      if (g.where || g.shared) grp.append(el('div', 'vital-where', [g.where, g.shared ? 'shared tickets' : ''].filter(Boolean).join(' · ')));
       const ul = el('ul');
       for (const a of g.items) {
         const li = el('li', a.maybe ? 'maybe' : '');
@@ -987,11 +1000,16 @@
       grp.append(ul);
       const acts = el('div', 'row-acts');
       if (g.url) acts.append(button('viagogo listing', 'mini', e => { e.stopPropagation(); window.open(g.url, '_blank', 'noopener'); }, 'Open it on viagogo to take the tickets down'));
-      const done = button('Done: taken off', 'mini primary', null, 'You took them down on that market: they come off this listing in Seat Tracker, and the alarm stops for them');
+      const done = button('Done: taken off', 'mini primary', null, theirs
+        ? `${g.ownerName} took them down on that market: they come off this listing in Seat Tracker, and the alarm stops for everyone`
+        : 'You took them down on that market: they come off this listing in Seat Tracker, and the alarm stops for them');
       done.addEventListener('click', e => {
         e.stopPropagation();
         busy(done, async () => {
-          if (!confirm(`Did you take ${g.items.length === 1 ? 'it' : 'them'} off ${g.listingName}? Done takes ${g.items.length === 1 ? 'it' : 'them'} off that listing in Seat Tracker too, and the alarm stops for ${g.items.length === 1 ? 'it' : 'them'}.`)) return;
+          const ask = theirs
+            ? `Did ${g.ownerName} take ${them} off ${g.listingName}? Done takes ${them} off that listing in Seat Tracker too, and the alarm stops for ${them}, for everyone.`
+            : `Did you take ${them} off ${g.listingName}? Done takes ${them} off that listing in Seat Tracker too, and the alarm stops for ${them}.`;
+          if (!confirm(ask)) return;
           const n = await send('takenOff', { listingId: g.key, ticketIds: g.items.map(a => a.ticketId) });
           ctx.notice(`${U.plural(n, 'ticket')} off ${g.listingName}.`);
           await ctx.refresh(true);

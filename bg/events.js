@@ -1504,10 +1504,14 @@ async function ownReservation(id, userId) {
   return r;
 }
 
-/* -> the sale it joined, or null (it waits for its sale, sold already) */
+/* -> the sale it joined, or null (it waits for its sale, sold already).
+ * Shared tickets it holds: every one in their share hears of it at once
+ * (bg/alerts.js sharedSold), not on the next tick. */
 async function confirmReservation(id, userId) {
   const r = await ownReservation(id, userId);
-  return Remote.confirmReservation(r.id);
+  const sale = await Remote.confirmReservation(r.id);
+  try { await Alerts.sharedSold(); } catch (e) { /* the next tick sends it */ }
+  return sale;
 }
 
 async function cancelReservation(id, userId) {
@@ -1523,24 +1527,38 @@ async function cancelReservation(id, userId) {
  * StubHub); the popup can record their sales, as the app does (its
  * lib/actions.js soldOnStubhub). */
 
-/* The alarm's Done: these tickets of yours are off that listing (you took
- * them down on its market), so they come off it here too. -> how many */
+/* a ticket you may act on: yours, or a teammate's shared with you (null: neither) */
+function ticketOf(m, id, userId) {
+  const t = (m.tickets || {})[String(id)] || (m.sharedTickets || {})[String(id)];
+  if (!t) return null;
+  return t.userId === userId || SK.ticketAlerts.inShare((m.shares || {})[t.shareId], userId) ? t : null;
+}
+
+/* The alarm's Done: these tickets are off that listing (taken down on its
+ * market), so they come off it here too. Shared tickets: anyone in their
+ * share may, on anyone's listing (a teammate's through the database's
+ * share_unlink, which checks the share). -> how many */
 async function takenOff(listingId, ticketIds, userId) {
   if (!userId) throw new Error('Sign in first.');
   const m = await model();
   const ids = [...new Set((ticketIds || []).map(String))];
   for (const id of ids) {
-    const t = (m.tickets || {})[id];
-    if (!t || t.userId !== userId) throw new Error('That ticket is not yours, or this PC has not read it yet: refresh.');
+    if (!ticketOf(m, id, userId)) throw new Error('That ticket is not yours, or this PC has not read it yet: refresh.');
   }
-  const n = await Remote.unlinkTickets(String(listingId), ids);
+  const l = (m.listings || {})[String(listingId)];
+  const n = l && l.userId === userId
+    ? await Remote.unlinkTickets(String(listingId), ids)
+    : await Remote.shareUnlink(String(listingId), ids);
   await updateBadge();
   return n;
 }
 
 /* Sold on StubHub, from the popup: StubHub's order number ("sh:<n>") and
  * the tickets of that StubHub listing it sold. The listing lists that many
- * fewer (none left: Sold). Amount and paid are filled in the app. -> the sale */
+ * fewer (none left: Sold). Amount and paid are filled in the app. Shared
+ * tickets (a teammate's, shared with you) are marked through the database's
+ * share_sell, and every one in their share hears of it at once
+ * (bg/alerts.js sharedSold). -> the sale */
 async function soldOnStubhub(listingId, order, ticketIds, userId) {
   if (!userId) throw new Error('Sign in first.');
   const m = await model();
@@ -1552,8 +1570,8 @@ async function soldOnStubhub(listingId, order, ticketIds, userId) {
   if ((m.sales || {})['sh:' + n]) throw new Error(`Order ${n} is saved already.`);
   const ids = [...new Set((ticketIds || []).map(String))];
   if (!ids.length) throw new Error('Tick the tickets it sold.');
-  const tix = ids.map(id => (m.tickets || {})[id]);
-  if (tix.some(t => !t || t.userId !== userId)) throw new Error('A ticket is not yours, or this PC has not read it yet: refresh.');
+  const tix = ids.map(id => ticketOf(m, id, userId));
+  if (tix.some(t => !t)) throw new Error('A ticket is not yours, or this PC has not read it yet: refresh.');
   if (tix.some(t => t.saleId)) throw new Error('A ticket you ticked is sold already.');
   const rows = [...new Set(tix.map(t => t.row).filter(Boolean))];
   const sale = await Remote.insertSale({
@@ -1562,10 +1580,15 @@ async function soldOnStubhub(listingId, order, ticketIds, userId) {
     row_label: rows.length === 1 ? rows[0] : l.row || '', seats: tix.map(t => t.seat).filter(Boolean).join(', ').slice(0, 80),
     tickets: ids.length, currency: l.currency || 'USD', sold_on: new Date().toISOString().slice(0, 10), status: '', seen_by: m.device.name || m.device.id
   });
-  await Remote.patchTickets(ids, { sale_id: sale.id });
+  const own = tix.filter(t => t.userId === userId).map(t => t.id);
+  const shared = tix.filter(t => t.userId !== userId).map(t => t.id);
+  if (own.length) await Remote.patchTickets(own, { sale_id: sale.id });
+  if (shared.length) await Remote.shareSell(shared, sale.id);
   const left = Math.max(0, (Number(l.tickets) || 0) - ids.length);
   const history = (Array.isArray(l.history) ? l.history : []).concat([{ at: Date.now(), price: l.price, tickets: left, status: left ? l.status : 'Sold', by: 'pc' }]).slice(-30);
   await Remote.patchListing(l.id, { tickets: left, status: left ? l.status : 'Sold', history });
+  /* a shared ticket sold: every partner hears of it now, not on the next tick */
+  if (tix.some(t => t.shareId)) { try { await Alerts.sharedSold(); } catch (e) { /* the next tick sends it */ } }
   await updateBadge();
   return sale;
 }

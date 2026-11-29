@@ -152,15 +152,24 @@ const Notify = (() => {
   /* The push for one listing to take down: ntfy's top priority, through mute
    * and quiet hours (it cannot be switched off). Its buttons: the viagogo
    * listing (when it is one) and Taken off, which posts "off listing=<id>"
-   * to your command topic: a PC signed in as you then does Done. */
-  async function vitalPush(userId, g, msg) {
+   * to your command topic: a PC signed in as you then does Done.
+   * from: who pushes it. A teammate's push (shared tickets, bg/alerts.js
+   * vital) has its Taken off post to the pusher's command topic instead,
+   * with "by=<them>": a PC of the pusher is on (it just pushed), so it works
+   * while every PC of theirs is off, and the answer goes back to them. */
+  async function vitalPush(userId, g, msg, from) {
     const m = await model();
     const cfg = m.settingsFor(userId);
     const def = SK.settings.notifyType('takeOff');
     const actions = [];
     if (msg.click) actions.push({ action: 'view', label: msg.clickLabel || 'Viagogo listing', url: msg.click, clear: false });
-    if (cfg.cmdTopic) {
-      actions.push({ action: 'http', label: 'Taken off', url: `${cfg.ntfyServer}/${encodeURIComponent(cfg.cmdTopic)}`, method: 'POST', body: `off listing=${g.key}`, clear: true });
+    const via = from && from !== userId && m.settingsFor(from).cmdTopic ? from : userId;
+    const vcfg = m.settingsFor(via);
+    if (vcfg.cmdTopic) {
+      actions.push({
+        action: 'http', label: 'Taken off', url: `${vcfg.ntfyServer}/${encodeURIComponent(vcfg.cmdTopic)}`, method: 'POST',
+        body: `off listing=${g.key}${via !== userId ? ` by=${userId}` : ''}`, clear: true
+      });
     }
     const push = cfg.phoneTopic
       ? await publish(cfg, { title: msg.title, message: msg.message, priority: 5, tags: def.tags, click: msg.click, actions })
@@ -198,6 +207,42 @@ const Notify = (() => {
       await chrome.storage.session.set({ ['notif:' + VITAL_ID]: { url: click, eventKey: null, buttons: [] } });
     } catch (e) { /* the OS may have notifications switched off: the badge and the sound still come */ }
     await chrome.storage.session.set({ vitalShown: { at: now, keys } });
+    await alarmSound();
+    return true;
+  }
+
+  /* A SHARED TICKET SOLD (bg/alerts.js sharedSold): the push, ntfy's top
+   * priority, through mute and quiet hours (it cannot be switched off); the
+   * viagogo listing to take down when there is exactly one of yours. */
+  async function sharedSoldPush(userId, msg) {
+    const m = await model();
+    const cfg = m.settingsFor(userId);
+    const def = SK.settings.notifyType('sharedSold');
+    const actions = msg.click ? [{ action: 'view', label: msg.clickLabel || 'Viagogo listing', url: msg.click, clear: false }] : [];
+    const push = cfg.phoneTopic
+      ? await publish(cfg, { title: msg.title, message: msg.message, priority: 5, tags: def.tags, click: msg.click, actions })
+      : { ok: false, reason: 'no ntfy topic set' };
+    await notePush('sharedSold', userId, push, m);
+    return push;
+  }
+
+  /* ...and on a PC of yours: a pop-up that stays until clicked, with the
+   * alarm sound, once per alert row (whichever PC found it, or the app),
+   * even on a PC whose desktop alerts are off. a: { id, title, message, click } */
+  async function soldHere(a) {
+    if (a.id) {
+      const k = 'shown:' + a.id;
+      if ((await chrome.storage.session.get(k))[k]) return false;
+      await chrome.storage.session.set({ [k]: 1 });
+    }
+    const id = 'sk-sold-' + (a.id ? 'a' + a.id : Date.now().toString(36));
+    try {
+      await chrome.notifications.create(id, {
+        type: 'basic', iconUrl: chrome.runtime.getURL('icons/128.png'), title: '🚨 ' + a.title,
+        message: String(a.message || '').slice(0, 1000), priority: 2, requireInteraction: true
+      });
+      await chrome.storage.session.set({ ['notif:' + id]: { url: a.click || chrome.runtime.getURL('popup/popup.html?page=1'), eventKey: null, buttons: [] } });
+    } catch (e) { /* the OS may have notifications switched off: the sound still comes */ }
     await alarmSound();
     return true;
   }
@@ -309,5 +354,5 @@ const Notify = (() => {
     else if (b && b.scan && info.eventKey) scanEvent(info.eventKey, 'tracked', { reuse: true }).catch(() => {});
   });
 
-  return { send, reply, publish, showDesktop, local, testPhone, testDesktop, vitalPush, vitalHere, alarmSound };
+  return { send, reply, publish, showDesktop, local, testPhone, testDesktop, vitalPush, vitalHere, alarmSound, sharedSoldPush, soldHere };
 })();

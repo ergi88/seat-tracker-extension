@@ -495,20 +495,28 @@ const Commands = (() => {
 
     /* The double-sale alarm's Taken off button: the tickets at risk on that
      * listing come off it, as Done in the app. Your tickets are yours alone,
-     * so a PC signed in as you runs it (pollOwn, below). */
+     * so a PC signed in as you runs it (pollOwn, below). Shared tickets: a
+     * teammate's push posts it to your topic with "by=<them>" (bg/notify.js
+     * vitalPush), for a listing of theirs or yours; it is done here, and the
+     * answer goes back to them. */
     async off(c) {
       const m = await fresh();
       if (c.uid !== m.meId) return fail('A PC signed in as someone else got this: tap Done in the app instead.');
       const id = String(c.args.listing || c.bare[0] || '').trim();
       if (!id) return fail('Say which listing: off listing=<its ID>');
+      const by = String(c.args.by || '').trim();
+      const to = by && by !== c.uid && m.profiles[by] ? by : undefined;
       const T = SK.ticketAlerts;
-      const items = T.takeOff({
-        purchases: m.purchases, tickets: m.tickets, links: m.ticketLinks, listings: m.listings, sales: m.sales,
-        reservations: m.reservations, events: m.events, me: c.uid, now: Date.now()
-      }).filter(a => String(a.listing.id).toLowerCase() === id.toLowerCase());
-      if (!items.length) return { title: 'Nothing to take off', message: `No ticket of yours is at risk on listing ${id} any more.`, tags: ['white_check_mark'] };
+      const items = T.takeOff(Alerts.ticketsX(m, c.uid, Date.now()))
+        .filter(a => String(a.listing.id).toLowerCase() === id.toLowerCase());
+      if (!items.length) return { title: 'Nothing to take off', message: `No ticket is at risk on listing ${id} any more.`, tags: ['white_check_mark'], to };
       const n = await takenOff(items[0].listing.id, items.map(a => a.ticket.id), c.uid);
-      return { title: `Taken off · ${U.plural(n, 'ticket')}`, message: `${T.listingName(items[0].listing)}: the alarm stops for ${n === 1 ? 'it' : 'them'}.`, tags: ['white_check_mark'] };
+      const a = items[0];
+      return {
+        title: `Taken off · ${U.plural(n, 'ticket')}`,
+        message: `${T.listingName(a.listing, a.mine ? '' : a.ownerName)}: the alarm stops for ${n === 1 ? 'it' : 'them'}${a.share ? ', for everyone in the share' : ''}.`,
+        tags: ['white_check_mark'], to
+      };
     }
   };
   /* "off" needs your own tickets: only a PC signed in as you runs it */
@@ -625,7 +633,8 @@ const Commands = (() => {
 
   /* While the double-sale alarm is on, every PC signed in as you reads your
    * own topic for its "off" (Taken off): your tickets are yours alone, so the
-   * PC holding the commands lease may not be able to see them. */
+   * PC holding the commands lease may not be able to see them. A teammate's
+   * Taken off (shared tickets) comes here too; its answer goes to them. */
   async function pollOwn(m) {
     const cfg = m.settingsFor(m.meId);
     if (!cfg.cmdTopic || !vitalState(m, m.meId).tickets) return;
@@ -634,7 +643,8 @@ const Commands = (() => {
     try { msgs = (await readTopic(cfg, nowS)).filter(x => ownOnly(x.message || '')); } catch (e) { return; }
     for (const msg of msgs) {
       if (!(await Remote.markHandled(msg.id, m.meId))) continue;
-      await Notify.reply(await run(msg.message || '', m.meId), m.meId);
+      const answer = await run(msg.message || '', m.meId);
+      await Notify.reply(answer, answer.to || m.meId);
     }
   }
 

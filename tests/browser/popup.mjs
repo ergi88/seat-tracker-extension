@@ -515,6 +515,41 @@ const READ = `window.__t = {
     await t.eval(`(() => { document.getElementById('settingsBox').scrollIntoView(); return true; })()`);
     await sleep(200);
     console.log('  screenshot:', await t.shot('popup-devices.png'));
+
+    /* Shared tickets (bought with Alex): the double-sale alarm for a listing
+     * of mine and one of Alex's, the Shared pill, and Done on Alex's */
+    await t.eval(`(() => {
+      window.confirm = q => { window.__asked = q; return true; };
+      const base = window.__state;
+      window.__state = () => { const st = base();
+        st.listings[0].shared = { with: ['Alex'] };
+        st.vital = { tickets: 1, groups: [
+          { key: 'sh:77', market: 'stubhub', listingName: 'StubHub listing 77', status: 'Active', where: 'Kosova - Austria · Sun 4 Oct 18:00',
+            url: '', mine: true, ownerName: '', shared: true, items: [{ key: 'takeoff:t1:sh:77', ticketId: 't1', seat: 'E106 row 5 seat 1', sold: 'sold on viagogo (sale 7001)', maybe: false }] },
+          { key: 'A1', market: 'viagogo', listingName: 'Alex\\'s viagogo listing A1', status: 'Active', where: 'Kosova - Austria · Sun 4 Oct 18:00',
+            url: '', mine: false, ownerName: 'Alex', shared: true, items: [{ key: 'takeoff:t1:A1', ticketId: 't1', seat: 'E106 row 5 seat 1', sold: 'sold on viagogo (sale 7001)', maybe: false }] }] };
+        return st; };
+      document.getElementById('settingsBox').open = false;
+      for (const x of document.querySelectorAll('#listings, #viewswitch')) x.hidden = false;
+      document.getElementById('muteBtn').click();
+      return true; })()`);
+    await t.eval(`(() => { [...document.querySelectorAll('#muteMenu button')].find(b => b.textContent === '30 min').click(); return true; })()`);
+    const vit = await until(() => t.eval(`(() => { const g = [...document.querySelectorAll('#vital .vital-grp')]; return g.length === 2 ? g.map(x => ({ text: x.innerText.replace(/\\s+/g, ' '), link: [...x.querySelectorAll('button')].some(b => /viagogo listing/.test(b.textContent)) })) : null; })()`), 3000);
+    expect(!!vit && /^Take it off StubHub listing 77 \(Active\)/.test(vit[0].text) && /shared tickets/.test(vit[0].text),
+      'mine: take it off, and it is shared', vit && vit[0]);
+    expect(!!vit && /^Call Alex: it must come off Alex's viagogo listing A1 \(Active\)/.test(vit[1].text) && !vit[1].link,
+      'Alex\'s: call Alex, no viagogo link (it opens only for Alex)', vit && vit[1]);
+    await t.eval('window.__t.press("#viewswitch button", "Listings")');
+    const pill = await until(() => t.eval(`(() => { const p = document.querySelector('#listings .pill.shared'); return p ? p.textContent + ' | ' + p.title : null; })()`), 3000);
+    expect(!!pill && /^Shared \| Tickets shared with Alex\./.test(pill), 'a listing holding shared tickets says so', pill);
+    await t.eval(`(() => { window.__log = []; [...document.querySelectorAll('#vital .vital-grp')][1].querySelector('button.primary').click(); return true; })()`);
+    const off = await until(() => t.eval(`(window.__log || []).find(x => x.type === 'takenOff') || null`), 3000);
+    expect(!!off && off.listingId === 'A1' && off.ticketIds.join() === 't1', 'anyone may press Done on Alex\'s listing', off);
+    const askedAlex = await t.eval('window.__asked || ""');
+    expect(/^Did Alex take it off Alex's viagogo listing A1\?/.test(askedAlex) && /for everyone\.$/.test(askedAlex), 'asking whether Alex took it down', askedAlex);
+    await t.eval(`(() => { document.getElementById('vital').scrollIntoView(); return true; })()`);
+    await sleep(200);
+    console.log('  screenshot:', await t.shot('popup-shared.png'));
     expect(t.errors.length === 0, 'nothing thrown', t.errors);
 
     console.log(failures ? `\n✗ ${failures} check(s) failed · ${Math.round((Date.now() - t0) / 1000)} s`
