@@ -10,6 +10,9 @@
 --     nothing. The members list is filled at the bottom of this file.
 --   * Members trust each other: a PC signed in as one member can scan, alert
 --     and run phone commands for every member.
+--   * What is yours (lots, tickets, listings, sales...) stays yours, except
+--     tickets you share with teammates who bought them with you (shares): they
+--     see those, and what holds or sold them, through the shared_* views.
 -- ====================================================================
 
 -- ---------------------------------------------------------------- members
@@ -576,11 +579,47 @@ create table if not exists public.listing_tickets (
 );
 create index if not exists listing_tickets_ticket on public.listing_tickets (ticket_id);
 
+-- Shared tickets: teammates who buy together. The buyer (the lot's owner)
+-- shares some of a lot's tickets with teammates; each one's share is a number
+-- of them, and the cost is split by it. Sold tickets go round the members in
+-- their order, the buyer first (the first sold is the buyer's, the second the
+-- next one's...), skipping one whose share is full; what is left unsold is
+-- the rest of each share. Who owes whom: the app's lib/shares.js.
+--   members   [{ "user": "<user id>", "qty": n }], in that order, the buyer first
+-- Written only by save_share / drop_share (further down): the buyer, until one
+-- of its tickets sells (from then on, who gets which sold ticket must not move).
+-- Everything else stays its owner's: a member sees the rest through the
+-- shared_* views and changes it through the share_* functions.
+create table if not exists public.shares (
+  id          text primary key,
+  user_id     uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  purchase_id text not null references public.purchases (id) on delete cascade,
+  members     jsonb not null default '[]'::jsonb,
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now()
+);
+create index if not exists shares_purchase on public.shares (purchase_id);
+--   share_id  the share it is in (null: its owner's alone)
+--   sold_at   when its sale was recorded: the order shared tickets sold in
+--             (a sale says only its day); set and cleared with sale_id
+alter table public.tickets add column if not exists share_id text references public.shares (id) on delete set null;
+alter table public.tickets add column if not exists sold_at  timestamptz;
+create index if not exists tickets_share on public.tickets (share_id) where share_id is not null;
+
+-- is this person the buyer or a member of that share? It reads past the
+-- owner-only rule, so the checks can see a teammate's share.
+create or replace function public.share_has(p_share text, p_user uuid) returns boolean
+language sql stable security definer set search_path = public
+as $$ select p_user is not null and exists (select 1 from public.shares s where s.id = p_share
+  and (s.user_id = p_user or s.members @> jsonb_build_array(jsonb_build_object('user', p_user::text)))) $$;
+
 -- A ticket goes on its owner's own lot, never a frozen one, and is sold
--- only by its owner's sale. The reads see only the caller's rows (RLS), so
--- someone else's lot or sale is "not found".
+-- only by its owner's sale, or, shared, by the sale of anyone in its share
+-- (the same for a reservation). It runs as the database itself, so it sees
+-- a teammate's lot or sale, and compares whose it is.
+-- It also notes when a ticket sold: sold_at, the order shared tickets sold in.
 create or replace function public.check_ticket() returns trigger
-language plpgsql as $$
+language plpgsql security definer set search_path = public as $$
 declare lot record;
 begin
   if tg_op = 'INSERT' or new.purchase_id is distinct from old.purchase_id then
@@ -592,15 +631,25 @@ begin
       raise exception 'lot_frozen: lot % is frozen: it stays counted, with no tickets', new.purchase_id;
     end if;
   end if;
+  if new.share_id is not null and (tg_op = 'INSERT' or new.share_id is distinct from old.share_id or new.purchase_id is distinct from old.purchase_id) then
+    if not exists (select 1 from public.shares where id = new.share_id and purchase_id = new.purchase_id) then
+      raise exception 'share_not_this_lot: share % is not of lot %', new.share_id, new.purchase_id;
+    end if;
+  end if;
   if new.sale_id is not null and (tg_op = 'INSERT' or new.sale_id is distinct from old.sale_id) then
-    if not exists (select 1 from public.sales where sale_id = new.sale_id and user_id = new.user_id) then
+    if not exists (select 1 from public.sales s where s.sale_id = new.sale_id
+                   and (s.user_id = new.user_id or (new.share_id is not null and public.share_has(new.share_id, s.user_id)))) then
       raise exception 'sale_not_yours: sale % is not yours', new.sale_id;
     end if;
   end if;
   if new.reservation_id is not null and (tg_op = 'INSERT' or new.reservation_id is distinct from old.reservation_id) then
-    if not exists (select 1 from public.reservations where id = new.reservation_id and user_id = new.user_id) then
+    if not exists (select 1 from public.reservations r where r.id = new.reservation_id
+                   and (r.user_id = new.user_id or (new.share_id is not null and public.share_has(new.share_id, r.user_id)))) then
       raise exception 'reservation_not_yours: reservation % is not yours', new.reservation_id;
     end if;
+  end if;
+  if new.sale_id is null then new.sold_at := null;
+  elsif tg_op = 'INSERT' or old.sale_id is null then new.sold_at := coalesce(new.sold_at, now());
   end if;
   return new;
 end $$;
@@ -608,27 +657,31 @@ end $$;
 -- A ticket on a listing. While the listing is active (its status as
 -- core/viagogo.js LISTING_STATUSES reads it: active, live, pending, draft,
 -- paused, on hold), the link is refused when
---   (a) the ticket is already on another active listing of the same market
---       (two markets at once is the point: one ticket, viagogo and StubHub), or
+--   (a) the ticket is already on another active listing of the same market,
+--       of the same person (two markets at once is the point: one ticket,
+--       viagogo and StubHub; and a shared ticket is on each member's own
+--       listings at once, whoever sells first), or
 --   (b) the listing would hold more unsold tickets than it lists.
 -- An ended listing takes any link: it is history, and its unsold tickets count as free.
+-- The listing is the linker's own; the ticket is too, or in a share they are in.
+-- It runs as the database itself, so it sees a teammate's shared ticket.
 create or replace function public.check_listing_ticket() returns trigger
-language plpgsql as $$
+language plpgsql security definer set search_path = public as $$
 declare l record; t record; other text; held int;
 begin
   select user_id, market, status, tickets into l from public.listings where listing_id = new.listing_id;
   if not found or l.user_id <> new.user_id then
     raise exception 'listing_not_yours: listing % is not yours', new.listing_id;
   end if;
-  select user_id, sale_id into t from public.tickets where id = new.ticket_id;
-  if not found or t.user_id <> new.user_id then
+  select user_id, sale_id, share_id into t from public.tickets where id = new.ticket_id;
+  if not found or (t.user_id <> new.user_id and (t.share_id is null or not public.share_has(t.share_id, new.user_id))) then
     raise exception 'ticket_not_yours: ticket % is not yours', new.ticket_id;
   end if;
   if btrim(l.status) !~* '^(active|live|pending|draft|paused|on hold)\y' then return new; end if;
 
   select x.listing_id into other
   from public.listing_tickets x join public.listings o on o.listing_id = x.listing_id
-  where x.ticket_id = new.ticket_id and x.listing_id <> new.listing_id
+  where x.ticket_id = new.ticket_id and x.listing_id <> new.listing_id and o.user_id = l.user_id
     and o.market = l.market and btrim(o.status) ~* '^(active|live|pending|draft|paused|on hold)\y'
   limit 1;
   if other is not null then
@@ -821,13 +874,15 @@ end $$;
 
 -- A reservation joined to its sale: the tickets picked for it go onto the
 -- sale, and the reservation goes (the ones not picked are the sale's own
--- guess, from the same listing, in the same order).
+-- guess, from the same listing, in the same order). It runs as the database
+-- itself, so a teammate's shared tickets picked for your reservation go onto
+-- your sale too; so it holds you to your own reservation.
 create or replace function public.join_reservation(p_id text, p_sale text) returns boolean
-language plpgsql as $$
+language plpgsql security definer set search_path = public as $$
 declare r record;
 begin
   select user_id into r from public.reservations where id = p_id;
-  if not found then return false; end if;
+  if not found or r.user_id is distinct from auth.uid() then return false; end if;
   if not exists (select 1 from public.sales where sale_id = p_sale and user_id = r.user_id) then
     raise exception 'sale_not_yours: sale % is not yours', p_sale;
   end if;
@@ -896,6 +951,366 @@ do $$ begin
   end if;
 end $$;
 
+-- ---------------------------------------------------------- shared tickets
+-- (the shares table and tickets.share_id / sold_at are with the tickets, above)
+--
+-- What a member of a share sees of the others' part, read only, through the
+-- shared_* views below: the lot (not its account, order or notes), its
+-- shared tickets, everyone's links of them, the listings that hold them (with
+-- their payout: the winnings are split), the sales that took them or sold on
+-- those listings (with what the bank credited for each), and the
+-- reservations on those listings. Their own rows they read as before. The
+-- views read past the owner-only rule on purpose, as team_prices does, and
+-- show only what is shared with the one reading.
+--
+-- What a member does to the others' part goes through the share_* functions,
+-- which check they are in the share: mark which shared tickets their sale (or
+-- reservation) took, take shared tickets off anyone's listing (the
+-- double-sale alarm's Done), and record shared tickets sold outside viagogo.
+-- A member puts shared tickets on listings of their own as they do their own
+-- (check_listing_ticket lets them). The PDFs: read, never written (the
+-- storage rule at the end of this section).
+
+-- each sold ticket (sold_at), for tickets sold before it was kept: when they last changed
+update public.tickets set sold_at = coalesce(updated_at, created_at, now()) where sale_id is not null and sold_at is null;
+
+-- A share: on its buyer's own lot, the buyer first, then teammates, each
+-- once, each with a whole number of tickets (1 or more). It stays on its lot.
+create or replace function public.check_share() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare v_m jsonb; v_seen text[] := '{}'; v_u text; v_i int := 0;
+begin
+  if not exists (select 1 from public.purchases where id = new.purchase_id and user_id = new.user_id) then
+    raise exception 'lot_not_yours: lot % is not yours', new.purchase_id;
+  end if;
+  if tg_op = 'UPDATE' and (new.purchase_id <> old.purchase_id or new.user_id <> old.user_id) then
+    raise exception 'share_lot: a share stays on its lot';
+  end if;
+  if coalesce(jsonb_typeof(new.members), '') <> 'array' or jsonb_array_length(new.members) < 2 then
+    raise exception 'share_members: a share is the buyer and at least one teammate';
+  end if;
+  for v_m in select value from jsonb_array_elements(new.members) loop
+    v_u := v_m->>'user';
+    if v_i = 0 and v_u is distinct from new.user_id::text then
+      raise exception 'share_members: the buyer comes first';
+    end if;
+    if v_u is null or v_u = any(v_seen) then
+      raise exception 'share_members: everyone is in it once';
+    end if;
+    if not exists (select 1 from public.members where user_id::text = v_u) then
+      raise exception 'share_members: % is not on the team', v_u;
+    end if;
+    if coalesce(jsonb_typeof(v_m->'qty'), '') <> 'number' then
+      raise exception 'share_qty: each one''s share is a number of tickets';
+    end if;
+    if (v_m->>'qty')::numeric < 1 or (v_m->>'qty')::numeric <> trunc((v_m->>'qty')::numeric) then
+      raise exception 'share_qty: each one''s share is a whole number of tickets, 1 or more';
+    end if;
+    v_seen := v_seen || v_u;
+    v_i := v_i + 1;
+  end loop;
+  return new;
+end $$;
+
+-- has a ticket of that share sold (a sale took it, or it was sold outside viagogo)?
+create or replace function public.share_sold(p_share text) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from public.tickets where share_id = p_share and sale_id is not null)
+      or exists (
+        select 1 from public.shares s
+        join public.purchases p on p.id = s.purchase_id
+        cross join lateral jsonb_array_elements(case when jsonb_typeof(p.assigned->'other') = 'array' then p.assigned->'other' else '[]'::jsonb end) o
+        cross join lateral jsonb_array_elements_text(case when jsonb_typeof(o->'tickets') = 'array' then o->'tickets' else '[]'::jsonb end) x(id)
+        join public.tickets t on t.id = x.id
+        where s.id = p_share and t.share_id = p_share)
+$$;
+
+-- The buyer shares these tickets of a lot of theirs (a new share, or that
+-- share changed), members as in shares.members, adding up to the tickets.
+-- Refused once one of its tickets has sold. A ticket that leaves it, and a
+-- member who leaves it, takes the others' links and reservations with it.
+-- -> the share's id
+create or replace function public.save_share(p_share text, p_purchase text, p_tickets text[], p_members jsonb) returns text
+language plpgsql security definer set search_path = public as $$
+declare v_ids text[]; v_n int; v_sum numeric; v_old record;
+begin
+  if not public.is_member() then raise exception 'not_member: only the team shares tickets'; end if;
+  if coalesce(btrim(p_share), '') = '' then raise exception 'share_id: a share needs its id'; end if;
+  if not exists (select 1 from public.purchases where id = p_purchase and user_id = auth.uid()) then
+    raise exception 'lot_not_yours: lot % is not yours', p_purchase;
+  end if;
+  select array_agg(distinct x) into v_ids from unnest(coalesce(p_tickets, '{}'::text[])) x where coalesce(x, '') <> '';
+  v_ids := coalesce(v_ids, '{}'::text[]);
+  v_n := coalesce(array_length(v_ids, 1), 0);
+  if exists (select 1 from unnest(v_ids) x(id) left join public.tickets t on t.id = x.id
+             where t.id is null or t.purchase_id <> p_purchase) then
+    raise exception 'share_tickets: a ticket is not of lot %', p_purchase;
+  end if;
+  select * into v_old from public.shares where id = p_share;
+  if found then
+    if v_old.user_id <> auth.uid() or v_old.purchase_id <> p_purchase then
+      raise exception 'share_not_yours: share % is not yours', p_share;
+    end if;
+    if public.share_sold(p_share) then
+      raise exception 'share_locked: a ticket of it has sold, so who gets which sold ticket stays as it is';
+    end if;
+  end if;
+  if exists (select 1 from public.tickets where id = any(v_ids) and share_id is not null and share_id <> p_share) then
+    raise exception 'share_other: a ticket is in another share already';
+  end if;
+  if exists (select 1 from public.tickets where id = any(v_ids) and sale_id is not null) or exists (
+       select 1 from public.purchases p
+       cross join lateral jsonb_array_elements(case when jsonb_typeof(p.assigned->'other') = 'array' then p.assigned->'other' else '[]'::jsonb end) o
+       cross join lateral jsonb_array_elements_text(case when jsonb_typeof(o->'tickets') = 'array' then o->'tickets' else '[]'::jsonb end) x(id)
+       where p.id = p_purchase and x.id = any(v_ids)) then
+    raise exception 'share_sold: a ticket is sold already';
+  end if;
+  select coalesce(sum(case when jsonb_typeof(m->'qty') = 'number' then (m->>'qty')::numeric else 0 end), 0) into v_sum
+  from jsonb_array_elements(case when jsonb_typeof(p_members) = 'array' then p_members else '[]'::jsonb end) m;
+  if v_sum <> v_n then
+    raise exception 'share_qty: the shares add up to % tickets, and % are shared', v_sum, v_n;
+  end if;
+  insert into public.shares (id, user_id, purchase_id, members) values (p_share, auth.uid(), p_purchase, p_members)
+    on conflict (id) do update set members = excluded.members;
+  /* what leaves the share goes back to the buyer alone */
+  delete from public.listing_tickets x using public.tickets t
+    where t.id = x.ticket_id and t.share_id = p_share and x.user_id <> t.user_id
+      and (not (t.id = any(v_ids)) or not (p_members @> jsonb_build_array(jsonb_build_object('user', x.user_id::text))));
+  update public.tickets t set reservation_id = null
+    where t.share_id = p_share and t.reservation_id is not null
+      and exists (select 1 from public.reservations r where r.id = t.reservation_id and r.user_id <> t.user_id
+                  and (not (t.id = any(v_ids)) or not (p_members @> jsonb_build_array(jsonb_build_object('user', r.user_id::text)))));
+  update public.tickets set share_id = null where share_id = p_share and not (id = any(v_ids));
+  update public.tickets set share_id = p_share where id = any(v_ids) and share_id is distinct from p_share;
+  return p_share;
+end $$;
+
+-- The buyer stops sharing (before any of it sold): its tickets are theirs
+-- alone again, off the others' listings and reservations.
+create or replace function public.drop_share(p_share text) returns boolean
+language plpgsql security definer set search_path = public as $$
+begin
+  if not public.is_member() or not exists (select 1 from public.shares where id = p_share and user_id = auth.uid()) then
+    raise exception 'share_not_yours: share % is not yours', p_share;
+  end if;
+  if public.share_sold(p_share) then
+    raise exception 'share_locked: a ticket of it has sold, so who gets which sold ticket stays as it is';
+  end if;
+  delete from public.listing_tickets x using public.tickets t
+    where t.id = x.ticket_id and t.share_id = p_share and x.user_id <> t.user_id;
+  update public.tickets t set reservation_id = null
+    where t.share_id = p_share and t.reservation_id is not null
+      and exists (select 1 from public.reservations r where r.id = t.reservation_id and r.user_id <> t.user_id);
+  update public.tickets set share_id = null where share_id = p_share;
+  delete from public.shares where id = p_share;
+  return true;
+end $$;
+
+-- every one of these tickets is shared with the one asking, or nothing happens
+create or replace function public.share_check(p_ids text[]) returns void
+language plpgsql stable security definer set search_path = public as $$
+begin
+  if not public.is_member() then raise exception 'not_member: only the team'; end if;
+  if exists (select 1 from unnest(coalesce(p_ids, '{}'::text[])) x(id) left join public.tickets t on t.id = x.id
+             where t.id is null or t.share_id is null or not public.share_has(t.share_id, auth.uid())) then
+    raise exception 'ticket_not_shared: a ticket is not one shared with you';
+  end if;
+end $$;
+
+-- A member marks which shared tickets a sale took (null: not sold after
+-- all). The sale is anyone's in the share (check_ticket holds it to that).
+-- -> the tickets as they are now
+create or replace function public.share_sell(p_ids text[], p_sale text) returns setof public.tickets
+language plpgsql security definer set search_path = public as $$
+begin
+  perform public.share_check(p_ids);
+  return query update public.tickets set sale_id = nullif(p_sale, '') where id = any(p_ids) returning *;
+end $$;
+
+-- the same for a reservation (a buyer viagogo is checking) on a member's listing
+create or replace function public.share_reserve(p_ids text[], p_reservation text) returns setof public.tickets
+language plpgsql security definer set search_path = public as $$
+begin
+  perform public.share_check(p_ids);
+  return query update public.tickets set reservation_id = nullif(p_reservation, '') where id = any(p_ids) returning *;
+end $$;
+
+-- The double-sale alarm's Done, by any member: these shared tickets are off
+-- that listing (whoever's it is). -> how many links went
+create or replace function public.share_unlink(p_listing text, p_ids text[]) returns int
+language plpgsql security definer set search_path = public as $$
+declare v_n int;
+begin
+  perform public.share_check(p_ids);
+  delete from public.listing_tickets where listing_id = p_listing and ticket_id = any(p_ids);
+  get diagnostics v_n = row_count;
+  return v_n;
+end $$;
+
+-- A member records shared tickets sold outside viagogo (cash, a friend):
+-- one entry of the lot's assigned.other, as the buyer's own (id, price,
+-- currency, lek, on, where, seats), with its tickets; "by" (who has the
+-- money) and "at" (when, the order they sold in) are filled here. -> the entry
+create or replace function public.share_sold_elsewhere(p_purchase text, p_entry jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare v_ids text[]; v_other jsonb; v_entry jsonb;
+begin
+  select array_agg(distinct x) into v_ids
+  from jsonb_array_elements_text(case when jsonb_typeof(p_entry->'tickets') = 'array' then p_entry->'tickets' else '[]'::jsonb end) x;
+  if coalesce(array_length(v_ids, 1), 0) = 0 then raise exception 'share_tickets: say which tickets sold'; end if;
+  perform public.share_check(v_ids);
+  if exists (select 1 from public.tickets where id = any(v_ids) and purchase_id <> p_purchase) then
+    raise exception 'share_tickets: a ticket is not of lot %', p_purchase;
+  end if;
+  if exists (select 1 from public.tickets where id = any(v_ids) and sale_id is not null) then
+    raise exception 'share_sold: a ticket is sold already';
+  end if;
+  select case when jsonb_typeof(assigned->'other') = 'array' then assigned->'other' else '[]'::jsonb end into v_other
+  from public.purchases where id = p_purchase for update;
+  if exists (select 1 from jsonb_array_elements(v_other) o
+             cross join lateral jsonb_array_elements_text(case when jsonb_typeof(o->'tickets') = 'array' then o->'tickets' else '[]'::jsonb end) x(id)
+             where x.id = any(v_ids)) then
+    raise exception 'share_sold: a ticket is sold elsewhere already';
+  end if;
+  if coalesce(p_entry->>'id', '') = '' or exists (select 1 from jsonb_array_elements(v_other) o where o->>'id' = p_entry->>'id') then
+    raise exception 'share_entry: a sale needs an id of its own';
+  end if;
+  v_entry := (p_entry - 'by' - 'at' - 'tickets' - 'qty') || jsonb_build_object(
+    'tickets', to_jsonb(v_ids), 'qty', array_length(v_ids, 1),
+    'by', auth.uid()::text, 'at', floor(extract(epoch from now()) * 1000)::bigint);
+  update public.purchases set assigned = jsonb_set(coalesce(assigned, '{}'::jsonb), '{other}', v_other || jsonb_build_array(v_entry))
+  where id = p_purchase;
+  return v_entry;
+end $$;
+
+-- such a sale undone, by whoever recorded it or the buyer -> true when it went
+create or replace function public.share_drop_elsewhere(p_purchase text, p_id text) returns boolean
+language plpgsql security definer set search_path = public as $$
+declare v_other jsonb; v_entry jsonb; v_owner uuid; v_ids text[];
+begin
+  if not public.is_member() then raise exception 'not_member: only the team'; end if;
+  select user_id, case when jsonb_typeof(assigned->'other') = 'array' then assigned->'other' else '[]'::jsonb end into v_owner, v_other
+  from public.purchases where id = p_purchase for update;
+  if not found then return false; end if;
+  select o into v_entry from jsonb_array_elements(v_other) o where o->>'id' = p_id limit 1;
+  if v_entry is null then return false; end if;
+  select array_agg(x) into v_ids
+  from jsonb_array_elements_text(case when jsonb_typeof(v_entry->'tickets') = 'array' then v_entry->'tickets' else '[]'::jsonb end) x;
+  if v_owner <> auth.uid() then
+    if v_entry->>'by' is distinct from auth.uid()::text then
+      raise exception 'share_entry: only who recorded it, or the buyer, undoes it';
+    end if;
+    perform public.share_check(v_ids);
+  end if;
+  update public.purchases set assigned = jsonb_set(assigned, '{other}',
+    coalesce((select jsonb_agg(o) from jsonb_array_elements(v_other) o where o->>'id' <> p_id), '[]'::jsonb))
+  where id = p_purchase;
+  return true;
+end $$;
+
+-- may the one asking see this sale: theirs, or it took a ticket shared with
+-- them, or it sold on a listing that holds one
+create or replace function public.sees_sale(p_sale text) returns boolean
+language sql stable security definer set search_path = public as $$
+  select public.is_member() and exists (select 1 from public.sales s where s.sale_id = p_sale and (
+    s.user_id = auth.uid()
+    or exists (select 1 from public.tickets t where t.sale_id = s.sale_id and t.share_id is not null and public.share_has(t.share_id, auth.uid()))
+    or exists (select 1 from public.listing_tickets x join public.tickets t on t.id = x.ticket_id
+               where x.listing_id = s.listing_id and t.share_id is not null and public.share_has(t.share_id, auth.uid()))))
+$$;
+
+-- What the bank credited for one sale, in lek, once its payout came: its
+-- share of the deposit that paid it, in proportion to its amount among that
+-- deposit's sales (a sale with none counts as their average), the very rule
+-- the app uses (core/sales.js depositShares, core/profit.js splitLek). Only
+-- that number and the day: never the bank, the notes or the other sales.
+create or replace function public.banked(p_sale text) returns table (lek numeric, received_on date)
+language sql stable security definer set search_path = public as $$
+  with d as (
+    select d.id, d.amount_all, d.received_on
+    from public.deposit_sales x join public.deposits d on d.id = x.deposit_id
+    where x.sale_id = p_sale and public.sees_sale(p_sale)
+  ), w as (
+    select s.sale_id, case when s.amount > 0 then s.amount end as a
+    from public.deposit_sales x join public.sales s on s.sale_id = x.sale_id
+    where x.deposit_id in (select id from d)
+  ), f as (select coalesce(avg(a), 1) as fill from w)
+  select d.amount_all * coalesce((select w.a from w where w.sale_id = p_sale), f.fill)
+         / nullif((select sum(coalesce(w.a, f.fill)) from w), 0),
+         d.received_on
+  from d, f
+$$;
+
+-- a shared ticket's PDF, for the members to read
+create or replace function public.shared_file(p_name text) returns boolean
+language sql stable security definer set search_path = public as $$
+  select public.is_member() and exists (select 1 from public.tickets t
+    where t.file_path = p_name and t.share_id is not null and public.share_has(t.share_id, auth.uid()))
+$$;
+
+-- the views: the others' part of what is shared with you (yours you read as before)
+create or replace view public.shared_lots as
+  select p.id, p.user_id, p.event_key, p.vg_event_id, p.event_title, p.section, p.sector_id, p.qty, p.price, p.currency,
+         p.bought_on, p.spent_all, p.spent_auto, p.created_at, p.updated_at,
+         /* of where its tickets went, only the shared ones sold elsewhere */
+         jsonb_build_object('other', coalesce((
+           select jsonb_agg(o)
+           from jsonb_array_elements(case when jsonb_typeof(p.assigned->'other') = 'array' then p.assigned->'other' else '[]'::jsonb end) o
+           where exists (
+             select 1 from jsonb_array_elements_text(case when jsonb_typeof(o->'tickets') = 'array' then o->'tickets' else '[]'::jsonb end) x(id)
+             join public.tickets t on t.id = x.id
+             where t.share_id is not null and public.share_has(t.share_id, auth.uid()))), '[]'::jsonb)) as assigned
+  from public.purchases p
+  where public.is_member() and p.user_id <> auth.uid()
+    and exists (select 1 from public.shares s where s.purchase_id = p.id and public.share_has(s.id, auth.uid()));
+
+create or replace view public.shared_tickets as
+  select t.id, t.user_id, t.purchase_id, t.page, t.sector_text, t.sector_id, t.row_label, t.seat, t.serial, t.price, t.currency,
+         t.event_at, t.sale_id, t.file_path, t.file_gone_at, t.created_at, t.updated_at, t.status_pin, t.pinned_over,
+         t.reservation_id, t.delivery, t.received_at, t.share_id, t.sold_at
+  from public.tickets t
+  where public.is_member() and t.user_id <> auth.uid() and t.share_id is not null and public.share_has(t.share_id, auth.uid());
+
+create or replace view public.shared_links as
+  select x.listing_id, x.ticket_id, x.user_id, x.created_at, x.updated_at
+  from public.listing_tickets x join public.tickets t on t.id = x.ticket_id
+  where public.is_member() and x.user_id <> auth.uid() and t.share_id is not null and public.share_has(t.share_id, auth.uid());
+
+create or replace view public.shared_listings as
+  select l.listing_id, l.user_id, l.event_key, l.sector_id, l.vg_event_id, l.title, l.event_when, l.section, l.row_label,
+         l.status, l.currency, l.price, l.payout, l.tickets, l.seen_at, l.seen_by, l.updated_at, l.venue, l.uploaded, l.market
+  from public.listings l
+  where public.is_member() and l.user_id <> auth.uid() and exists (
+    select 1 from public.listing_tickets x join public.tickets t on t.id = x.ticket_id
+    where x.listing_id = l.listing_id and t.share_id is not null and public.share_has(t.share_id, auth.uid()));
+
+create or replace view public.shared_sales as
+  select s.sale_id, s.user_id, s.event_key, s.sector_id, s.vg_event_id, s.listing_id, s.title, s.event_when, s.venue,
+         s.section, s.row_label, s.seats, s.tickets, s.currency, s.amount, s.status, s.sold_on, s.market, s.seen_at, s.updated_at,
+         b.lek as banked_all, b.received_on as banked_on,
+         /* how many tickets it names, the seller's own you do not see too: so
+          * a sale that named its tickets is never a "maybe" for you */
+         (select count(*)::int from public.tickets t where t.sale_id = s.sale_id) as named
+  from public.sales s
+  left join lateral public.banked(s.sale_id) b on true
+  where s.user_id <> auth.uid() and public.sees_sale(s.sale_id);
+
+create or replace view public.shared_reservations as
+  select r.id, r.user_id, r.listing_id, r.tickets, r.seats, r.confirmed_at, r.created_at, r.updated_at
+  from public.reservations r
+  where public.is_member() and r.user_id <> auth.uid() and exists (
+    select 1 from public.listing_tickets x join public.tickets t on t.id = x.ticket_id
+    where x.listing_id = r.listing_id and t.share_id is not null and public.share_has(t.share_id, auth.uid()));
+
+-- the PDFs of shared tickets: the members read them (only the buyer writes)
+do $$ begin
+  if exists (select 1 from pg_namespace where nspname = 'storage') then
+    execute 'drop policy if exists tickets_shared_read on storage.objects';
+    execute $p$create policy tickets_shared_read on storage.objects for select to authenticated
+      using (bucket_id = 'tickets' and public.shared_file(name))$p$;
+  end if;
+end $$;
+
 -- --------------------------------------------------------------- triggers
 drop trigger if exists tickets_check on public.tickets;
 create trigger tickets_check before insert or update on public.tickets
@@ -917,6 +1332,10 @@ drop trigger if exists reservations_check on public.reservations;
 create trigger reservations_check before insert or update on public.reservations
   for each row execute function public.check_reservation();
 
+drop trigger if exists shares_check on public.shares;
+create trigger shares_check before insert or update on public.shares
+  for each row execute function public.check_share();
+
 drop trigger if exists sales_join_reservation on public.sales;
 create trigger sales_join_reservation after insert or update of listing_id, tickets on public.sales
   for each row execute function public.join_reserved_sale();
@@ -936,7 +1355,7 @@ create trigger requests_num before insert on public.requests
 do $$
 declare t text;
 begin
-  foreach t in array array['team_settings', 'profiles', 'events', 'requests', 'request_state', 'event_health', 'catalog', 'leases', 'listings', 'sales', 'fx_rates', 'buy_accounts', 'purchases', 'sector_prices', 'vg_last_sales', 'tickets', 'listing_tickets', 'deposits', 'deposit_sales', 'reservations'] loop
+  foreach t in array array['team_settings', 'profiles', 'events', 'requests', 'request_state', 'event_health', 'catalog', 'leases', 'listings', 'sales', 'fx_rates', 'buy_accounts', 'purchases', 'sector_prices', 'vg_last_sales', 'tickets', 'listing_tickets', 'deposits', 'deposit_sales', 'reservations', 'shares'] loop
     execute format('drop trigger if exists touch on public.%I', t);
     execute format('create trigger touch before update on public.%I for each row execute function public.touch_updated_at()', t);
   end loop;
@@ -991,6 +1410,15 @@ returns jsonb language sql stable as $$
     'deposits', (select concat(max(updated_at), '|', count(*)) from public.deposits where user_id = auth.uid()),
     'depositSales', (select concat(max(updated_at), '|', count(*)) from public.deposit_sales where user_id = auth.uid()),
     'reservations', (select concat(max(updated_at), '|', count(*)) from public.reservations where user_id = auth.uid()),
+    -- shared tickets: the shares you are in, and the others' part of them
+    -- (a sale's lek in the bank changes with no change to the sale itself)
+    'shares',   (select concat(max(updated_at), '|', count(*)) from public.shares),
+    'sharedLots', (select concat(max(updated_at), '|', count(*)) from public.shared_lots),
+    'sharedTickets', (select concat(max(updated_at), '|', count(*)) from public.shared_tickets),
+    'sharedLinks', (select concat(max(updated_at), '|', count(*)) from public.shared_links),
+    'sharedListings', (select concat(max(updated_at), '|', count(*)) from public.shared_listings),
+    'sharedSales', (select concat(max(updated_at), '|', round(coalesce(sum(banked_all), 0), 2), '|', count(*)) from public.shared_sales),
+    'sharedReservations', (select concat(max(updated_at), '|', count(*)) from public.shared_reservations),
     'alerts',   (select coalesce(max(id), 0) from public.alerts where user_id = auth.uid())
   )
 $$;
@@ -1063,6 +1491,13 @@ begin
   end loop;
 end $$;
 
+-- a share: read by its buyer and its members; written only through
+-- save_share / drop_share (no rule lets anyone write it straight)
+alter table public.shares enable row level security;
+drop policy if exists shares_read on public.shares;
+create policy shares_read on public.shares for select to authenticated
+  using (public.is_member() and public.share_has(id, auth.uid()));
+
 -- ------------------------------------------------------------------ grants
 revoke all on all tables in schema public from anon;
 revoke all on all functions in schema public from anon, public;
@@ -1071,13 +1506,20 @@ grant select, insert, update, delete on all tables in schema public to authentic
 revoke insert, update, delete on public.members from authenticated;
 -- the view reads past the owner-only rule on purpose (price, not payout): it must never write
 revoke insert, update, delete on public.team_prices from authenticated;
+-- so do the shared views (what is shared with you): they are changed only through the share_* functions
+revoke insert, update, delete on public.shared_lots, public.shared_tickets, public.shared_links,
+  public.shared_listings, public.shared_sales, public.shared_reservations from authenticated;
 grant usage, select on all sequences in schema public to authenticated;
 grant execute on function public.is_member(), public.claim_lease(text, text, int), public.release_lease(text, text),
   public.sync_status(), public.cleanup_old(), public.touch_updated_at(), public.assign_event_num(),
   public.assign_request_num(), public.check_ticket(), public.check_listing_ticket(),
   public.check_deposit_sale(), public.check_deposit(), public.check_reservation(), public.reservation_sales(text),
   public.reservation_match(text), public.join_reservation(text, text), public.confirm_reservation(text),
-  public.join_reserved_sale() to authenticated;
+  public.join_reserved_sale(),
+  public.share_has(text, uuid), public.check_share(), public.share_sold(text), public.save_share(text, text, text[], jsonb),
+  public.drop_share(text), public.share_check(text[]), public.share_sell(text[], text), public.share_reserve(text[], text),
+  public.share_unlink(text, text[]), public.share_sold_elsewhere(text, jsonb), public.share_drop_elsewhere(text, text),
+  public.sees_sale(text), public.banked(text), public.shared_file(text) to authenticated;
 
 -- ------------------------------------------------------------ the team
 -- Who is on the team lives in supabase/team.sql, kept off GitHub because it

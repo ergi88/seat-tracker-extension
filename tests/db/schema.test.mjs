@@ -438,6 +438,136 @@ ok(/duplicate key/.test(await fails(A, `insert into public.vg_scans (vg_event_id
 ok(/row-level security/.test(await fails(B, `insert into public.vg_scans (user_id, vg_event_id, scanned_at) values ($1, '1', now())`, [A])), 'nobody saves a scan under someone else');
 ok(/\|3$/.test((await as(A, 'select public.sync_status() s')).rows[0].s.vgScans), 'sync status counts your own scans');
 
+
+console.log('\n== shared tickets: teammates who buy together');
+await as(A, `insert into public.buy_accounts (id, user_id, email) values ('accs', $1, 'shared@example.com')`, [A]);
+await as(A, `insert into public.purchases (id, user_id, account_id, event_key, qty, price, spent_all) values ('ps1', $1, 'accs', 'ebileta:2153', 5, 3000, 15000)`, [A]);
+for (const n of [1, 2, 3, 4, 5]) await as(A, `insert into public.tickets (id, purchase_id, page, row_label, seat, serial, price) values ($1, 'ps1', $2, 'P', $3, $4, 3000)`, ['s' + n, n, String(n), 'SH ' + n]);
+const lstOf = (who, id, market = 'viagogo', payout = null) => as(who, `insert into public.listings (listing_id, user_id, event_key, status, tickets, market, price, payout, currency)
+  values ($1, $2, 'ebileta:2153', 'Active', 4, $3, 100, $4, 'USD')`, [id, who, market, payout]);
+await lstOf(A, '15000000001', 'viagogo', 360);
+await lstOf(A, 'sh:6001', 'stubhub');
+await lstOf(B, '15000000002', 'viagogo', 350);
+await lstOf(B, 'sh:6002', 'stubhub');
+await lstOf(B, '15000000003');
+const linkS = (who, l, t) => as(who, 'insert into public.listing_tickets (listing_id, ticket_id) values ($1, $2)', [l, t]);
+const shareIt = (who, id, ids, members) => as(who, `select public.save_share($1, 'ps1', $2::text[], $3::jsonb) s`, [id, `{${ids.join(',')}}`, JSON.stringify(members)]);
+const AB = [{ user: A, qty: 2 }, { user: B, qty: 2 }];
+const four = ['s1', 's2', 's3', 's4'];
+
+ok(/ticket_not_yours/.test(await err(linkS(B, '15000000002', 's1'))), 'before it is shared, a teammate cannot put the ticket on their listing');
+ok(/lot_not_yours/.test(await err(shareIt(B, 'g1', four, AB))), 'only the buyer shares a lot');
+ok(/row-level security/.test(await fails(A, `insert into public.shares (id, purchase_id, members) values ('gx', 'ps1', $1::jsonb)`, [JSON.stringify(AB)])), 'a share is written only through save_share');
+ok(/share_members/.test(await err(shareIt(A, 'g1', four, [{ user: B, qty: 2 }, { user: A, qty: 2 }]))), 'the buyer comes first');
+ok(/share_members/.test(await err(shareIt(A, 'g1', four, [{ user: A, qty: 2 }, { user: X, qty: 2 }]))), 'only teammates are in a share');
+ok(/share_qty/.test(await err(shareIt(A, 'g1', four, [{ user: A, qty: 2 }, { user: B, qty: 1 }]))), 'the shares add up to the tickets shared');
+ok(/share_qty/.test(await err(shareIt(A, 'g1', four, [{ user: A, qty: 3.5 }, { user: B, qty: 0.5 }]))), 'each share is a whole number, 1 or more');
+
+/* shared, put on B's listing, then given up: B's link goes with it */
+await shareIt(A, 'g0', four, AB);
+await linkS(B, '15000000002', 's1');
+ok((await as(A, `select public.drop_share('g0') d`)).rows[0].d === true, 'the buyer stops sharing before anything sold');
+ok((await db.query(`select count(*)::int n from public.listing_tickets where ticket_id = 's1'`)).rows[0].n === 0 &&
+  (await db.query(`select count(*)::int n from public.tickets where share_id is not null`)).rows[0].n === 0,
+  'its tickets are the buyer\'s alone again, off the teammate\'s listing');
+
+ok((await shareIt(A, 'g1', four, AB)).rows[0].s === 'g1', 'the buyer shares 4 of the lot\'s 5 tickets, 2 each');
+ok((await as(B, 'select id from public.shares')).rows.length === 1 && (await as(X, 'select id from public.shares')).rows.length === 0, 'the member reads the share, a stranger does not');
+const sl = (await as(B, 'select * from public.shared_lots')).rows;
+ok(sl.length === 1 && Number(sl[0].spent_all) === 15000 && !('account_id' in sl[0]) && !('notes' in sl[0]), 'the member sees the lot and what it cost, not its account or notes', sl);
+const stB = (await as(B, 'select id from public.shared_tickets order by id')).rows.map(r => r.id);
+ok(stB.join() === four.join(), 'the member sees the 4 shared tickets, not the 5th', stB);
+ok((await as(A, 'select * from public.shared_tickets')).rows.length === 0, 'the buyer reads their own tickets as before, not through the view');
+ok((await as(B, 'select * from public.tickets')).rows.length === 0, 'the tickets table itself stays its owner\'s');
+ok(/permission denied/.test(await fails(B, `update public.shared_tickets set seat = 'x'`)), 'the shared views cannot be written through');
+
+for (const t of four) { await linkS(A, '15000000001', t); await linkS(A, 'sh:6001', t); }
+for (const t of four) { await linkS(B, '15000000002', t); await linkS(B, 'sh:6002', t); }
+ok((await as(B, `select count(*)::int n from public.listing_tickets where user_id = $1`, [B])).rows[0].n === 8,
+  'the member puts the shared tickets on their own viagogo and StubHub listings, while they are on the buyer\'s too');
+ok(/ticket_double_listed/.test(await err(linkS(B, '15000000003', 's1'))), 'but not on two active viagogo listings of their own');
+ok(/ticket_not_yours/.test(await err(linkS(B, '15000000003', 's5'))), 'nor the ticket not shared');
+const slA = (await as(A, 'select listing_id, payout from public.shared_listings order by listing_id')).rows;
+ok(slA.map(r => r.listing_id).join() === '15000000002,sh:6002' && Number(slA[0].payout) === 350, 'the buyer sees the member\'s listings of them, with their payout', slA);
+ok((await as(B, 'select listing_id from public.shared_listings')).rows.length === 2, 'and the member sees the buyer\'s');
+ok((await as(A, `select listing_id from public.shared_listings where listing_id = '15000000003'`)).rows.length === 0, 'never a listing holding nothing shared');
+ok((await as(A, 'select * from public.shared_links')).rows.length === 8 && (await as(B, 'select * from public.shared_links')).rows.length === 8, 'each sees the other\'s links of the shared tickets');
+
+/* the member sells on their own viagogo listing */
+await as(B, `insert into public.sales (sale_id, user_id, listing_id, tickets, currency, amount, sold_on, status) values ('7700', $1, '15000000002', 2, 'USD', 300, current_date, 'Complete')`, [B]);
+await as(B, `insert into public.sales (sale_id, user_id, tickets, currency, amount, status) values ('7701', $1, 1, 'USD', 100, 'Complete')`, [B]);
+ok((await as(A, 'select sale_id from public.shared_sales')).rows.map(r => r.sale_id).join() === '7700', 'the buyer sees the member\'s sale on a listing holding shared tickets (maybe sold), not their other sales');
+ok((await as(A, `select named from public.shared_sales where sale_id = '7700'`)).rows[0].named === 0, 'it names no tickets yet');
+ok((await as(B, `update public.tickets set sale_id = '7700' where id = 's1' returning 1`)).rows.length === 0, 'the member cannot change the buyer\'s ticket straight');
+const sold = (await as(B, `select id, sale_id, sold_at from public.share_sell('{s1,s2}', '7700') order by id`)).rows;
+ok(sold.length === 2 && sold.every(t => t.sale_id === '7700' && t.sold_at), 'the member marks which shared tickets their sale took; when they sold is kept', sold);
+ok((await as(A, `select named from public.shared_sales where sale_id = '7700'`)).rows[0].named === 2, 'now the sale names two');
+ok(/not_member/.test(await err(as(X, `select * from public.share_sell('{s3}', '7700')`))), 'a stranger marks nothing');
+ok(/ticket_not_shared/.test(await err(as(B, `select * from public.share_sell('{s5}', '7700')`))), 'nor does the member, on a ticket not shared');
+await db.query(`insert into public.sales (sale_id, user_id, tickets) values ('7799', '${X}', 1)`);
+ok(/sale_not_yours/.test(await err(as(B, `select * from public.share_sell('{s3}', '7799')`))), 'a sale of someone outside the share takes no shared ticket');
+ok(/share_locked/.test(await err(shareIt(A, 'g1', four, [{ user: A, qty: 3 }, { user: B, qty: 1 }]))) &&
+  /share_locked/.test(await err(as(A, `select public.drop_share('g1')`))), 'once one has sold, the share stays as it is');
+
+/* the double-sale alarm's Done, by the member, on the buyer's listing */
+ok((await as(B, `select public.share_unlink('15000000001', '{s1,s2}') n`)).rows[0].n === 2, 'the member takes the sold tickets off the buyer\'s listing (Done)');
+ok((await db.query(`select count(*)::int n from public.listing_tickets where listing_id = '15000000001'`)).rows[0].n === 2, 'the buyer\'s other two stay on it');
+
+/* sold elsewhere, by the member */
+const entry = (await as(B, `select public.share_sold_elsewhere('ps1', '{"id":"o1","tickets":["s3"],"price":50,"currency":"EUR","on":"2026-11-20","by":"someone"}') e`)).rows[0].e;
+ok(entry.by === B && entry.qty === 1 && entry.at > 0 && entry.tickets[0] === 's3', 'the member records a shared ticket sold elsewhere: by them, and when', entry);
+const otherA = (await as(A, `select assigned->'other' o from public.purchases where id = 'ps1'`)).rows[0].o;
+ok(otherA.length === 1 && otherA[0].id === 'o1', 'it is on the buyer\'s lot', otherA);
+ok((await as(B, `select assigned->'other' o from public.shared_lots`)).rows[0].o[0].id === 'o1', 'and the member sees it');
+ok(/share_sold/.test(await err(as(B, `select public.share_sold_elsewhere('ps1', '{"id":"o2","tickets":["s3"]}')`))), 'a ticket sold elsewhere is not sold again');
+ok(/ticket_not_shared/.test(await err(as(B, `select public.share_sold_elsewhere('ps1', '{"id":"o3","tickets":["s5"]}')`))), 'nor one not shared');
+ok((await as(B, `select public.share_drop_elsewhere('ps1', 'o1') d`)).rows[0].d === true, 'who recorded it undoes it');
+
+/* what the bank credited: only that sale's share of the deposit */
+await as(B, `insert into public.deposits (id, user_id, received_on, currency, amount, amount_all) values ('dS', $1, '2026-11-25', 'USD', 390, 31980)`, [B]);
+await as(B, `insert into public.deposit_sales (deposit_id, sale_id) values ('dS', '7700'), ('dS', '7701')`);
+const bk = (await as(A, `select banked_all, banked_on from public.shared_sales where sale_id = '7700'`)).rows[0];
+ok(Math.abs(Number(bk.banked_all) - 31980 * 300 / 400) < 1e-6 && new Date(bk.banked_on).toISOString().slice(0, 10) === '2026-11-25',
+  'the buyer reads the lek the bank credited for that sale (its share of the deposit, by amount)', bk);
+ok((await as(A, `select * from public.banked('7701')`)).rows.length === 0, 'never for a sale not shared with them');
+ok((await as(A, 'select * from public.deposits')).rows.length === 0, 'and never the deposit itself');
+
+/* a reservation on the member's listing */
+await as(B, `insert into public.reservations (id, listing_id, tickets) values ('rzS', '15000000002', 1)`);
+ok((await as(B, `select id from public.share_reserve('{s4}', 'rzS')`)).rows.length === 1, 'the member picks a shared ticket for their reservation');
+ok((await as(A, 'select id from public.shared_reservations')).rows.map(r => r.id).join() === 'rzS', 'the buyer sees it');
+ok((await as(A, `select public.join_reservation('rzS', '7700') j`)).rows[0].j === false, 'nobody joins someone else\'s reservation');
+await as(B, `select public.confirm_reservation('rzS')`);
+await as(B, `insert into public.sales (sale_id, user_id, listing_id, tickets, sold_on) values ('7702', $1, '15000000002', 1, current_date)`, [B]);
+const sj = (await db.query(`select sale_id, reservation_id from public.tickets where id = 's4'`)).rows[0];
+ok(sj.sale_id === '7702' && sj.reservation_id === null, 'confirmed, its sale read: the buyer\'s shared ticket goes onto the member\'s sale', sj);
+
+/* the PDFs */
+await as(A, `update public.tickets set file_path = $1 where id = 's1'`, [`${A}/s1.pdf`]);
+await as(A, `update public.tickets set file_path = $1 where id = 's5'`, [`${A}/s5.pdf`]);
+await put(A, `${A}/s1.pdf`);
+await put(A, `${A}/s5.pdf`);
+ok((await as(B, 'select name from storage.objects')).rows.map(r => r.name).join() === `${A}/s1.pdf`, 'the member reads a shared ticket\'s PDF, not the others');
+ok((await as(B, `delete from storage.objects where name = '${A}/s1.pdf' returning 1`)).rows.length === 0, 'and cannot delete it');
+
+const ssB = (await as(B, 'select public.sync_status() s')).rows[0].s;
+const ssX = (await as(X, 'select public.sync_status() s')).rows[0].s;
+ok(/\|1$/.test(ssB.shares) && /\|1$/.test(ssB.sharedLots) && /\|4$/.test(ssB.sharedTickets) && /\|2$/.test(ssB.sharedListings) &&
+  /\|6$/.test(ssB.sharedLinks) && /\|0$/.test(ssB.sharedSales) && ssX.shares === '|0' && ssX.sharedTickets === '|0',
+  'sync status counts what is shared with you', { aldo: ssB, stranger: [ssX.shares, ssX.sharedTickets] });
+ok(/\|23985\.00\|2$/.test((await as(A, 'select public.sync_status() s')).rows[0].s.sharedSales), 'the shared sales\' count moves with what the bank credited',
+  (await as(A, 'select public.sync_status() s')).rows[0].s.sharedSales);
+await db.exec(SCHEMA);
+ok((await db.query(`select count(*)::int n from public.tickets where share_id = 'g1'`)).rows[0].n === 4, 'running schema.sql again keeps the share');
+
+/* gone, so the counts below are as before */
+await db.query(`delete from storage.objects where name like '${A}/s%'`);
+await db.query(`delete from public.sales where sale_id in ('7700', '7701', '7702', '7799')`);
+await db.query(`delete from public.deposits where id = 'dS'`);
+await db.query(`delete from public.listings where listing_id in ('15000000001', 'sh:6001', '15000000002', 'sh:6002', '15000000003')`);
+await db.query(`delete from public.buy_accounts where id = 'accs'`);
+ok((await db.query('select count(*)::int n from public.shares')).rows[0].n === 0, 'deleting the lot deletes its share');
+
 console.log('\n== sync status');
 const sa = (await as(A, 'select public.sync_status() s')).rows[0].s;
 const sb = (await as(B, 'select public.sync_status() s')).rows[0].s;
