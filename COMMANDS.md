@@ -242,7 +242,7 @@ https://ntfy.sh/YOUR-SHORTCUTS-TOPIC/publish?message=done+req=3
 ### `mute` · `unmute`
 
 `mute 60` silences every alert (desktop and phone) for 60 minutes; `mute` alone = 60. Command answers
-still arrive. `unmute` ends it. The **double sale risk** is never muted.
+still arrive. `unmute` ends it. The **double sale risk** and **Shared tickets sold** are never muted.
 
 ```
 https://ntfy.sh/YOUR-SHORTCUTS-TOPIC/publish?message=mute+120
@@ -256,6 +256,12 @@ on that listing come off it, as **Done** does in the app, and the alarm stops fo
 down on its market first. Your tickets are yours alone, so it is run by a PC signed in as **you** (while
 the alarm is on, each of your PCs reads your topic for it); the PC that reads everyone's commands leaves
 it to them. The answer: **Taken off · 1 ticket**, or **Nothing to take off** when it already was.
+
+**Shared tickets** (bought with teammates): the listing may be yours or a partner's, and any partner may
+take the tickets off it. A double sale risk push that a **partner's** PC sent you has its **Taken off**
+post `off listing=<id> by=<your user id>` to **that partner's** command topic instead: their PC is on
+(it just pushed), so it works while every PC of yours is off. It is done there, as them, and the answer
+comes back to your phone.
 
 ### `settings`
 

@@ -42,14 +42,23 @@ A request belongs to one person, and so does every alert about it.
 | Scan failing · Scan working again | everyone with an open request in that event |
 | New event on a site | everyone on the team |
 | Summary | each person, with their own requests only |
-| No tickets yet · Reservation not confirmed · Double sale risk | the person who bought those tickets |
+| No tickets yet · Reservation not confirmed | the person who bought those tickets |
+| Double sale risk | the person who bought those tickets, and everyone they are **shared** with |
+| Shared tickets sold | everyone in that share, the seller too |
 | Command answers · Test | whoever sent it |
 
 **Your tickets' alerts come from your own PCs.** The tickets you bought, their listings and
-reservations are yours alone (a teammate's PC cannot read them), so these three are worked out only
+reservations are yours alone (a teammate's PC cannot read them), so these are worked out only
 on a PC where **you** are signed in: the first two every 10 minutes after it syncs, the double sale risk
 every 30 seconds. If all of your PCs are off, they wait until one is on (the app still shows the double
 sale risk the moment you open it).
+
+**Shared tickets are the exception.** Teammates who bought together (one paid, the tickets are split
+between them; see the app's README) each see the shared tickets, everyone's listings of them and the
+sales that took them. So **any** of their PCs that is on works out every partner's double sale risk and
+pushes it to them too, and sends the shared sale alert to all of them: a partner hears it while every
+PC of theirs is off. Each one is still sent once (the same keys in the shared database, whichever PC
+or the app gets there first).
 
 **Sent once, whichever PC scanned.** Any PC may run the scan. Before alerting, the PC records the new
 status in the shared database; if another PC recorded the same change a moment earlier, it stays
@@ -112,7 +121,8 @@ notification, their mute and their quiet hours all apply.
 | **Message from a teammate** | a teammate typed one and pressed send | on | on | 4 | the event, when the message is about one | — |
 | **No tickets yet** | a ticket you bought still has no PDF (or a mobile transfer is not received) 7 days, and again 2 days, before its event | on | on | 4 | — | — |
 | **Reservation not confirmed** | a reservation you marked is still not confirmed 48 hours later | on | on | 4 | the listing | Viagogo listing (phone) |
-| 🚨 **Double sale risk** | a ticket you sold (or maybe sold) is still on another active listing: **every minute** until it is off | always | always | 5 (max), the only alert of yours that goes through mute and quiet hours | the listing | Viagogo listing · Taken off (phone) |
+| 🚨 **Double sale risk** | a ticket you sold (or maybe sold) is still on another active listing — a shared one also on a partner's: **every minute** until it is off | always | always | 5 (max), through mute and quiet hours | the listing | Viagogo listing · Taken off (phone) |
+| 🚨 **Shared tickets sold** | a ticket you share with teammates sold (or maybe sold), whoever sold it: **once** per sale, to every partner | always | always | 5 (max), through mute and quiet hours | your listing, when exactly one of yours still holds them | Viagogo listing (phone) |
 | **Summary** | after every auto-check, or once a day | off | on | 2 | seat map² | — |
 | Command answer | you sent a phone command | — | always | 3 (4 if failed) | — | — |
 | Test | you pressed a Test button | once | once | 3 | — | — |
@@ -123,8 +133,9 @@ notification still opens the map.
 ² Only when every open request belongs to one event.
 
 Every row with on/off in the Desktop and Phone columns has its own switch in
-**Settings → Notifications**. The defaults are shown above. **Double sale risk** has none: it is always
-on, on every PC signed in as you (even one set to Silent) and on your phone.
+**Settings → Notifications**. The defaults are shown above. **Double sale risk** and **Shared tickets
+sold** have none: they are always on, on every PC signed in as you (even one set to Silent) and on
+your phone.
 
 ---
 
@@ -334,7 +345,8 @@ Attach the PDF, or tap Received for a mobile transfer, on the lot in the app.
 | **Listed, no tickets yet** | some of them are on an active listing | 4 |
 | **Sold, no tickets yet** | some of them are sold, or held for a buyer (reserved) | 4 |
 
-(The top priority, 5, is the double sale risk's alone among the alerts about your tickets.)
+(The top priority, 5, is kept for the double sale risk and the shared sale alert among the alerts
+about your tickets.)
 
 - **What counts:** the tickets of your lots with no PDF yet, and mobile transfers not received. Not
   the ones sold outside viagogo. A frozen lot (from before PDFs were kept) never counts. A lot with no
@@ -399,6 +411,60 @@ Take it off StubHub now, then Done in the app or the popup (or Taken off here). 
 - The app shows the very same list: a red strip on every screen, a red count on Inventory, buzzing and
   sound every minute while it is open.
 
+**Shared tickets.** A shared ticket that sold, whoever sold it and wherever, must come off **every**
+partner's listings. Each partner gets their own alarm: theirs to take down, and a partner's listing
+named as that partner's, with no viagogo link (it opens only for its owner):
+
+```
+DOUBLE SALE RISK · Alex must take it off viagogo
+Albania - Serbia · Tue 1 Dec 20:45
+Alex's viagogo listing 14000000001 (Active) still has:
+W105 row 5 seat 1: sold on StubHub (order 4455)
+Call Alex: it must come off viagogo now. Done in the app or the popup (or Taken off here) once it is off. This comes every minute until then.
+```
+
+- **Any partner's PC that is on pushes it to every partner**, a minute and an Inbox row each, with the
+  same keys their own PCs would claim: nobody gets it twice, and nobody waits for their own PC.
+- **Done is anyone's**: any partner may press it (app, popup, or **Taken off**) for anyone's listing
+  once the tickets are down, and the alarm stops for everyone.
+- **Taken off** on a push a partner's PC sent goes to **that** person's command topic (their PC is on:
+  it just pushed) as `off listing=<id> by=<you>`; it is done there, and the answer comes back to you.
+- The popup and the sidebar banner say **Call Alex: … must come off Alex's viagogo listing**; a listing
+  of yours holding shared tickets has a green **Shared** pill.
+
+### 🚨 Shared tickets sold
+
+Teammates who bought together list the same tickets on their own accounts at once, so a sale by any of
+them must reach all of them before a buyer takes the same seats elsewhere. **When:** a ticket of a share
+you are in, before its event,
+
+- **sold**: a sale took it (anyone's: viagogo's, a StubHub one, a confirmed reservation) or it sold
+  outside viagogo; or
+- **maybe sold**: a sale of a listing holding it has not said which tickets it took (the same sale, once
+  it says, is not sent again). A sale from a day before the share was made is not one of them.
+
+```
+SOLD · 2 shared tickets · by Alex on viagogo
+Albania - Serbia · Tue 1 Dec 20:45
+W105 row 5 seat 1
+W105 row 5 seat 2
+Alex: sold on viagogo (sale 656096343)
+Still on:
+StubHub listing 4455667 (yours) (Active)
+Ana's viagogo listing 14000000001 (Active)
+Take yours down now, and call Ana to take theirs down.
+```
+
+- **Once per sale, to every partner** (the seller too): ntfy priority 5 with 🚨🤝, through **mute and
+  quiet hours**, no switch. Each one's text is their own: "yours", "Ana's", "by you".
+- **On every PC of theirs**: a pop-up that stays until clicked, with the **alarm sound**, and one row in
+  their alerts (the app's Inbox).
+- **At once**: a sale typed in the app (StubHub, sold elsewhere, a confirmed reservation) is pushed by the
+  app on the spot; one recorded in the popup by that PC; a viagogo sale by the first PC to read it on My
+  Sales. Whichever gets there first claims it in the shared database, so it is never sent twice.
+- **Viagogo listing** on the phone opens yours when exactly one viagogo listing of yours still holds them.
+- Then the double sale risk carries on, every minute, until every listing is clear.
+
 ### Summary
 
 Every open request, grouped by event.
@@ -449,8 +515,8 @@ long as it lasts. If you want a regular reminder of everything, turn on **Summar
 auto-check, or once a day).
 
 **The alerts about your tickets go out once each**: **No tickets yet** once at 7 days and once at 2
-days, **Reservation not confirmed** once per reservation. They are never repeated, whichever of your
-PCs is on; each one is remembered for 60 days.
+days, **Reservation not confirmed** once per reservation, **Shared tickets sold** once per sale and
+partner. They are never repeated, whichever PC (or the app) is on; each one is remembered for 60 days.
 
 **Except the double sale risk, which repeats every minute** until the tickets are off the listing: one
 push a minute from one PC (the minute is claimed in the database, so two PCs never both send it), and a

@@ -88,21 +88,24 @@ purchases:
 | `reservations`, `tickets.reservation_id` | a buyer viagogo is still checking, marked by hand on a listing: how many tickets, their seats, when you confirmed it; and the tickets picked for it. Confirming joins it to its sale when that is read and is the only sale it can be (`confirm_reservation`, and a trigger on new sales); otherwise it waits, or the app asks which. Cancelling deletes it |
 | `tickets.delivery`, `received_at` | how a ticket comes, `pdf` (it has come once its PDF is attached) or `mobile` (a mobile transfer: once you say so in the app), and when it came. A lot bought without its PDF has its tickets from the start, with no file |
 | `tickets.status_pin`, `pinned_over` | a ticket's status set by hand in the app, and the worked-out one it was set over; the pin is cleared once the facts change. Only the 10 statuses below are accepted |
+| `deposits`, `deposit_sales` | viagogo payouts that reached your bank, in both currencies with the bank's rate (worked out by the database), and the sales each paid: one currency per deposit, a sale in one deposit at most |
+| `listings.market`, `sales.market` | `viagogo` (every listing and sale the extension reads) or `stubhub`: typed by hand in the app (nothing reads StubHub), IDs `sh:<StubHub's listing / order number>`; the database holds `sh:` IDs to StubHub, and a StubHub sale to a StubHub listing. The team's prices are viagogo's only. An active StubHub listing is never cleaned up (an ended one 120 days after it ended) |
+| `sales.seats` | viagogo's Seats on the sale (`1-4`) |
+| Storage bucket `tickets` | private, one PDF per ticket under `<your id>/`, only you can read or write your folder (and your partners read the PDFs of shared tickets); the app deletes a PDF 7 days after its event |
+| `shares`, `tickets.share_id`, `tickets.sold_at` | **shared tickets**: teammates who bought together. One share per lot: the buyer and the others (`members`, the buyer first, each with how many of the shared tickets are theirs), made and changed only by the buyer in the app (`save_share`, `drop_share`), locked once one of them sold. `sold_at`: when a sale took a ticket (set by the database), the order sold tickets are shared out in |
+| `shared_lots`, `shared_tickets`, `shared_links`, `shared_listings`, `shared_sales`, `shared_reservations` | read-only views: the partners' part of what is shared with you (their lot without its account or notes; their listings and sales of shared tickets, a sale with only its own share of the deposit that paid it, `banked_all`). Written only through `share_sell`, `share_reserve`, `share_unlink`, `share_sold_elsewhere`, `share_drop_elsewhere`, which check you are in the share |
 
 **Ticket statuses** are worked out, never stored, by `core/stages.js` (the app uses the same file, so
 PC and phone always agree): Awaiting tickets and Ready to list (together: **Purchased**), Listed,
 Reserved, Sold, Awaiting payout (3 hours after the event starts, viagogo has not paid), Paid out (the
 sale's status is **Complete**), Done (the sale is in a deposit), Sold elsewhere and Unsold. The app
 shows them; see [the app's Ticket statuses](../seat-tracker-app/README.md#ticket-statuses).
-| `deposits`, `deposit_sales` | viagogo payouts that reached your bank, in both currencies with the bank's rate (worked out by the database), and the sales each paid: one currency per deposit, a sale in one deposit at most |
-| `listings.market`, `sales.market` | `viagogo` (every listing and sale the extension reads) or `stubhub`: typed by hand in the app (nothing reads StubHub), IDs `sh:<StubHub's listing / order number>`; the database holds `sh:` IDs to StubHub, and a StubHub sale to a StubHub listing. The team's prices are viagogo's only. An active StubHub listing is never cleaned up (an ended one 120 days after it ended) |
-| `sales.seats` | viagogo's Seats on the sale (`1-4`) |
-| Storage bucket `tickets` | private, one PDF per ticket under `<your id>/`, only you can read or write your folder; the app deletes a PDF 7 days after its event |
 
-The database itself refuses a ticket on two active listings of the **same** market (viagogo and
-StubHub at once is fine), more unsold tickets on an active listing than it lists, a ticket on someone
-else's lot or a frozen one, and a sale that is not yours. Rerun `schema.sql` in Supabase **before the
-app with tickets is published** (the app says so until then).
+The database itself refuses a ticket on two active listings of the **same** market by the same person
+(viagogo and StubHub at once is fine, and so is a shared ticket on two partners' listings of one
+market), more unsold tickets on an active listing than it lists, a ticket on someone else's lot or a
+frozen one (unless it is shared with you), and a sale that is not yours or a partner's. Rerun
+`schema.sql` in Supabase **before the app with tickets is published** (the app says so until then).
 
 ### Moving over from the three old extensions
 
@@ -651,6 +654,15 @@ show in the popup marked **StubHub**, with **Sold on StubHub…** (order number 
 are added in the app. Your tickets are yours alone, so a PC works these out only for whoever is
 signed in on it.
 
+**Shared tickets** (teammates who bought together, set up in the app) are the exception: every
+partner sees them, everyone's listings of them and the sales that took them, and may list them on
+their own accounts at once. A sale of them by anyone sends 🚨 **Shared tickets sold** to every partner
+at once (priority 5, through mute and quiet hours, a pop-up that stays with the alarm sound on their
+PCs), and the double sale risk covers every partner's listings: any partner's PC that is on pushes each
+partner their own ("Call Alex: it must come off Alex's viagogo listing"), and **Done** or **Taken off**
+is anyone's. The popup marks a listing holding shared tickets **Shared**, and its **Sold on StubHub…**
+offers them too. See [NOTIFICATIONS.md](NOTIFICATIONS.md#-shared-tickets-sold).
+
 Alerts are **per person**: about your own requests, to your own ntfy topic, on the PCs where you are
 signed in — once each, no matter which PC ran the scan.
 
@@ -754,7 +766,8 @@ core/
   stages.js                ticket statuses: each ticket's, a sale's money stage, when an event is
                            (and when it is over), whether a ticket has come
   ticketalerts.js          the alerts about your tickets: none yet near the event, a reservation
-                           left unconfirmed, a sold ticket still listed (and what each says)
+                           left unconfirmed, a sold ticket still listed, a shared one sold (and
+                           what each says); what teammates share with you, merged in
   face.js                  face values handed from a ticket site to the viagogo drawer
   update.js                the shared update link and version compare
 sites/
@@ -765,7 +778,8 @@ bg/
   remote.js                pull and push the shared data, leases, the alert fan-out
   store.js                 this PC's copy of the shared data, with serialized writes
   events.js                events, requests, scanning, health, new-event check
-  alerts.js                what changed → which alert
+  alerts.js                what changed → which alert; the double-sale alarm and the shared
+                           sale alert, to you and your partners
   notify.js                desktop + ntfy delivery, quiet hours, mute, buttons
   commands.js              phone commands
   importer.js              export / import (new + the 3 old formats)
