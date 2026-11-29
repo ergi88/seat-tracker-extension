@@ -417,8 +417,8 @@ create table if not exists public.sector_prices (
 -- Shared with the team: it is the market's, not anyone's.
 -- The toast has no time and no ID, so the same section, tickets and price as
 -- the newest row for that event is the same sale again: it is skipped and
--- nothing is written. (last_seen and seen_count are no longer moved: they
--- stay as first saved.)
+-- nothing is written (the price may move a little: SK.lastSales.compare).
+-- (last_seen and seen_count are no longer moved: they stay as first saved.)
 --   vg_key      the viagogo event by its name, folded ("albaniavsfinlandnationsleague")
 --   first_seen  when it was saved: the closest there is to when it sold
 --   price       as the toast shows it, taken to be for all its tickets, in currency
@@ -447,24 +447,30 @@ create table if not exists public.vg_last_sales (
 alter table public.vg_last_sales add column if not exists listing_id text not null default '';
 create index if not exists vg_last_sales_event on public.vg_last_sales (vg_key, first_seen desc);
 create index if not exists vg_last_sales_tracked on public.vg_last_sales (event_key, sector_id);
--- Clean-up (2026-11-28). Before core 3.3.1 the scan told events apart by
--- name alone, so two events with one name (two nights of one show) each
--- saved the other's latest sale again on every round. A row that repeats the
--- row before it for the same viagogo event (same section, row, tickets,
--- price, currency and listing) is that same sale again: the first one stays.
--- Rows with no viagogo event ID are left as they are. The fixed scan never
--- writes such a repeat, so running this again finds nothing to remove.
+-- Clean-up (2026-11-29). Before core 3.4.1 the scan saved one sale again and
+-- again, two ways: it told events apart by name alone (two nights of one
+-- show each saved the other's latest sale on every round), and it compared
+-- prices to the cent while viagogo's display price moves by a few cents with
+-- the rate ($185.26, $185.28, $185.26 …). A row that repeats the row before
+-- it for the same viagogo event is that sale again and goes; the first one
+-- stays. A repeat has the same section, row, tickets and currency, and the
+-- same listing (whatever the price) or, when either has no listing, a price
+-- within 2% (SK.lastSales.PRICE_DRIFT). Rows with no viagogo event ID are
+-- left as they are. Safe to run again.
 with seq as (
-  select id,
-         lag(id) over w is not null
-         and (section, row_label, tickets, price, currency, listing_id) is not distinct from
-             (lag(section) over w, lag(row_label) over w, lag(tickets) over w,
-              lag(price) over w, lag(currency) over w, lag(listing_id) over w) as again
+  select id, section, row_label, tickets, currency, listing_id, price,
+         lag(id) over w as p_id, lag(section) over w as p_section, lag(row_label) over w as p_row,
+         lag(tickets) over w as p_tickets, lag(currency) over w as p_currency,
+         lag(listing_id) over w as p_listing, lag(price) over w as p_price
   from public.vg_last_sales
   where vg_event_id <> ''
   window w as (partition by vg_event_id order by first_seen, id)
 )
-delete from public.vg_last_sales v using seq where v.id = seq.id and seq.again;
+delete from public.vg_last_sales v using seq s
+where v.id = s.id and s.p_id is not null
+  and (s.section, s.row_label, s.tickets, s.currency) is not distinct from (s.p_section, s.p_row, s.p_tickets, s.p_currency)
+  and case when s.listing_id <> '' and s.p_listing <> '' then s.listing_id = s.p_listing
+           else abs(coalesce(s.price, 0) - coalesce(s.p_price, 0)) <= 0.02 * greatest(coalesce(s.price, 0), coalesce(s.p_price, 0)) end;
 
 -- ------------------------------------------------ viagogo saved scans
 

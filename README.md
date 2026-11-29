@@ -514,6 +514,11 @@ saved, and the same sale as the newest one already saved is skipped. The price i
 for all its tickets and shown as total and per ticket: `Price: $100 | $25/pc`. Lists are grouped by
 day: "Today · 6 Nov · 7 tickets · 3 sales".
 
+**The same sale** is the same viagogo event (by its event number, so two nights of one show never mix),
+section, row, ticket count and currency, from the same listing. viagogo's price is a display price
+converted for you, so it moves by a few cents as rates change ($185.26, then $185.28): from the same
+listing the price doesn't matter, and a toast with no listing counts a price within 2% as the same.
+
 **Where it shows:** the drawer's **Last sales** tab, the sidebar on the sell pages, the popup's
 **viagogo last sales** section, and in the app (an event's **Sold** tab, the map's **Sales** mode, and
 "Just sold on viagogo" on Now).

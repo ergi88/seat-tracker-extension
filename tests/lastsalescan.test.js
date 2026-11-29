@@ -190,6 +190,22 @@ test('two events with the same name: each one\'s sale is saved once, round after
   assert.equal(w.last().result, 'same');
 });
 
+test('the same sale at a price that moves by cents with the rate is saved once', async () => {
+  const prices = ['$185.26', '$185.28', '$185.26', '$185.27', '$185.28', '$185.25'];
+  let n = 0;
+  const w = world({ answers: { recent: () => ({ status: 200, body: JSON.stringify(Object.assign({}, SALE, { quantity: 2, price: prices[n++ % prices.length] })) }) } });
+  await w.S.learn({ '161613530': { id: S1, at: w.now() } });
+  w.m.listings = { l1: w.m.listings.l1 };
+  for (let i = 0; i < prices.length; i++) {
+    await w.S.tick();
+    w.later(31 * 60000);
+  }
+  assert.equal(n, prices.length, 'asked every half hour');
+  assert.equal(w.saved.length, 1, 'one sale, not one per price');
+  assert.equal(w.saved[0].price, 185.26, 'it keeps the price first read');
+  assert.equal(w.last().result, 'same');
+});
+
 test('{} is "no sale"; an old session that says {} is renewed', async () => {
   const w = world({ answers: { recent: () => ({ status: 200, body: '{}' }) } });
   w.m.listings = { l1: w.m.listings.l1 };

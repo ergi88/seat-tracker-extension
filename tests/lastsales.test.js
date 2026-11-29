@@ -231,6 +231,27 @@ test('compare: two events with the same name keep their own newest sale', () => 
   assert.deepEqual(L.compare([old], L.clean(night1)), { latest: old, same: true });
 });
 
+test('compare: viagogo\'s display price moves by cents, and the same sale stays the same', () => {
+  const base = { title: 'Albania vs Serbia', vgEventId: '161613530', section: 'N207', tickets: 2, currency: 'USD' };
+  const at = (price, listingId) => L.clean(Object.assign({ price, listingId }, base));
+  const saved = [Object.assign(at(185.26, '14514628268'), { id: '1', firstSeen: 1 })];
+  /* the same listing: $185.28, and whatever the rate does over days */
+  assert.equal(L.compare(saved, at(185.28, '14514628268')).same, true);
+  assert.equal(L.compare(saved, at(176.40, '14514628268')).same, true, 'drift adds up while a sale stays the newest');
+  /* still a new sale: another listing, or another section, ticket count or currency */
+  assert.equal(L.compare(saved, at(185.26, '14514699999')).same, false);
+  assert.equal(L.compare(saved, L.clean(Object.assign({}, base, { price: 185.26, listingId: '14514628268', tickets: 3 }))).same, false);
+  assert.equal(L.compare(saved, L.clean(Object.assign({}, base, { price: 185.26, listingId: '14514628268', section: 'N208' }))).same, false);
+  assert.equal(L.compare(saved, L.clean(Object.assign({}, base, { price: 185.26, listingId: '14514628268', currency: 'EUR' }))).same, false);
+  /* a toast on a page has no listing: within 2% is the same price, more is another sale */
+  assert.equal(L.compare(saved, at(185.28, '')).same, true);
+  assert.equal(L.compare(saved, at(181.60, '')).same, true, '2% under');
+  assert.equal(L.compare(saved, at(179.00, '')).same, false, 'over 3% under');
+  const toast = [Object.assign(at(185.26, ''), { id: '2', firstSeen: 2 })];
+  assert.equal(L.compare(toast, at(185.30, '14514628268')).same, true, 'a toast, then the scan with its listing');
+  assert.equal(L.compare(toast, at(195, '14514628268')).same, false);
+});
+
 test('sessionsFrom reads viagogo\'s list of sell sessions in the browser', () => {
   const raw = JSON.stringify({
     '161613530': { pipelineStateId: '50e4a792-0922-41c1-a78f-4758882389ec', lastUpdated: 1793949954985 },

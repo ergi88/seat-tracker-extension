@@ -10,8 +10,10 @@
  * It has no time and no ID, so a sale is told apart from the one before
  * only by what it shows: the same section, tickets and price as the last
  * one saved for that event is the same sale, and is skipped; anything else
- * is a new sale, saved with the time it was first read. The class names
- * are generated, so the toast is read by its text alone.
+ * is a new sale, saved with the time it was first read. The price is the
+ * viewer's converted display price, so it may move by a few cents between
+ * two reads of one sale: see compare(). The class names are generated, so
+ * the toast is read by its text alone.
  *
  * Pure: used by the sell-page watcher, the service worker, the drawers
  * and (copied by sync-core) the phone app.
@@ -198,15 +200,32 @@
     };
   }
 
-  /* what makes two sightings the same sale */
+  /* what makes two sightings the same sale, to the cent (the sell page uses
+   * it to send one toast once; compare() lets the price move, see there) */
   const fingerprint = s => [s.vgKey || vgKeyOf(s.title), fold(s.section).replace(/[^a-z0-9]/g, ''), fold(s.row).replace(/[^a-z0-9]/g, ''),
     Number(s.tickets) || 0, (Number(s.price) || 0).toFixed(2), s.currency || ''].join('|');
+  /* the same, without the price */
+  const lookOf = s => [s.vgKey || vgKeyOf(s.title), fold(s.section).replace(/[^a-z0-9]/g, ''), fold(s.row).replace(/[^a-z0-9]/g, ''),
+    Number(s.tickets) || 0, s.currency || ''].join('|');
+
+  /* viagogo's price is the viewer's converted display price: one sale reads
+   * $185.26, then $185.28, then $185.26 again as the rate moves (2026-11-29).
+   * Two prices this close (a share of the higher one) are the same price. */
+  const PRICE_DRIFT = 0.02;
+  const nearPrice = (a, b) => {
+    const x = Number(a) || 0, y = Number(b) || 0;
+    return Math.abs(x - y) <= PRICE_DRIFT * Math.max(x, y);
+  };
 
   /* The newest sale saved for the same event, and whether `sale` is it.
    * The same event is the same name and, when both carry one, the same
    * viagogo event ID: the name leaves the date out, so two nights of one
    * show (or one tour in two cities) would share one "newest sale", and each
    * scan of one would save the other's latest sale again (2026-11-28).
+   * The same sale is the same section, row, tickets and currency, and
+   *   - from the same listing (both carry viagogo's listing ID): whatever the
+   *     price says, since the drift adds up while a sale stays the newest;
+   *   - else (a toast on a page has no listing): a price within PRICE_DRIFT.
    * -> { latest, same } */
   function compare(saved, sale) {
     const key = sale.vgKey || vgKeyOf(sale.title);
@@ -214,9 +233,11 @@
     const mine = s => (s.vgKey || vgKeyOf(s.title)) === key && !(id && s.vgEventId && String(s.vgEventId) !== id);
     const latest = (saved || []).filter(mine)
       .sort((a, b) => (b.firstSeen || 0) - (a.firstSeen || 0))[0] || null;
+    if (!latest) return { latest, same: false };
+    const both = !!latest.listingId && !!sale.listingId;
     /* two listings never make the same sale, whatever else they share */
-    const other = !!latest && !!latest.listingId && !!sale.listingId && String(latest.listingId) !== String(sale.listingId);
-    return { latest, same: !!latest && !other && fingerprint(latest) === fingerprint(sale) };
+    if (both && String(latest.listingId) !== String(sale.listingId)) return { latest, same: false };
+    return { latest, same: lookOf(latest) === lookOf(sale) && (both || nearPrice(latest.price, sale.price)) };
   }
 
   /* The price split over the tickets: the toast's price is taken to be for
@@ -505,7 +526,7 @@
 
   SK.lastSales = {
     isSellPage, pipelineIdOf, eventIdIn, eventIdOnPage, vgKeyOf, parseToast, readToast, whenNear, isBlockPage,
-    clean, fingerprint, compare, sameEvent, forEvent, priceSplit, priceText, byDay, dayLabel, dayLine, nextDelay, EVERY, DEFAULT_EVERY, MIN_GAP_MS, BLOCK_PAUSE_MS,
+    clean, fingerprint, compare, PRICE_DRIFT, sameEvent, forEvent, priceSplit, priceText, byDay, dayLabel, dayLine, nextDelay, EVERY, DEFAULT_EVERY, MIN_GAP_MS, BLOCK_PAUSE_MS,
     sellUrl, isLoginPage, isPastWhen, scanPlan, scanTargets, nextTarget, scanQueue, requestsPerHour, eventIdFrom, EVENT_EVERY, RESULT_TEXT, SOURCE_TEXT, BY_TEXT, scanGap, SCAN_GAP_MS, SCAN_MIN_EVERY,
     recentSoldUrl, parseRecentSold, sessionsFrom, SESSION_KEY, isBotAnswer, SESSION_FRESH_MS
   };
