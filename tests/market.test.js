@@ -404,10 +404,171 @@ test('a saved scan goes to Supabase and back unchanged, and back into a store th
   assert.equal(Object.keys(M.onlyInstant(again).sections).join(), Object.keys(again.sections).find(k => again.sections[k].label === 'E101'), 'instant download read from the tags');
 });
 
-test('the newest two of what this PC kept and what Supabase has, one per scan time', () => {
+test('what this PC kept and what Supabase has, one per scan time, every one kept', () => {
   const s = at => ({ at, id: String(at), rows: [] });
-  assert.deepEqual(M.mergeSaved([s(1), s(3)], [s(3), s(2), s(4)], 2).map(x => x.at), [3, 4]);
-  assert.deepEqual(M.mergeSaved([s(5)], [], 2).map(x => x.at), [5]);
-  assert.deepEqual(M.mergeSaved([s(1), s(2), s(3)], [], 0).map(x => x.at), [1, 2, 3], 'no cap');
-  assert.equal(M.mergeSaved([], [{ at: 9, rows: null }], 2).length, 0, 'a list entry without its rows is no scan');
+  assert.deepEqual(M.mergeSaved([s(1), s(3)], [s(3), s(2), s(4)], 0).map(x => x.at), [1, 2, 3, 4], 'no cap: every save');
+  assert.deepEqual(M.mergeSaved([s(1), s(3)], [s(3), s(2), s(4)], 2).map(x => x.at), [3, 4], 'a cap still keeps the newest');
+  assert.deepEqual(M.mergeSaved([s(5)], [], 0).map(x => x.at), [5]);
+  /* Supabase lists them without their rows; this PC may hold some with theirs */
+  const listed = { at: 9, id: '9', dbId: 'db9', rows: null };
+  const here = { at: 9, id: '9', rows: [{ id: '1', price: 20 }] };
+  assert.equal(M.mergeSaved([], [listed], 0).length, 1, 'a scan listed without its rows is still a scan');
+  for (const both of [M.mergeSaved([listed], [here], 0), M.mergeSaved([here], [listed], 0)]) {
+    assert.equal(both.length, 1);
+    assert.equal(both[0].rows.length, 1, 'the same scan twice keeps the copy with its rows');
+    assert.equal(both[0].dbId, 'db9', 'and the database id of the other');
+  }
+});
+
+test('three or more saved scans: a timeline of every section, and each listing followed', () => {
+  const a = M.snapshotOf(storeOf([
+    row('1', '10', 'E101', 20, false, q(2, 2)), row('2', '10', 'E101', 25, false, q(1, 4)), row('3', '11', 'N102', 30, true, q(2, 2))
+  ], 1000), {});
+  const b = M.snapshotOf(storeOf([
+    row('1', '10', 'E101', 18, false, q(2, 2)), row('3', '11', 'N102', 30, true, q(2, 2)), row('4', '12', 'S202', 40, false, q(1, 1))
+  ], 2000), {});
+  const c = M.snapshotOf(storeOf([
+    row('1', '10', 'E101', 18, false, q(2, 2)), row('2', '10', 'E101', 26, false, q(1, 4)), row('3', '11', 'N102', 30, true, q(2, 2)),
+    row('4', '12', 'S202', 40, false, Object.assign(q(1, 1), { sold: true }))
+  ], 3000), {});
+  const T = M.compareScans([c, a, b]);
+  assert.deepEqual(T.scans.map(s => s.at), [1000, 2000, 3000], 'oldest first, whatever order they were picked in');
+  assert.deepEqual(T.cols.map(x => x.listings), [3, 3, 3], 'the whole event, per scan (a sold one does not count)');
+  const sec = k => T.sections.find(s => s.label === k);
+  assert.deepEqual(sec('E101').cols.map(x => [x.listings, x.cheapest]), [[2, 20], [1, 18], [2, 18]]);
+  assert.equal(sec('E101').changed, true);
+  assert.equal(sec('N102').changed, false, 'nothing moved in N102');
+  assert.equal(sec('S202').status, '', 'new in the middle, gone at the end: neither new nor gone from first to last');
+  assert.deepEqual(sec('S202').cols.map(x => x.listings), [0, 1, 0]);
+  const track = id => T.tracks.find(t => t.cells.some(r => r && r.id === id));
+  assert.deepEqual(track('1').cells.map(r => r && r.price), [20, 18, 18], 'one listing, its price in every scan');
+  assert.deepEqual(track('2').cells.map(r => r && r.price), [25, null, 26], 'gone, then back: still the same listing, by its ID');
+  assert.equal(track('2').how, 'id');
+  assert.equal(track('3').changed, false);
+  assert.equal(T.tracks.length, 4);
+  assert.equal(T.steps.length, 2, 'what changed between each scan and the one before');
+  assert.deepEqual([T.steps[0].removed, T.steps[0].added, T.steps[0].down], [1, 1, 1]);
+  assert.deepEqual(T.warnings, []);
+});
+
+test('the timeline signed out: listings followed by how they look, and the warnings', () => {
+  const anon = (id, price) => row(id, '10', 'E101', price, false, Object.assign(q(2, 2), { anon: true, row: 'C' }));
+  const a = M.snapshotOf(storeOf([anon('x0', 20)], 1000), {});
+  const b = M.snapshotOf(storeOf([anon('x0', 22)], 2000, false), {});
+  const c = M.snapshotOf(storeOf([row('1', '10', 'E101', 20, false, q(2, 2))], 3000), {});
+  const T = M.compareScans([a, b, c]);
+  const looked = T.tracks.find(t => t.how === 'look');
+  assert.ok(looked && looked.cells[0].price === 20 && looked.cells[1].price === 22, 'paired by look between neighbours');
+  assert.deepEqual(T.warnings, ['signed', 'partial'], 'signed in and out mixed; one scan stopped early');
+  assert.equal(M.compareScans([a, { at: 5000, rows: null }]).scans.length, 1, 'a scan whose rows are not here yet is left out');
+});
+
+/* ---------------- market scans, stored for the team's analysis -------- */
+
+test('the split is worked out from what the card shows', () => {
+  assert.equal(M.splitOf({ qtyMin: 1, qtyMax: 6, left: 6 }), 'range', '"1 - 6 tickets together"');
+  assert.equal(M.splitOf({ qtyMin: 4, qtyMax: 4, left: null }), 'all_together', '"4 tickets", nothing more left');
+  assert.equal(M.splitOf({ qtyMin: 4, qtyMax: 4, left: 4 }), 'all_together', '"4 tickets", "Only 4 left"');
+  assert.equal(M.splitOf({ qtyMin: 4, qtyMax: 4, left: 6 }), 'fixed', '"4 tickets" with "Only 6 left": a buyer takes exactly 4');
+  assert.equal(M.splitOf({ qtyMin: 1, qtyMax: 1 }), 'single');
+  assert.equal(M.splitOf({ qtyMin: null, qtyMax: null }), 'unknown', 'no quantity read');
+  assert.equal(M.splitOf({}), 'unknown');
+  assert.equal(M.splitOf({ qtyMax: 3 }), 'all_together', 'a top with no bottom is "N tickets"');
+});
+
+test('tickets: "Only N left" first, else the top of the range', () => {
+  assert.equal(M.ticketsOf({ qtyMin: 1, qtyMax: 6, left: 3 }), 3);
+  assert.equal(M.ticketsOf({ qtyMin: 1, qtyMax: 6, left: null }), 6);
+  assert.equal(M.ticketsOf({}), null);
+});
+
+test('the event\'s start, cut to minutes, venue-local', () => {
+  assert.equal(M.eventAtLocal('2026-09-26T20:45:00'), '2026-09-26T20:45');
+  assert.equal(M.eventAtLocal('2026-09-26T20:45:00+02:00'), '2026-09-26T20:45', 'a zone is dropped: the time is the venue\'s');
+  assert.equal(M.eventAtLocal('2026-09-26'), '2026-09-26T00:00', 'a bare date is its midnight');
+  assert.equal(M.eventAtLocal(''), null, 'no start: no date, kept 365 days after the scan');
+  assert.equal(M.eventAtLocal('Sat 26 Sep 2026'), null);
+  assert.equal(M.eventAtLocal('2026-02-30T20:00'), null, 'not a day');
+});
+
+/* a complete scan of E-161613516, signed in: yours, a teammate's, a stranger's sold one, one with no quantity */
+function marketStore(over) {
+  const store = M.emptyStore('161613516');
+  const rows = [
+    row('900002', '1844496', 'E101', 16, false, { index: 2, qtyMin: 4, qtyMax: 4, left: 6, sold: true, features: ['Aisle seat'], qtyText: '4 tickets' }),
+    row('13981313702', '1844496', 'E101', 18, true, { index: 0, qtyMin: 1, qtyMax: 6, left: 6, was: 30, off: '-41%', offPct: 41, qtyText: '1 - 6 tickets together', features: ['Aisle seat', 'Event Organiser'], tags: ['Great view'] }),
+    row('900040', '1844533', 'S202', 16, false, { index: 1, zone: '26130', qtyMin: 2, qtyMax: 2 }),
+    row('900050', '1844530', 'E210', 20, false, { index: 3, qtyMin: null, qtyMax: null })
+  ].map(r => Object.assign(r, over || {}));
+  M.putAll(store, rows, true, Date.parse('2026-11-30T10:02:00Z'), { shown: 4, total: 4 });
+  return store;
+}
+const INFO = { name: 'Albania vs Belarus - Nations League', start: '2026-09-26T20:45:00', venue: 'Air Albania Stadium' };
+const CTX = {
+  query: '?quantity=0&sections=', pages: 1, startedAt: Date.parse('2026-11-30T10:00:00Z'), eventKey: 'ebileta:2153',
+  sectors: { 1844496: { id: '1601', code: 'E101' } }, owners: { 900040: 'u2' }, me: 'me'
+};
+
+test('a complete scan: the header and every row, in viagogo\'s list order', () => {
+  const p = M.marketScanOf(marketStore(), INFO, CTX);
+  assert.deepEqual(p.scan, {
+    vg_event_id: '161613516', event_key: 'ebileta:2153', name: INFO.name, venue: INFO.venue, start_text: INFO.start,
+    event_at_local: '2026-09-26T20:45', scanned_at: '2026-11-30T10:02:00.000Z', started_at: '2026-11-30T10:00:00.000Z',
+    duration_ms: 120000, pages: 1, signed_in: true, shown: 4, total: 4, listings: 3, page_query: '?quantity=0&sections='
+  });
+  assert.deepEqual(p.rows.map(r => [r.position, r.listing_id]), [[1, '13981313702'], [2, '900040'], [3, '900002'], [4, '900050']], 'by data-index, whatever the section');
+  const [mine, mate, sold, none] = p.rows;
+  assert.deepEqual(mine, {
+    listing_id: '13981313702', position: 1, sprite: '1844496', zone: '26127', section: 'E101', row_label: '',
+    sector_id: '1601', sector_code: 'E101', price: 18, was_price: 30, currency: 'USD', discount_text: '-41%', discount_pct: 41,
+    qty_min: 1, qty_max: 6, left_count: 6, qty_text: '1 - 6 tickets together', tickets: 6, split: 'range',
+    features: ['Aisle seat', 'Event Organiser'], tags: ['Great view'], sold: false, mine: true, owner_id: 'me'
+  }, 'yours: marked "Your listing", so owned by you');
+  assert.equal(mate.owner_id, 'u2', 'a teammate\'s, by its listing ID');
+  assert.equal(mate.sector_id, null, 'S202 matched no sector: none');
+  assert.equal(sold.sold, true, 'a sold row is kept…');
+  assert.equal(sold.split, 'fixed');
+  assert.equal(sold.tickets, 6);
+  assert.equal(sold.owner_id, null, 'nobody on the team');
+  assert.equal(p.scan.listings, 3, '…but not counted as for sale');
+  assert.equal(none.split, 'unknown');
+  assert.equal(none.tickets, null);
+});
+
+test('owners only from the IDs given and the rows marked yours', () => {
+  const p = M.marketScanOf(marketStore(), INFO, Object.assign({}, CTX, { owners: {}, me: null }));
+  assert.ok(p.rows.every(r => r.owner_id === null), 'nobody given, and no "me": no owner anywhere');
+  const q = M.marketScanOf(marketStore(), INFO, Object.assign({}, CTX, { owners: { 13981313702: 'u3', 900002: 'u2' } }));
+  assert.equal(q.rows[0].owner_id, 'u3', 'an owner given by ID wins');
+  assert.equal(q.rows[2].owner_id, 'u2');
+});
+
+test('sectors come only from the ones given', () => {
+  const p = M.marketScanOf(marketStore(), INFO, Object.assign({}, CTX, { sectors: {}, eventKey: null }));
+  assert.ok(p.rows.every(r => r.sector_id === null && r.sector_code === null));
+  assert.equal(p.scan.event_key, null, 'an untracked event');
+});
+
+test('signed out of viagogo: no listing IDs, no owners, flagged', () => {
+  const store = marketStore();
+  for (const s of Object.values(store.sections)) for (const r of s.rows) Object.assign(r, { id: 'x' + r.index, anon: true, mine: false });
+  const p = M.marketScanOf(store, INFO, CTX);
+  assert.equal(p.scan.signed_in, false);
+  assert.ok(p.rows.every(r => r.listing_id === null && r.owner_id === null), 'the x<n> stand-ins are never stored');
+  assert.equal(p.rows.length, 4);
+});
+
+test('only a complete scan, with something read, is a market scan', () => {
+  const store = marketStore();
+  store.scan.complete = false;
+  assert.equal(M.marketScanOf(store, INFO, CTX), null, 'stopped, or cut off at the safety limit');
+  assert.equal(M.marketScanOf(M.emptyStore('1'), INFO, CTX), null, 'nothing scanned');
+  const empty = M.emptyStore('1');
+  M.putAll(empty, [], true, Date.now(), null);
+  assert.equal(M.marketScanOf(empty, INFO, CTX), null, 'a complete scan with no listing');
+  const bare = M.marketScanOf(marketStore(), { name: '', start: '', venue: '' }, {});
+  assert.equal(bare.scan.event_at_local, null);
+  assert.equal(bare.scan.started_at, null);
+  assert.equal(bare.scan.duration_ms, null);
+  assert.equal(bare.scan.page_query, '');
 });

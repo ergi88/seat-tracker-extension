@@ -920,6 +920,25 @@
 }
 .dr-saved-chip button { padding: 0 6px; line-height: 1.2; }
 
+/* Changes: every scan of the event, picked with a box (two or more) */
+.dr-pick-head { display: flex; align-items: center; gap: 8px; width: 100%; }
+.dr-pick-head .m { font-size: 11.5px; }
+.dr-pick label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+.dr-pick input { margin: 0; }
+.dr-pick.on { border-color: var(--accent); background: var(--accent-soft); }
+.dr-diff-span { margin: 0; font-size: 11.5px; color: var(--muted); }
+
+/* three or more: the timeline, one column per scan */
+.dr-timeline th small { display: block; font-weight: 500; font-size: 10px; }
+.dr-timeline td.tl small { font-size: 10.5px; }
+.dr-timeline tr.tl-total td { font-weight: 650; border-bottom: 1px solid var(--line); }
+.dr-timeline tr.tl-steps td { font-size: 11px; color: var(--muted); border-bottom: 1px solid var(--line); }
+.dr-tl-tracks { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+.dr-tl-tracks td { padding: 2px 8px; border-bottom: 1px dashed var(--line); white-space: nowrap; }
+.dr-tl-tracks td.m { color: var(--muted); white-space: normal; }
+.dr-tl-tracks tr.same td { opacity: 0.6; }
+.dr-tl-tracks tr.mine td { background: var(--accent-soft); }
+
 /* the Last sales tab: viagogo's "just sold" toasts for this event */
 .dr-last-view td small {
   color: var(--muted);

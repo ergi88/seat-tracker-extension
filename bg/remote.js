@@ -508,14 +508,24 @@ const Remote = (() => {
   }
 
   /* ---------------- saved viagogo event scans ------------------------
-   * Your own, the newest two per event (the database drops the rest). Not
-   * mirrored: they are large and only the drawer and the app read them. */
+   * Your own, every save kept (2026-12-01: no newest-two rule any more). Not
+   * mirrored: they are large and only the drawer and the app read them.
+   * Listed without their rows (rows: null): the rows of the scans picked to
+   * compare come with vgScanRows. */
+  const VG_SCAN_LIST = 'id,vg_event_id,event_key,name,start_text,scanned_at,signed_in,complete,shown,total,listings,saved_by,created_at';
   async function saveVgScan(row) {
     await Supa.rest('POST', 'vg_scans?on_conflict=user_id,vg_event_id,scanned_at', { body: [row], prefer: 'resolution=ignore-duplicates,return=minimal' });
     return listVgScans(row.vg_event_id);
   }
   async function listVgScans(vgEventId) {
-    const rows = await Supa.rest('GET', `vg_scans?select=*&${eq('vg_event_id', String(vgEventId))}&order=scanned_at.desc&limit=2`);
+    const rows = await Supa.rest('GET', `vg_scans?select=${VG_SCAN_LIST}&${eq('vg_event_id', String(vgEventId))}&order=scanned_at.desc`);
+    return (rows || []).map(SK.market.scanFromRow);
+  }
+  /* some saved scans with every listing, by their database ids */
+  async function vgScanRows(dbIds) {
+    const ids = [...new Set((dbIds || []).map(String).filter(x => /^\d+$/.test(x)))].slice(0, 50);
+    if (!ids.length) return [];
+    const rows = await Supa.rest('GET', `vg_scans?select=*&${inList('id', ids)}`);
     return (rows || []).map(SK.market.scanFromRow);
   }
   async function deleteVgScan(vgEventId, at) {
@@ -525,6 +535,15 @@ const Remote = (() => {
   /* every saved scan of one event (yours: row level security) */
   async function deleteVgScans(vgEventId) {
     await Supa.rest('DELETE', `vg_scans?${eq('vg_event_id', String(vgEventId))}`, { prefer: 'return=minimal' });
+  }
+
+  /* ---------------- viagogo market scans (the team's, for analysis) ---
+   * A complete drawer scan, header and listings in one call: the function
+   * stores it, or says a teammate stored this event within 15 minutes. Never
+   * mirrored, never read here: nothing shows them yet.
+   * -> { stored: true, id, listings } | { stored: false, reason: 'recent', by, at } */
+  async function saveMarketScan(scan, rows) {
+    return Supa.rpc('save_market_scan', { p_scan: scan, p_rows: rows });
   }
 
   /* a sale the "just sold" toast showed: a new one, or the same seen again */
@@ -844,7 +863,7 @@ const Remote = (() => {
     pull, toEvent, toRequest,
     insertEvent, patchEvent, deleteEvent,
     insertRequest, insertRequests, patchRequest, insertAccount, insertPurchases, insertTickets, insertReservation, confirmReservation, deleteReservation, deleteRequest, deleteRequests, saveListings, patchListing, patchListings, deleteListings, saveSales, patchSales,
-    patchTickets, unlinkTickets, shareSell, shareUnlink, insertSale, insertLastSale, patchLastSale, saveVgScan, listVgScans, deleteVgScan, deleteVgScans, saveFx,
+    patchTickets, unlinkTickets, shareSell, shareUnlink, insertSale, insertLastSale, patchLastSale, saveVgScan, listVgScans, vgScanRows, deleteVgScan, deleteVgScans, saveMarketScan, saveFx,
     baselineState, casState, resetState, forgetRequest,
     saveScans, fetchScans, saveHealth,
     claimLease, releaseLease,

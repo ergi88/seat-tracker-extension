@@ -570,13 +570,91 @@
     };
   }
 
-  /* The newest `cap` of two lists of saved scans, one per scan time, oldest
-   * first: what this PC kept and what Supabase has. */
+  /* Two lists of saved scans as one, one per scan time, oldest first: what
+   * this PC kept and what Supabase has. Every save is kept (2026-12-01), so
+   * a list may come without the scans' rows (rows: null, fetched when one is
+   * compared): the same scan twice keeps the copy with its rows, and the
+   * database id either copy has. cap: only the newest that many (0: all). */
   function mergeSaved(a, b, cap) {
     const by = new Map();
-    for (const x of (a || []).concat(b || [])) if (x && x.rows && !by.has(x.at)) by.set(x.at, x);
+    for (const x of (a || []).concat(b || [])) {
+      if (!x || !x.at) continue;
+      const y = by.get(x.at);
+      if (!y) { by.set(x.at, x); continue; }
+      const keep = Array.isArray(y.rows) ? y : Array.isArray(x.rows) ? x : y;
+      const dbId = y.dbId || x.dbId || null;
+      by.set(x.at, keep.dbId === dbId ? keep : Object.assign({}, keep, { dbId }));
+    }
     const list = [...by.values()].sort((x, y) => x.at - y.at);
     return cap ? list.slice(Math.max(0, list.length - cap)) : list;
+  }
+
+  /* ---------------- three or more saved scans, side by side ----------- *
+   * The picked scans, oldest first, as a timeline: each section's listings,
+   * tickets and cheapest in every scan, and each listing followed from scan
+   * to scan. Signed in, a listing is followed by its ID (one that comes back
+   * after a scan without it is still the same); signed out it has none, so
+   * it is paired with the one that looks the same in the scan just before
+   * (how: 'look'), as diffScans pairs two. Only listings for sale count.
+   * -> { scans, cols: [side] (the whole event, per scan),
+   *      sections: [{ key, label, cols: [side], status: 'new' | 'gone' | '', changed }],
+   *      tracks: [{ key, label, cells: [row | null], how: 'id' | 'look' | '', changed }],
+   *      steps: [diffScans(scan before, scan).totals] (one fewer than scans),
+   *      warnings: ['signed'] (signed in and out mixed), ['partial'] (one stopped early) }
+   * side = { listings, tickets, cheapest } */
+  function compareScans(list) {
+    const scans = (list || []).filter(x => x && Array.isArray(x.rows)).slice().sort((a, b) => a.at - b.at);
+    const n = scans.length;
+    const live = scans.map(s => s.rows.filter(forSale));
+    const tracks = [];
+    const byId = new Map();
+    const trackOf = new Map();
+    const fresh = how => { const t = { cells: new Array(n).fill(null), how }; tracks.push(t); return t; };
+    live.forEach((rows, i) => {
+      const { pairs, onlyB } = pairRows(i ? live[i - 1] : [], rows);
+      for (const [a, b, how] of pairs) {
+        const t = trackOf.get(a);
+        t.cells[i] = b;
+        if (how === 'look') t.how = 'look';
+        trackOf.set(b, t);
+        if (!b.anon) byId.set(b.id, t);
+      }
+      for (const b of onlyB) {
+        const back = !b.anon ? byId.get(b.id) : null;
+        const t = back && !back.cells[i] ? back : fresh(b.anon ? '' : 'id');
+        t.cells[i] = b;
+        trackOf.set(b, t);
+        if (!b.anon) byId.set(b.id, t);
+      }
+    });
+    for (const t of tracks) {
+      const seen = t.cells.filter(Boolean);
+      const last = seen[seen.length - 1];
+      t.key = last.k;
+      t.label = last.label || '';
+      t.changed = seen.length !== n || seen.some(r => r.price !== seen[0].price || !sameQty(r, seen[0]));
+    }
+    const keys = new Map();
+    for (const rows of live) for (const r of rows) if (!keys.has(r.k)) keys.set(r.k, r.label || '');
+    const sections = [...keys].map(([key, label]) => {
+      const cols = live.map(rows => sideOf(rows.filter(r => r.k === key)));
+      const first = cols[0], last = cols[n - 1];
+      const moved = cols.some(c => c.listings !== first.listings || c.tickets !== first.tickets || c.cheapest !== first.cheapest);
+      return {
+        key, label, cols,
+        status: !first.listings && last.listings ? 'new' : first.listings && !last.listings ? 'gone' : '',
+        changed: moved || tracks.some(t => t.key === key && t.changed)
+      };
+    }).sort((x, y) => x.label.localeCompare(y.label, 'en', { numeric: true }));
+    tracks.sort((x, y) => {
+      const p = t => (t.cells.find(Boolean) || {}).price || 0;
+      return x.label.localeCompare(y.label, 'en', { numeric: true }) || p(x) - p(y);
+    });
+    const steps = scans.slice(1).map((s, i) => diffScans(scans[i], s).totals);
+    const warnings = [];
+    if (new Set(scans.map(s => !!s.signedIn)).size > 1) warnings.push('signed');
+    if (scans.some(s => !s.complete)) warnings.push('partial');
+    return { scans, cols: live.map(sideOf), sections, tracks, steps, warnings };
   }
 
   /* a saved scan as a store: sections by their key, your listings in own */
@@ -595,11 +673,114 @@
     return store;
   }
 
+  /* ---------------- a market scan, stored for the team's analysis ----- *
+   * Every complete Scan of the drawer goes to Supabase by itself
+   * (save_market_scan: vg_market_scans + vg_market_listings), for charts in
+   * later features. Prices as viagogo showed them to whoever scanned, in their
+   * currency: nothing is converted. Separate from the saved scans above. */
+
+  const intOrNull = v => { const n = numOrNull(v); return Number.isFinite(n) ? Math.round(n) : null; };
+  const amountOrNull = v => { const n = numOrNull(v); return Number.isFinite(n) ? n : null; };
+
+  /* How the card offers its tickets, worked out from what it shows — NEVER
+   * viagogo's own split setting, which a buyer's card does not show:
+   *   single        one ticket
+   *   all_together  "N tickets", and no more left than N
+   *   fixed         "N tickets" with more left: a buyer takes exactly N of them
+   *   range         "1 - 6 tickets together"
+   *   unknown       no quantity read */
+  function splitOf(r) {
+    const max = intOrNull(r && r.qtyMax);
+    if (max === null || max < 1) return 'unknown';
+    if (max === 1) return 'single';
+    const min = intOrNull(r.qtyMin);
+    const left = intOrNull(r.left);
+    const lo = min === null ? max : min;
+    if (lo === max) return left !== null && left > max ? 'fixed' : 'all_together';
+    return lo < max ? 'range' : 'unknown';
+  }
+
+  /* the tickets a listing has: "Only N left" when shown, else the top of its range */
+  function ticketsOf(r) {
+    const left = intOrNull(r && r.left);
+    return left !== null ? left : intOrNull(r && r.qtyMax);
+  }
+
+  /* The event's start as the page's ld+json gives it (venue-local, no zone),
+   * cut to minutes: '2026-09-26T20:45'. A bare date is its midnight; anything
+   * else is null, and a scan with no date is kept 365 days after it was made. */
+  function eventAtLocal(start) {
+    const s = String(start || '').trim();
+    const m = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}))?/.exec(s);
+    if (!m || (!m[4] && s.length !== 10)) return null;
+    const [y, mo, d, h, mi] = [m[1], m[2], m[3], m[4] || '00', m[5] || '00'].map(Number);
+    const days = new Date(Date.UTC(y, mo, 0)).getUTCDate();
+    if (mo < 1 || mo > 12 || d < 1 || d > days || h > 23 || mi > 59) return null;
+    return `${m[1]}-${m[2]}-${m[3]}T${m[4] || '00'}:${m[5] || '00'}`;
+  }
+
+  /* What the drawer sends after a complete Scan: the header and one row per
+   * listing, in viagogo's list order, sold ones too.
+   *   ctx = { query (the page's query without lt/lg), pages, startedAt,
+   *           eventKey (tracked, or null), sectors ({ <section key>: { id, code } },
+   *           matched or remembered only), owners ({ <listing id>: <user id> },
+   *           yours and teammates'), me (your user id: owns the rows marked
+   *           "Your listing") }
+   * Signed out of viagogo no row has a listing ID, so none has an owner.
+   * -> { scan, rows } | null (the scan is not complete, or read nothing) */
+  function marketScanOf(store, info, ctx) {
+    const at = store && store.scan;
+    if (!at || !at.complete) return null;
+    ctx = ctx || {};
+    info = info || {};
+    const owners = ctx.owners || {};
+    const sectors = ctx.sectors || {};
+    const all = [];
+    for (const s of Object.values(store.sections || {})) for (const r of s.rows || []) all.push({ r, key: s.key });
+    if (!all.length) return null;
+    /* viagogo's list order (data-index), whatever section a row went to */
+    const order = all.map((x, i) => ({ x, i })).sort((a, b) => (Number(a.x.r.index) || 0) - (Number(b.x.r.index) || 0) || a.i - b.i);
+    const rows = order.map(({ x }, i) => {
+      const r = x.r;
+      const listingId = !r.anon && r.id ? String(r.id) : null;
+      const sec = sectors[x.key] || null;
+      const owner = listingId ? (owners[listingId] || (r.mine && ctx.me ? ctx.me : null)) : null;
+      return {
+        listing_id: listingId, position: i + 1,
+        sprite: String(r.sprite || ''), zone: String(r.zone || ''), section: String(r.section || ''), row_label: String(r.row || ''),
+        sector_id: sec && sec.id !== undefined && sec.id !== null ? String(sec.id) : null,
+        sector_code: sec && sec.code ? String(sec.code) : null,
+        price: amountOrNull(r.price), was_price: amountOrNull(r.was), currency: String(r.currency || ''),
+        discount_text: String(r.off || ''), discount_pct: amountOrNull(r.offPct),
+        qty_min: intOrNull(r.qtyMin), qty_max: intOrNull(r.qtyMax), left_count: intOrNull(r.left),
+        qty_text: String(r.qtyText || ''), tickets: ticketsOf(r), split: splitOf(r),
+        features: (r.features || []).map(String), tags: (r.tags || []).map(String),
+        sold: !!r.sold, mine: !!r.mine, owner_id: owner || null
+      };
+    });
+    const started = Number(ctx.startedAt) || 0;
+    const scan = {
+      vg_event_id: String(store.eventId || ''), event_key: ctx.eventKey || null,
+      name: String(info.name || ''), venue: String(info.venue || ''), start_text: String(info.start || ''),
+      event_at_local: eventAtLocal(info.start),
+      scanned_at: isoOf(at.at), started_at: started ? isoOf(started) : null,
+      duration_ms: started ? Math.max(0, Math.round(at.at - started)) : null,
+      pages: intOrNull(ctx.pages),
+      /* signed out, viagogo shows no listing ID on any row (as snapshotOf) */
+      signed_in: all.some(x => !x.r.anon),
+      shown: intOrNull(at.shown), total: intOrNull(at.total),
+      listings: all.filter(x => forSale(x.r)).length,
+      page_query: String(ctx.query || '').slice(0, 2000)
+    };
+    return { scan, rows };
+  }
+
   SK.market = {
+    splitOf, ticketsOf, eventAtLocal, marketScanOf,
     scanToRow, scanFromRow, mergeSaved, storeOf,
     keyOf, emptyStore, rowsOfSection, putSection, putAll, rememberOwn, rankOf, summarize, sectionsView, totals, axis, isInstant, onlyInstant, fitsQty, qtyWords, byPrice,
     COMPARE_TTL, fingerprintOf, compareFrom, compareLive, packCompare, unpackCompare, compareMine, compareStanding, confirmKey, matchSignedOut, placeOf,
-    snapshotOf, diffScans
+    snapshotOf, diffScans, compareScans
   };
 
   if (typeof module === 'object' && module.exports) module.exports = SK;

@@ -1,17 +1,17 @@
-# Graph Report - seat-tracker-extension  (2026-11-28)
+# Graph Report - seat-tracker-extension  (2026-11-29)
 
 ## Corpus Check
-- 93 files · ~253,639 words
+- 94 files · ~270,465 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 8 file(s) not represented in the graph (top: .css 6, (none) 2)
 
 ## Summary
-- 1480 nodes · 2519 edges · 95 communities (82 shown, 13 thin omitted)
-- Extraction: 92% EXTRACTED · 8% INFERRED · 0% AMBIGUOUS · INFERRED: 193 edges (avg confidence: 0.82)
+- 1515 nodes · 2573 edges · 93 communities (81 shown, 12 thin omitted)
+- Extraction: 91% EXTRACTED · 9% INFERRED · 0% AMBIGUOUS · INFERRED: 229 edges (avg confidence: 0.83)
 - Token cost: 262,145 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `f2bb93bd`
+- Built from commit: `7223aed2`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -90,7 +90,7 @@
 - Phone Push & Commands Docs
 - Request Numbering & Status
 - Last-Sale Watch UI
-- Alerts Module
+- posttick.test.js
 - ticketalerts.test.js
 - FX Rates Module
 - Backup Importer
@@ -98,12 +98,10 @@
 - Supabase Client
 - Release Script
 - stages.js
-- ticketalerts.js
 - checkout-tickets.test.js
 - vital.test.js
 - ref_node_assert
 - stages.test.js
-- content/sites/posttick.js
 - saveListings
 - tab
 - tab
@@ -112,26 +110,26 @@
 ## God Nodes (most connected - your core abstractions)
 1. `render()` - 53 edges
 2. `el()` - 34 edges
-3. `button()` - 19 edges
-4. `create()` - 17 edges
-5. `render()` - 17 edges
-6. `render()` - 16 edges
+3. `as()` - 19 edges
+4. `button()` - 19 edges
+5. `create()` - 17 edges
+6. `render()` - 17 edges
 7. `requestCard()` - 16 edges
-8. `as()` - 15 edges
-9. `send()` - 15 edges
-10. `note()` - 15 edges
+8. `render()` - 16 edges
+9. `note()` - 15 edges
+10. `send()` - 15 edges
 
 ## Surprising Connections (you probably didn't know these)
 - `LastSaleScan` --indirect_call--> `tick()`  [INFERRED]
   bg/lastsalescan.js → background.js
 - `shutdown()` --indirect_call--> `tick()`  [INFERRED]
   content/sites/viagogo-lastsale.js → background.js
+- `Alerts` --indirect_call--> `sharedSold()`  [INFERRED]
+  bg/alerts.js → core/ticketalerts.js
 - `Remote` --indirect_call--> `deleteEvent()`  [INFERRED]
   bg/remote.js → popup/popup.js
 - `render()` --indirect_call--> `state()`  [INFERRED]
   content/sites/ebileta-checkout.js → tests/team.test.js
-- `bestBlock()` --indirect_call--> `eventKey()`  [INFERRED]
-  content/sites/efinity.js → core/registry.js
 
 ## Import Cycles
 - None detected.
@@ -147,11 +145,11 @@
 - **Captured ticket-site DOM fixtures for scraper tests** — tests_browser_fixtures_ebileta_checkout_fixture, tests_browser_fixtures_viagogo_event_row_listing_card, tests_fixtures_ebileta_ks_sectors_fixture [INFERRED 0.85]
 - **Extension icon size set (16/32/48/128)** — icons_16_icon, icons_32_icon, icons_48_icon, icons_128_icon [INFERRED 0.95]
 
-## Communities (95 total, 13 thin omitted)
+## Communities (93 total, 12 thin omitted)
 
 ### Community 0 - "Viagogo Event Page UI"
 Cohesion: 0.05
-Nodes (105): bar(), bodySig(), boot(), changeItem(), changesTable(), changesView(), clearEvent(), compareHere() (+97 more)
+Nodes (104): bar(), bodySig(), boot(), changeItem(), changesTable(), changesView(), clearEvent(), compareHere() (+96 more)
 
 ### Community 1 - "Viagogo Site Adapter"
 Cohesion: 0.07
@@ -163,7 +161,7 @@ Nodes (53): Notify, reply(), addForm(), bulkBar(), busy(), button(), buyField(),
 
 ### Community 3 - "eBileta Sector Map"
 Cohesion: 0.07
-Nodes (55): applyPageTheme(), create(), copyFace(), doScan(), flipSide(), loadOpen(), mount(), orphaned() (+47 more)
+Nodes (61): applyPageTheme(), create(), copyFace(), doScan(), flipSide(), loadOpen(), mount(), orphaned() (+53 more)
 
 ### Community 4 - "Background Service Worker"
 Cohesion: 0.07
@@ -186,8 +184,8 @@ Cohesion: 0.08
 Nodes (24): action, default_icon, default_popup, default_title, background, service_worker, content_scripts, 128 (+16 more)
 
 ### Community 9 - "Last Sales Analysis"
-Cohesion: 0.07
-Nodes (15): blocksOf(), isPastWhen(), nextTarget(), parseToast(), priceSplit(), priceText(), readToast(), scanPlan() (+7 more)
+Cohesion: 0.09
+Nodes (11): blocksOf(), isPastWhen(), nextTarget(), parseToast(), priceSplit(), priceText(), readToast(), scanPlan() (+3 more)
 
 ### Community 10 - "Core Utilities"
 Cohesion: 0.08
@@ -207,19 +205,19 @@ Nodes (22): aliasSector(), eventFromUrl(), eventPageUrl(), eventUrl(), idSMOf(),
 
 ### Community 14 - "New Event Detection"
 Cohesion: 0.08
-Nodes (11): CRITERIA, keepViagogoSector(), LISTING_KEYS, loadedAt, loadingEvents, REQUEST_FIELDS, SALE_KEYS, scanChains (+3 more)
+Nodes (14): CRITERIA, keepViagogoSector(), LISTING_KEYS, loadedAt, loadingEvents, REQUEST_FIELDS, SALE_KEYS, scanChains (+6 more)
 
 ### Community 15 - "eFinity Content Script"
 Cohesion: 0.23
 Nodes (22): actState(), bestBlock(), chosenBox(), convert(), copyForViagogo(), currencyPicker(), drawOutline(), hold() (+14 more)
 
 ### Community 16 - "profit.js"
-Cohesion: 0.15
-Nodes (12): breakEvenAsk(), currencyOf(), formatLek(), formatMoney(), lekAt(), parseMoney(), parseNumber(), pickRates() (+4 more)
+Cohesion: 0.16
+Nodes (13): breakEvenAsk(), buyPriceOf(), currencyOf(), formatLek(), formatMoney(), lekAt(), parseMoney(), parseNumber() (+5 more)
 
 ### Community 17 - "Posttick Site Adapter"
-Cohesion: 0.18
-Nodes (16): aliasSector(), buildCategories(), buildLayout(), catSlug(), decodeSeatsio(), eventUrl(), fetchSeatsio(), formatOf() (+8 more)
+Cohesion: 0.15
+Nodes (19): aliasSector(), buildCategories(), buildLayout(), catSlug(), decodeSeatsio(), eventUrl(), fetchSeatsio(), formatOf() (+11 more)
 
 ### Community 18 - "Viagogo Event Browser Test"
 Cohesion: 0.11
@@ -246,8 +244,8 @@ Cohesion: 0.15
 Nodes (9): CARD2, EXT, FILES, findChrome(), launch(), SALES, SHOTS, sleep() (+1 more)
 
 ### Community 25 - "DB Schema Tests"
-Cohesion: 0.09
-Nodes (27): addReq(), as(), cas(), db, dlink(), EXT, fails(), fz (+19 more)
+Cohesion: 0.07
+Nodes (35): AB, addReq(), as(), cas(), db, dlink(), EXT, fails() (+27 more)
 
 ### Community 26 - "eFinity Site Adapter"
 Cohesion: 0.21
@@ -322,8 +320,8 @@ Cohesion: 0.42
 Nodes (8): bestBlock(), cartStrip(), clearHighlight(), highlight(), hold(), holdBox(), renderSlot(), reserve()
 
 ### Community 45 - "Last-Sale Scan Tests"
-Cohesion: 0.22
-Nodes (8): assert, fs, path, ROOT, SALE, test, vm, world()
+Cohesion: 0.18
+Nodes (7): assert, fs, path, ROOT, SALE, test, vm
 
 ### Community 46 - "Version Update Check"
 Cohesion: 0.25
@@ -346,7 +344,7 @@ Cohesion: 0.22
 Nodes (8): assert, fs, ITEM, path, ROOT, SK, test, vm
 
 ### Community 51 - "PC Notify Tests"
-Cohesion: 0.18
+Cohesion: 0.20
 Nodes (6): assert, fs, path, ROOT, SK, test
 
 ### Community 52 - "Sector Sweep Tests"
@@ -437,37 +435,33 @@ Nodes (4): Event [n] and Request #n Numbers (never reused), get command, Request
 Cohesion: 0.83
 Nodes (3): answerText(), blockText(), lastSaleWatchUI()
 
+### Community 74 - "posttick.test.js"
+Cohesion: 0.22
+Nodes (6): assert, path, ROOT, site, SK, test
+
 ### Community 75 - "ticketalerts.test.js"
-Cohesion: 0.13
-Nodes (10): Commands, assert, EVENT, events, four(), NEAR, NOW, run() (+2 more)
+Cohesion: 0.08
+Nodes (31): Alerts, Commands, leftText(), lotsOf(), message(), namedBy(), noTickets(), openSales() (+23 more)
 
 ### Community 84 - "stages.js"
 Cohesion: 0.26
 Nodes (9): autoSellPlan(), eventTime(), eventTimes(), infoTime(), parseSeats(), readDate(), saleStage(), ticketStatus() (+1 more)
 
-### Community 85 - "ticketalerts.js"
-Cohesion: 0.30
-Nodes (10): leftText(), lotsOf(), message(), namedBy(), noTickets(), salePicks(), soldText(), takeOff() (+2 more)
-
 ### Community 86 - "checkout-tickets.test.js"
-Cohesion: 0.17
+Cohesion: 0.18
 Nodes (9): assert, fs, lot, page, path, ROOT, test, vm (+1 more)
 
 ### Community 87 - "vital.test.js"
-Cohesion: 0.18
-Nodes (9): assert, fs, path, rig(), ROOT, test, vm, when (+1 more)
+Cohesion: 0.14
+Nodes (13): assert, fs, listingOf(), mirror(), path, rig(), ROOT, sharedMirror() (+5 more)
 
 ### Community 88 - "ref_node_assert"
-Cohesion: 0.20
-Nodes (6): assert, test, API, assert, RATES, test
+Cohesion: 0.15
+Nodes (9): assert, LINES, test, assert, test, API, assert, RATES (+1 more)
 
 ### Community 89 - "stages.test.js"
 Cohesion: 0.25
 Nodes (6): assert, BEFORE, complete, EVENT, getPaid, test
-
-### Community 90 - "content/sites/posttick.js"
-Cohesion: 0.57
-Nodes (6): firstSeats(), mountStrip(), pageCall(), renderSlot(), renderStrip(), select()
 
 ### Community 91 - "saveListings"
 Cohesion: 0.53
@@ -483,24 +477,24 @@ Nodes (3): openTab(), tab, salesApi()
 
 ## Knowledge Gaps
 - **53 isolated node(s):** `eBileta Participant Data Fields (anagrafica)`, `eBileta Cart Row data-item JSON (staId, eveId, codice, dataInizio)`, `eBileta Online Payment Deadline Notice`, `Guide Content Container (#content)`, `Guide Table of Contents (#toc)` (+48 more)
-  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 522 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
-- **13 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
+  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 537 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
+- **12 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `state()` connect `Viagogo Event Page UI` to `Team Pricing`, `eBileta Checkout Drawer`?**
-  _High betweenness centrality (0.005) - this node is a cross-community bridge._
+- **Why does `deleteEvent()` connect `Popup UI` to `Remote Sync Cleanup`?**
+  _High betweenness centrality (0.004) - this node is a cross-community bridge._
 - **What connects `eBileta Participant Data Fields (anagrafica)`, `eBileta Cart Row data-item JSON (staId, eveId, codice, dataInizio)`, `eBileta Online Payment Deadline Notice` to the rest of the system?**
   _53 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `Viagogo Event Page UI` be split into smaller, more focused modules?**
-  _Cohesion score 0.05486327448944271 - nodes in this community are weakly interconnected._
-- **Why does `eventKey()` connect `eBileta Sector Map` to `content/sites/posttick.js`, `eFinity Content Script`?**
+  _Cohesion score 0.05261336102457598 - nodes in this community are weakly interconnected._
+- **Why does `Remote` connect `Remote Sync Cleanup` to `saveListings`, `Request & Purchase Edits`, `Popup UI`?**
   _High betweenness centrality (0.004) - this node is a cross-community bridge._
 - **Should `Viagogo Site Adapter` be split into smaller, more focused modules?**
   _Cohesion score 0.07219662058371736 - nodes in this community are weakly interconnected._
-- **Why does `Remote` connect `Remote Sync Cleanup` to `saveListings`, `Request & Purchase Edits`, `Popup UI`?**
-  _High betweenness centrality (0.004) - this node is a cross-community bridge._
+- **Why does `eventKey()` connect `eBileta Sector Map` to `eFinity Content Script`?**
+  _High betweenness centrality (0.003) - this node is a cross-community bridge._
 
 ### Low-confidence Hints
 _AMBIGUOUS edges — the extractor was unsure. Verify before acting on these._

@@ -1127,6 +1127,12 @@
       row.append(ui.el('span', 'set-label', site.label), checks);
       pn.append(row);
     }
+    /* the event drawer scans and saves by itself (content/sites/viagogo-event.js maybeAutoScan, afterScan) */
+    pn.append(ui.checkbox('Scan and save viagogo event pages by themselves', s.vgAutoScan, v => save({ vgAutoScan: v })));
+    pn.append(ui.el('p', 'note', 'Once no viagogo filter is on, the event drawer presses Scan by itself, once per page, and saves every complete scan (every save is kept). It waits while viagogo\'s bot check has paused this PC.'));
+    /* the event drawer's complete scans, to Supabase for the team's later charts (bg/marketscans.js) */
+    pn.append(ui.checkbox('Store complete viagogo event scans for the team\'s analysis', s.vgMarketStore, v => save({ vgMarketStore: v })));
+    pn.append(ui.el('p', 'note', 'At most one per event every 15 minutes for the whole team. Prices as viagogo shows them to you.'));
     pn.append(ui.checkbox('Let Seat Tracker select seats on eBileta', s.selectSeats, v => save({ selectSeats: v })));
     pn.append(ui.el('p', 'note', s.selectSeats
       ? 'Clicking a seat or pressing Reserve holds seats in eBileta\'s own cart, while you are logged in. Nothing is ever bought, nothing happens on its own, and this PC\'s scans of that event pause while seats are held.'

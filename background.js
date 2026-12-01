@@ -17,7 +17,7 @@ importScripts(
   'core/util.js', 'core/rules.js', 'core/registry.js', 'core/settings.js', 'core/config.js', 'core/viagogo.js', 'core/profit.js', 'core/team.js', 'core/market.js', 'core/sales.js', 'core/stages.js', 'core/ticketalerts.js', 'core/lastsales.js', 'core/face.js', 'core/update.js',
   'sites/ebileta.js', 'sites/efinity.js', 'sites/posttick.js',
   'bg/net.js', 'bg/store.js', 'bg/supabase.js', 'bg/remote.js',
-  'bg/events.js', 'bg/alerts.js', 'bg/notify.js', 'bg/commands.js', 'bg/importer.js', 'bg/fx.js', 'bg/lastsalescan.js'
+  'bg/events.js', 'bg/alerts.js', 'bg/notify.js', 'bg/commands.js', 'bg/importer.js', 'bg/fx.js', 'bg/lastsalescan.js', 'bg/marketscans.js'
 );
 
 const ALARM = { sync: 'sync', events: 'event-list', digest: 'daily-summary' };
@@ -237,6 +237,8 @@ async function doTick() {
       const mins = Math.max(1, Math.round((Date.now() - wasDown.since) / 60000));
       await Notify.local('Seat Tracker: back online', `Reconnected after ${mins} min.`, 'sync-online', 0);
     }
+    /* viagogo market scans that waited on this PC (offline, signed out, or before schema.sql had the function) */
+    try { await MarketScans.flush(m); } catch (e) { /* next tick */ }
     try { await Fx.ensureToday(); } catch (e) { /* no rates today yet: tried again within the hour */ }
     try { await Remote.heartbeat(device, m.meId); } catch (e) { /* next time */ }
     if (ticks++ % 4 === 0) { try { await Remote.fetchDevices(); } catch (e) { /* next time */ } }
@@ -1132,11 +1134,17 @@ const HANDLERS = {
   }),
   /* null when signed out: "Supabase has none" would make the drawer drop its copies */
   vgScans: msg => me().then(m => (m.meId ? Remote.listVgScans(msg.vgEventId) : null)),
+  /* the rows of the saved scans picked to compare (the list comes without them) */
+  vgScanRows: msg => me().then(m => (m.meId ? Remote.vgScanRows(msg.ids) : null)),
   deleteVgScan: msg => me().then(m => (m.meId ? Remote.deleteVgScan(msg.vgEventId, msg.at) : null)),
   resetVgScans: msg => me().then(m => {
     if (!m.meId) throw new Error('Not signed in: reset on this PC only.');
     return Remote.deleteVgScans(msg.vgEventId);
   }),
+  /* every complete drawer scan, for the team's analysis: stored, already
+   * stored by a teammate, kept on this PC for later, or refused (signed out
+   * of Seat Tracker it waits here, so no sign-in is needed) */
+  storeMarketScan: msg => model().then(m => MarketScans.store(msg.scan, m)),
   saveSales: msg => me().then(m => saveSales(msg.items, m.meId)),
   setSalesBuy: msg => me().then(m => setSalesBuy(msg.ids, msg.price, msg.currency, m.meId)),
   /* a "just sold" toast read on a sell page: saved, and it counts as that event's turn of the scan */

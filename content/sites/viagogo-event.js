@@ -7,8 +7,12 @@
  * viagogo's display price, with your listings, the gap to the cheapest and
  * graphs.
  *
- * Nothing leaves this tab: what was read lives in sessionStorage, and a page
- * refresh starts from nothing.
+ * What was read lives in sessionStorage, and a page refresh starts from
+ * nothing. A complete scan is also stored in Supabase for the team's
+ * analysis, by itself (switch: popup → Settings → On-site panels).
+ * With this PC's other switch on (the same place), the drawer presses Scan
+ * by itself once no viagogo filter is on, and Save scan after every complete
+ * scan of the whole list: see maybeAutoScan and afterScan.
  *
  * The page, as captured on 2026-09-17: the map is WebGL (nothing readable);
  * listing rows carry the data (data-listing-id, data-feature-id
@@ -98,7 +102,10 @@
     loadConfirms();
     pasteOpen = false;
     saved = [];
-    diffPick = { from: "", to: "" };
+    diffPick = null;
+    diffAll = false;
+    rowsAsked.clear();
+    rowsProblem = "";
     diffOpen.clear();
     priceDrafts.clear();
     loadSaved();
@@ -163,7 +170,8 @@
     return !VG.showMoreButton(document);
   }
 
-  async function startScan() {
+  /* auto: started by the drawer itself (maybeAutoScan), not by the Scan button */
+  async function startScan(auto) {
     if (scanning || VG.selectedSectionOf(location)) return;
     const run = {
       pages: 0,
@@ -171,9 +179,13 @@
       stop: false,
       startedAt: Date.now(),
       until: Date.now() + SCAN_CAP,
+      search: location.search, // viagogo's filters when it started (checked again at the end)
+      auto: !!auto,
     };
+    if (auto) autoStarted = eventId;
     scanning = run;
     render();
+    let done = "";
     try {
       await settle();
       const complete = await expandAll(run);
@@ -185,6 +197,8 @@
         Date.now(),
         VG.listFooter(document),
       );
+      /* viagogo's filters on, at the start or the end: not the whole market */
+      scan.filtered = filtersOn(run).length > 0;
       save();
       expanded.clear();
       /* signed in: hand your sections on to the other pages by itself */
@@ -193,18 +207,152 @@
       if (run.stop) note(`Stopped — partly read: ${what}.`);
       else if (!complete)
         note(`Stopped at the safety limit — partly read: ${what}.`, true);
-      else note(`Scanned: ${what}.`);
+      else {
+        done = `Scanned: ${what}.`;
+        note(done);
+      }
     } catch (e) {
       note(e.message, true);
     }
     scanning = null;
     render();
+    if (done) afterScan(done, run);
+  }
+
+  /* A complete scan, once it is over: saved by itself (this PC's switch on,
+   * the whole list read, something in it) and stored for the team's
+   * analysis. Neither is awaited, so neither can hold up or fail the scan;
+   * what each did is added to the scan's note, in one line. */
+  function afterScan(done, run) {
+    if (!state || !state.settings || !store.scan) return;
+    const id = eventId;
+    const s = state.settings;
+    const jobs = [];
+    if (s.vgAutoScan !== false && store.scan.complete && !store.scan.filtered && store.scan.listings > 0)
+      jobs.push(saveScan(true));
+    if (s.vgMarketStore !== false) jobs.push(storeMarket(run));
+    if (!jobs.length) return;
+    Promise.all(jobs)
+      .then((said) => {
+        const parts = said.filter((r) => r && r.text);
+        if (id === eventId && parts.length)
+          addToNote(done, parts.map((r) => r.text).join(" "), parts.some((r) => r.isError));
+      })
+      .catch(() => {});
+  }
+
+  /* ---------------- scanning by itself ---------------------------------
+   * With this PC's switch on (popup → Settings → On-site panels → Scan and
+   * save viagogo event pages by themselves), an event page is scanned as soon
+   * as it can be, exactly as the Scan button does:
+   *   - no viagogo filter in the address (quantity, a section, rows, fees,
+   *     instant delivery, features), and the address unchanged for a moment,
+   *     so a list viagogo is still swapping is not read;
+   *   - the listing list on the page, the tab in view, the drawer switched on;
+   *   - viagogo's bot check not holding this PC's automation back.
+   * Once per page load and event: a Stop is respected, and a refresh or
+   * another event starts over. An event whose whole list was read in this tab
+   * in the last 30 minutes is not read again. */
+  const AUTO_STEADY = 2500;
+  let autoStarted = ""; // the event an automatic scan was started for, this page load
+  let hrefSince = Date.now(); // when the address last changed
+
+  function maybeAutoScan() {
+    if (stopped || scanning || !state || !state.settings || !eventId || !store) return;
+    if (state.settings.vgAutoScan === false || autoStarted === eventId) return;
+    if (!SK.settings.panelOn(state.settings, "viagogo", "event")) return;
+    if (document.visibilityState === "hidden" || Date.now() - hrefSince < AUTO_STEADY) return;
+    const blocked = state.lastSaleScan && Number(state.lastSaleScan.blockedUntil);
+    if (blocked && blocked > Date.now()) return;
+    if (VG.listFilters(location).length) return;
+    const s = store.scan;
+    if (s && s.complete && !s.filtered && Date.now() - s.at < STALE) return;
+    if (!rowCount()) return; // the list is not on the page yet (or the event has none)
+    startScan(true);
+  }
+
+  /* viagogo's filters in the address when the scan started or now, each key once */
+  function filtersOn(run) {
+    const seen = new Set();
+    return VG.listFilters(run.search)
+      .concat(VG.listFilters(location))
+      .filter((f) => !seen.has(f.key) && seen.add(f.key));
   }
 
   function stopScan() {
     if (!scanning) return;
     scanning.stop = true;
     render();
+  }
+
+  /* ---------------- market scans, stored for the team's analysis ------ *
+   * Every complete Scan goes to Supabase by itself (bg/marketscans.js),
+   * for charts in later features: the listings as read, with viagogo's
+   * display prices as shown here. Not when viagogo's filters are on (the
+   * list is not the whole market then), and not when this PC's switch is
+   * off (popup → Settings → On-site panels). At most one per event every
+   * 15 minutes for the whole team. Separate from Save scan. */
+
+  /* the tracked event's sector for each scanned section: matched or remembered only */
+  function marketSectors() {
+    const ev = signedIn() ? trackedEvent() : null;
+    const out = {};
+    if (!ev) return out;
+    for (const s of Object.values(store.sections)) {
+      const r = VG.sectorFor(ev, s.label);
+      if (!["matched", "remembered"].includes(r.how)) continue;
+      const sector = (ev.sectors || []).find((x) => x.code === r.code);
+      if (sector) out[s.key] = { id: sector.id, code: sector.code };
+    }
+    return out;
+  }
+
+  /* whose listing each ID is, as Seat Tracker knows now: yours and teammates' */
+  function marketOwners() {
+    const out = {};
+    const me = state && state.auth && state.auth.userId;
+    for (const t of (state && state.teamPrices) || [])
+      if (t.listingId && t.userId) out[String(t.listingId)] = t.userId;
+    if (me) for (const l of (state && state.listings) || []) if (l.id) out[String(l.id)] = me;
+    return out;
+  }
+
+  const minutesAgo = (at) => {
+    const t = Date.parse(at);
+    return Number.isFinite(t) ? `${Math.max(0, Math.round((Date.now() - t) / 60000))} min ago` : "a moment ago";
+  };
+
+  /* -> { text, isError } for the scan's note, or null to add nothing */
+  async function storeMarket(run) {
+    try {
+      const on = filtersOn(run);
+      if (on.length)
+        return { text: `Not stored: viagogo filters are on (${on.map((f) => `${f.key}=${f.value}`).join(", ")}).` };
+      const payload = M.marketScanOf(store, info, {
+        query: VG.cleanQuery(location.search),
+        pages: run.pages,
+        startedAt: run.startedAt,
+        eventKey: trackedKey(),
+        sectors: marketSectors(),
+        owners: marketOwners(),
+        me: (state && state.auth && state.auth.userId) || null,
+      });
+      if (!payload) return null;
+      const r = await ui.send("storeMarketScan", { scan: payload });
+      if (r && r.status === "stored") return { text: "Stored for the team's analysis." };
+      if (r && r.status === "recent") return { text: `Not stored: ${r.by || "a teammate"} stored this event ${minutesAgo(r.at)}.` };
+      if (r && r.status === "queued") return { text: "Stored on this PC; it goes up at the next sync." };
+      return { text: `Not stored: ${String((r && r.why) || "refused").replace(/\.+$/, "")}.`, isError: true };
+    } catch (e) {
+      return { text: `Not stored: ${String(e.message || e).replace(/\.+$/, "")}.`, isError: true };
+    }
+  }
+
+  /* one more sentence on the scan's note, if that note is still the one shown */
+  function addToNote(base, text, isError) {
+    if (!text) return;
+    if (!notice || notice.text === base) note(`${base} ${text}`, isError);
+    else note(text, isError);
   }
 
   function clearEvent() {
@@ -1154,18 +1302,25 @@
   }
 
   /* ---------------- saved scans ------------------------------------- *
-   * A scan is kept only when Save is pressed: on this PC, in
-   * chrome.storage under a "cache:" key (no other page redraws for it),
-   * and, signed in, in Supabase too, where another PC and the app see it.
-   * Only the newest SAVED_CAP per event are kept, here and there; the
-   * oldest goes when a new one is saved. A refresh clears the scan on
-   * screen, never what was saved. */
+   * A scan is kept when Save is pressed (by itself after every complete
+   * scan, with this PC's switch on): on this PC, in chrome.storage under a
+   * "cache:" key (no other page redraws for it), and, signed in, in Supabase
+   * too, where another PC and the app see it. Every save is kept, until
+   * further notice (2026-12-01): there is no newest-two rule any more.
+   * So that an event saved on every visit stays light, Supabase lists them
+   * without their listings, and this PC keeps the listings only of the
+   * newest SAVED_LOCAL and of any not sent up yet; the others come from
+   * Supabase when they are picked in Changes (ensureRows). A refresh clears
+   * the scan on screen, never what was saved. */
 
   const SAVED_PREFIX = "cache:vgscans:";
-  const SAVED_CAP = 2;
+  const SAVED_LOCAL = 2; // saved scans whose listings this PC keeps (the default comparison)
   let saved = [];
-  let diffPick = { from: "", to: "" }; // saved scan ids, "now" = the scan on screen, "" = the default
+  let diffPick = null; // the scans picked in Changes: saved scan ids, "now" = the scan on screen; null = the default two
+  let diffAll = false; // the Changes list shows every saved scan, not only the newest
   const diffOpen = new Set(); // sections opened in the Changes tab
+  const rowsAsked = new Set(); // saved scans whose listings were asked of Supabase (by dbId)
+  let rowsProblem = "";
 
   const savedKey = () => SAVED_PREFIX + eventId;
   const isSaved = () => !!(store && store.scan) && saved.some((x) => x.at === store.scan.at);
@@ -1175,8 +1330,15 @@
     return ev ? ev.key : null;
   };
 
+  /* what this PC writes down: every saved scan, with the listings of the
+   * newest few and of any Supabase does not have yet */
+  function forLocal(list) {
+    const keep = new Set(list.slice(-SAVED_LOCAL).map((x) => x.at));
+    return list.map((x) => (!x.dbId || keep.has(x.at) || !Array.isArray(x.rows) ? x : Object.assign({}, x, { rows: null })));
+  }
+
   async function keepLocal(list) {
-    if (list.length) await chrome.storage.local.set({ [savedKey()]: list });
+    if (list.length) await chrome.storage.local.set({ [savedKey()]: forLocal(list) });
     else await chrome.storage.local.remove(savedKey());
   }
 
@@ -1191,7 +1353,7 @@
     }
     if (id !== eventId) return;
     const before = list.length;
-    saved = M.mergeSaved(list, [], SAVED_CAP);
+    saved = M.mergeSaved(list, [], 0);
     if (saved.length !== before) keepLocal(saved).catch(() => {});
     lastBodySig = null;
     render();
@@ -1201,15 +1363,39 @@
   /* Supabase's list of this event's scans, taken in. A copy that was in the
    * app once (it has a dbId) and is not any more was deleted there, by a
    * Reset or on another PC, so it goes here too; one that never got there
-   * (saved signed out, or offline) stays, to be sent up. */
+   * (saved signed out, or offline) stays, to be sent up. Listings this tab
+   * already has are kept with their scan. */
   function takeRemote(remote) {
     const kept = saved.filter((x) => !x.dbId || remote.some((y) => y.at === x.at));
-    return M.mergeSaved(remote, kept, SAVED_CAP);
+    return M.mergeSaved(remote, kept, 0);
+  }
+
+  /* The listings of the picked saved scans that this tab does not have,
+   * asked of Supabase once; they stay in this tab (not on the PC). */
+  async function ensureRows(list) {
+    const want = list.filter((x) => x && !Array.isArray(x.rows) && x.dbId && !rowsAsked.has(String(x.dbId)));
+    if (!want.length || !signedIn()) return;
+    const id = eventId;
+    for (const x of want) rowsAsked.add(String(x.dbId));
+    rowsProblem = "";
+    try {
+      const got = await ui.send("vgScanRows", { ids: want.map((x) => x.dbId) });
+      if (id !== eventId) return;
+      const found = (got || []).filter((x) => Array.isArray(x.rows));
+      saved = M.mergeSaved(saved, found, 0);
+      if (found.length < want.length) rowsProblem = "a picked scan is no longer in the app (deleted on another PC?)";
+    } catch (e) {
+      if (id !== eventId) return;
+      /* asked once: Try again asks again (never on its own, in a loop) */
+      rowsProblem = e.message;
+    }
+    lastBodySig = null;
+    render();
   }
   const sigOf = (list) => list.map((x) => `${x.at}:${x.dbId || ""}`).join();
 
-  /* what Supabase has for this event, merged in; a scan of the newest two
-   * that only this PC has goes up, so the app sees it too */
+  /* what Supabase has for this event, merged in; a scan that only this PC
+   * has goes up, so the app sees it too */
   async function syncSaved(id) {
     let remote;
     try {
@@ -1219,18 +1405,17 @@
     }
     if (id !== eventId || !Array.isArray(remote)) return; /* null: signed out */
     let next = takeRemote(remote);
-    for (const x of next.filter((y) => !y.dbId)) {
+    for (const x of next.filter((y) => !y.dbId && Array.isArray(y.rows))) {
       try {
         const back = await ui.send("saveVgScan", { scan: x, eventKey: trackedKey() });
         if (id !== eventId) return;
-        if (Array.isArray(back)) { remote = back; next = M.mergeSaved(back, next.filter((y) => !y.dbId || back.some((z) => z.at === y.at)), SAVED_CAP); }
+        if (Array.isArray(back)) { remote = back; next = M.mergeSaved(back, next.filter((y) => !y.dbId || back.some((z) => z.at === y.at)), 0); }
       } catch (e) {
         break; /* sent up next time */
       }
     }
     if (sigOf(next) !== sigOf(saved)) {
-      if (diffPick.from && !next.some((x) => x.id === diffPick.from)) diffPick.from = "";
-      if (diffPick.to && diffPick.to !== "now" && !next.some((x) => x.id === diffPick.to)) diffPick.to = "";
+      if (diffPick) diffPick = diffPick.filter((p) => p === "now" || next.some((x) => x.id === p));
       saved = next;
       try { await keepLocal(saved); } catch (e) { /* cosmetic */ }
       lastBodySig = null;
@@ -1238,48 +1423,54 @@
     }
   }
 
-  async function saveScan() {
-    if (scanning || !store.scan || isSaved()) return;
+  /* Save scan. auto: pressed by the drawer itself after a complete scan
+   * (afterScan); then nothing is written on the note here, and what happened
+   * comes back as { text, isError } for the scan's note to carry. */
+  async function saveScan(auto) {
+    if (scanning || !store.scan || isSaved()) return null;
+    const say = (text, isError) => {
+      if (!auto) note(text, isError);
+      return { text, isError: !!isError };
+    };
     const before = saved;
     const snap = M.snapshotOf(store, info, Date.now());
-    const next = M.mergeSaved(saved, [snap], 0);
-    const dropped = Math.max(0, next.length - SAVED_CAP);
-    saved = next.slice(dropped);
+    saved = M.mergeSaved(saved, [snap], 0);
     try {
       await keepLocal(saved);
     } catch (e) {
       saved = before;
-      note(`Not saved: ${e.message}`, true);
-      return;
+      return say(`Not saved: ${e.message}`, true);
     }
-    diffPick = { from: "", to: "" };
+    /* the scan on screen, if it was picked, is now this saved one */
+    if (diffPick) diffPick = diffPick.map((p) => (p === "now" ? snap.id : p));
     lastBodySig = null;
-    const tail = (dropped ? ` The oldest was deleted: only the newest ${SAVED_CAP} are kept.` : "") +
-      (saved.length > 1 ? " Changes shows what moved since the one before." : " Scan and save again later to see what changed.");
+    /* by itself it happens after every scan: no advice, just what was done */
+    const tail = auto ? "" : saved.length > 1 ? " Changes shows what moved since the one before." : " Scan and save again later to see what changed.";
     if (!signedIn()) {
-      note(`Saved on this PC (sign in to see it in the app).${tail}`);
-      return;
+      render();
+      return say(`Saved on this PC (sign in to see it in the app).${tail}`);
     }
-    note(`Saving…`);
+    if (!auto) note(`Saving…`);
+    let out;
     try {
       const remote = await ui.send("saveVgScan", { scan: snap, eventKey: trackedKey() });
       if (Array.isArray(remote)) {
         saved = takeRemote(remote);
         try { await keepLocal(saved); } catch (e) { /* cosmetic */ }
       }
-      note(`Saved, here and in the app.${tail}`);
+      out = say(`Saved, here and in the app.${tail}`);
     } catch (e) {
-      note(`Saved on this PC, but not in the app: ${e.message}`, true);
+      out = say(`Saved on this PC, but not in the app: ${String(e.message).replace(/\.+$/, "")}.`, true);
     }
     lastBodySig = null;
     render();
+    return out;
   }
 
   async function deleteSaved(id) {
     const gone = saved.find((x) => x.id === id);
     saved = saved.filter((x) => x.id !== id);
-    if (diffPick.from === id) diffPick.from = "";
-    if (diffPick.to === id) diffPick.to = "";
+    if (diffPick) diffPick = diffPick.filter((p) => p !== id);
     try {
       await keepLocal(saved);
       if (gone && signedIn()) await ui.send("deleteVgScan", { vgEventId: eventId, at: gone.at });
@@ -1297,7 +1488,7 @@
     const where = signedIn() ? "here, in the app and on your other PCs" : "on this PC";
     if (!confirm(`Delete the ${U.plural(saved.length, "saved scan")} of this event, ${where}?`)) return;
     saved = [];
-    diffPick = { from: "", to: "" };
+    diffPick = null;
     try {
       await keepLocal(saved);
       if (signedIn()) await ui.send("resetVgScans", { vgEventId: eventId });
@@ -1309,22 +1500,33 @@
     render();
   }
 
-  /* the two scans compared: by default the scan on screen (when it is not
-   * saved yet) or the newest saved one, against the saved one before it */
-  function diffSides() {
+  /* The scans compared in Changes, oldest first: the ones picked (two or
+   * more), or by default the scan on screen when it is not saved yet, else
+   * the newest saved one, with the saved one before it.
+   * -> { now (the unsaved scan on screen, or null), ids, list } */
+  function pickedScans() {
     const now = store.scan && !isSaved() ? M.snapshotOf(store, info) : null;
-    const picked = diffPick.to === "now" ? now : saved.find((x) => x.id === diffPick.to) || null;
-    const to = picked || now || saved[saved.length - 1] || null;
-    const older = to ? saved.filter((x) => x.at < to.at) : [];
-    const from = older.find((x) => x.id === diffPick.from) || older[older.length - 1] || null;
-    return { now, to, from, older };
+    const byId = (p) => (p === "now" ? now : saved.find((x) => x.id === p) || null);
+    const ids = diffPick
+      ? diffPick.filter((p) => !!byId(p))
+      : now ? ["now"].concat(saved.slice(-1).map((x) => x.id)) : saved.slice(-2).map((x) => x.id);
+    return { now, ids, list: ids.map(byId).filter(Boolean).sort((a, b) => a.at - b.at) };
+  }
+
+  function togglePick(id) {
+    const ids = pickedScans().ids;
+    diffPick = ids.includes(id) ? ids.filter((p) => p !== id) : ids.concat(id);
+    lastBodySig = null;
+    render();
   }
 
   /* ---------------- the Changes tab ---------------------------------- */
 
   const money = (n, cur) => P.formatMoney(n, cur || "USD");
   const when = (ts) => new Date(ts).toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
-  const scanText = (x) => `${when(x.at)} · ${U.plural(x.rows.filter((r) => !r.sold && r.price > 0).length, "listing")} · ${x.signedIn ? "signed in" : "signed out"}${x.complete ? "" : " · partly read"}`;
+  /* a saved scan listed by Supabase comes without its rows: its count is the one saved with it */
+  const forSaleOf = (x) => (Array.isArray(x.rows) ? x.rows.filter((r) => !r.sold && r.price > 0).length : Number(x.listings) || 0);
+  const scanText = (x) => `${when(x.at)} · ${U.plural(forSaleOf(x), "listing")} · ${x.signedIn ? "signed in" : "signed out"}${x.complete ? "" : " · partly read"}`;
   const qtyText = (r) => (r.qtyMax ? (r.qtyMin && r.qtyMin !== r.qtyMax ? `${r.qtyMin}–${r.qtyMax}` : String(r.qtyMax)) : "?");
   const signed = (n, fmt) => (n > 0 ? "+" : n < 0 ? "−" : "±") + (fmt ? fmt(Math.abs(n)) : String(Math.abs(n)));
   const spanOf = (a, b) => {
@@ -1449,58 +1651,88 @@
     return wrap;
   }
 
+  /* Changes: every scan of the event listed with a box to pick it; two
+   * picked are compared listing by listing (diffBody), three or more side by
+   * side as a timeline (timelineBody). */
   function changesView(tracked) {
     const box = ui.el("div", "dr-diff-view");
-    const { now, to, from, older } = diffSides();
     if (!saved.length) {
       box.append(ui.el("p", "dr-empty", store.scan
-        ? 'Press "Save scan" to keep this scan, here and in the app. Scan and save again later, and this tab shows what changed between the two: new and removed listings, prices that moved, and ticket counts. Only the newest 2 are kept.'
+        ? 'Press "Save scan" to keep this scan, here and in the app (with this PC\'s switch on, every complete scan is saved by itself). Scan and save again later, and this tab shows what changed: new and removed listings, prices that moved, and ticket counts. Every save is kept.'
         : "Nothing saved for this event yet. Scan, then press \"Save scan\"; save again later and this tab shows what changed."));
       return box;
     }
+    const { now, ids, list } = pickedScans();
+    box.append(pickList(now, ids));
 
-    /* which two scans */
-    const pickLine = ui.el("div", "dr-diff-pick");
-    const sel = (options, value, onPick, label) => {
-      const s = ui.el("select");
-      s.setAttribute("aria-label", label);
-      for (const [v, text] of options) {
-        const o = ui.el("option", null, text);
-        o.value = v;
-        o.selected = v === value;
-        s.append(o);
-      }
-      s.addEventListener("change", () => onPick(s.value));
-      return s;
-    };
-    const toOptions = (now ? [["now", `This scan, not saved · ${scanText(now)}`]] : [])
-      .concat(saved.slice().reverse().map((x) => [x.id, scanText(x)]));
-    const toValue = to === now ? "now" : to ? to.id : "";
-    pickLine.append(ui.el("span", "m", "From"));
-    if (older.length) {
-      pickLine.append(sel(older.slice().reverse().map((x) => [x.id, scanText(x)]), from ? from.id : "", (v) => {
-        diffPick.from = v;
-        lastBodySig = null;
-        render();
-      }, "The older scan"));
-    } else pickLine.append(ui.el("b", null, "nothing older"));
-    pickLine.append(ui.el("span", "m", "to"));
-    pickLine.append(sel(toOptions, toValue, (v) => {
-      diffPick = { from: "", to: v };
-      lastBodySig = null;
-      render();
-    }, "The newer scan"));
-    if (from && to) pickLine.append(ui.el("span", "m", `· ${spanOf(from.at, to.at)} apart`));
-    box.append(pickLine);
-
-    if (!from) {
+    if (list.length < 2) {
       box.append(ui.el("p", "note", saved.length === 1 && !now
         ? "One scan saved. Scan again later and save it (or just scan: an unsaved scan is compared too) to see what changed."
-        : "No saved scan is older than this one — pick another."));
-      box.append(savedList());
+        : "Pick two or more scans above to compare them."));
+      box.append(resetLine());
       return box;
     }
+    /* the listings of saved scans this PC does not keep come from Supabase */
+    const missing = list.filter((x) => !Array.isArray(x.rows));
+    if (missing.length) {
+      ensureRows(missing);
+      const p = ui.el("p", "note" + (rowsProblem ? " err" : ""),
+        rowsProblem ? `The picked scans' listings could not be loaded: ${rowsProblem}.`
+          : !signedIn() ? `${U.plural(missing.length, "picked scan")} keep${missing.length === 1 ? "s" : ""} ${missing.length === 1 ? "its" : "their"} listings in the app only: sign in to Seat Tracker to compare ${missing.length === 1 ? "it" : "them"}.`
+            : `Loading the listings of ${U.plural(missing.length, "picked scan")}…`);
+      if (rowsProblem) p.append(" ", ui.button("Try again", "ghost mini", () => { rowsAsked.clear(); rowsProblem = ""; lastBodySig = null; render(); }));
+      box.append(p);
+      box.append(resetLine());
+      return box;
+    }
+    if (list.length === 2) diffBody(box, list[0], list[1], tracked);
+    else timelineBody(box, list, tracked);
+    box.append(resetLine());
+    return box;
+  }
 
+  /* every scan of the event, newest first (the newest 12, or all), each with a box to pick it */
+  const PICK_SHOWN = 12;
+  function pickList(now, ids) {
+    const box = ui.el("div", "dr-saved dr-pick-list");
+    const head = ui.el("div", "dr-pick-head");
+    head.append(ui.el("span", "m", `${U.plural(saved.length, "saved scan")}${signedIn() ? ", here and in the app" : " on this PC"} · ${ids.length} picked — pick two or more to compare`));
+    if (diffPick) head.append(ui.button("Newest two", "ghost mini", () => { diffPick = null; lastBodySig = null; render(); }, "Compare the newest scan with the one before it"));
+    box.append(head);
+    const all = (now ? [now] : []).concat(saved.slice().reverse());
+    for (const x of diffAll ? all : all.slice(0, PICK_SHOWN)) {
+      const id = x === now ? "now" : x.id;
+      const chip = ui.el("div", "dr-saved-chip dr-pick" + (ids.includes(id) ? " on" : ""));
+      const label = ui.el("label");
+      const box2 = document.createElement("input");
+      box2.type = "checkbox";
+      box2.checked = ids.includes(id);
+      box2.addEventListener("change", () => togglePick(id));
+      label.append(box2, ui.el("span", null, `${x === now ? "This scan, not saved · " : ""}${scanText(x)}`));
+      chip.append(label);
+      if (x !== now) {
+        const del = ui.button("×", "ghost mini", () => deleteSaved(x.id), "Delete this saved scan");
+        del.setAttribute("aria-label", `Delete the scan of ${when(x.at)}`);
+        chip.append(del);
+      }
+      box.append(chip);
+    }
+    if (all.length > PICK_SHOWN)
+      box.append(ui.button(diffAll ? "Show the newest only" : `Show all ${all.length}`, "ghost mini", () => { diffAll = !diffAll; lastBodySig = null; render(); }));
+    return box;
+  }
+
+  function resetLine() {
+    const box = ui.el("div", "dr-saved");
+    box.append(ui.button("Reset saved scans", "ghost mini danger", () => resetSaved(),
+      signedIn() ? "Delete every saved scan of this event, here, in the app and on your other PCs" : "Delete every saved scan of this event on this PC"));
+    return box;
+  }
+
+  /* Two scans, listing by listing: what is new, removed, cheaper, dearer,
+   * and whose tickets changed. */
+  function diffBody(box, from, to, tracked) {
+    box.append(ui.el("p", "m dr-diff-span", `From ${scanText(from)} to ${scanText(to)} · ${spanOf(from.at, to.at)} apart`));
     const d = M.diffScans(from, to);
     if (d.warnings.includes("signed")) {
       box.append(ui.el("p", "note err", `One scan was made signed in and the other signed out. viagogo shows every viewer its own prices, so prices can't be compared, and signed out no listing has an ID: everything may look new and removed.`));
@@ -1559,25 +1791,132 @@
     if (view.diffOnly !== false || (view.diffKind || "all") !== "all") sections = sections.filter((s) => d.changes.some((c) => c.k === s.key && test(c)) || ((view.diffKind || "all") === "all" && s.status));
     if (sections.length) box.append(changesTable(d, sections, test));
     else box.append(ui.el("p", "dr-empty", d.changes.length ? "No section has a change of this kind." : "Nothing changed between these two scans."));
-    box.append(savedList());
-    return box;
   }
 
-  /* every saved scan of the event, to drop the ones not needed */
-  function savedList() {
-    const box = ui.el("div", "dr-saved");
-    box.append(ui.el("span", "m", `Saved${signedIn() ? ", here and in the app" : " on this PC"} (${saved.length} of ${SAVED_CAP}${saved.length >= SAVED_CAP ? " — saving again deletes the oldest" : ""}):`));
-    for (const x of saved.slice().reverse()) {
-      const chip = ui.el("span", "dr-saved-chip");
-      chip.append(ui.el("span", null, scanText(x)));
-      const del = ui.button("×", "ghost mini", () => deleteSaved(x.id), "Delete this saved scan");
-      del.setAttribute("aria-label", `Delete the scan of ${when(x.at)}`);
-      chip.append(del);
-      box.append(chip);
+  /* ---------------- three or more scans: the timeline ----------------- *
+   * One row per section, one column per picked scan (oldest on the left):
+   * the cheapest and how many listings, coloured where the cheapest moved
+   * since the column before. Opened, a section lists each of its listings
+   * with its price in every scan ("—" where it was not listed). */
+  function timelineBody(box, list, tracked) {
+    const T = M.compareScans(list);
+    const n = T.scans.length;
+    if (T.warnings.includes("signed"))
+      box.append(ui.el("p", "note err", "Some of these scans were made signed in and some signed out. viagogo shows every viewer its own prices, so prices can't be compared across them, and signed out no listing has an ID."));
+    if (T.warnings.includes("partial"))
+      box.append(ui.el("p", "note", "A scan stopped before the end of the list: a listing missing from it may only be one it did not reach."));
+    box.append(ui.el("p", "m dr-diff-span", `${U.plural(n, "scan")} over ${spanOf(T.scans[0].at, T.scans[n - 1].at)}, oldest on the left`));
+    const kinds = ui.el("div", "dr-qty dr-diff-kinds");
+    kinds.append(ui.checkbox("Only sections that changed", view.diffOnly !== false, (v) => {
+      view.diffOnly = v;
+      saveView();
+      render();
+    }));
+    box.append(kinds);
+    const standsOn = standsHere(T.sections, tracked);
+    if (standsOn) box.append(standChips(T.sections, tracked));
+    let sections = T.sections;
+    if (standsOn) sections = sections.filter((s) => inStand(s.label));
+    if (view.diffOnly !== false) sections = sections.filter((s) => s.changed);
+    box.append(timelineTable(T, sections));
+    if (!sections.length) box.append(ui.el("p", "dr-empty", T.sections.some((s) => s.changed) ? "No section here changed." : "Nothing changed across these scans."));
+  }
+
+  /* a section in one scan: its cheapest, and how many listings */
+  function timelineCell(c, before, cur) {
+    const td = ui.el("td", "n tl");
+    if (!c.listings) {
+      td.textContent = "—";
+      return td;
     }
-    if (saved.length) box.append(ui.button("Reset saved scans", "ghost mini danger", () => resetSaved(),
-      signedIn() ? "Delete every saved scan of this event, here, in the app and on your other PCs" : "Delete every saved scan of this event on this PC"));
-    return box;
+    td.append(ui.el("b", null, money(c.cheapest, cur)), ui.el("small", "m", ` · ${c.listings}`));
+    if (before && before.cheapest !== null && c.cheapest !== before.cheapest) td.classList.add(c.cheapest < before.cheapest ? "down" : "up");
+    td.title = `${U.plural(c.listings, "listing")} · ${U.plural(c.tickets, "ticket")} · cheapest ${money(c.cheapest, cur)}`;
+    return td;
+  }
+
+  function timelineTable(T, sections) {
+    const wrap = ui.el("div", "dr-table-wrap");
+    const t = ui.el("table", "dr-table dr-diff dr-timeline");
+    const cur = ((T.scans[T.scans.length - 1].rows || []).find((r) => r.currency) || {}).currency || "USD";
+    const short = (ts) => new Date(ts).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+    const hr = ui.el("tr");
+    hr.append(ui.el("th", null, "Section"));
+    for (const s of T.scans) {
+      const th = ui.el("th", "n", short(s.at));
+      if (!s.signedIn || !s.complete) th.append(ui.el("small", "m", [s.signedIn ? "" : " signed out", s.complete ? "" : " partly"].join("")));
+      th.title = scanText(s);
+      hr.append(th);
+    }
+    const thead = ui.el("thead");
+    thead.append(hr);
+    const tbody = ui.el("tbody");
+    const whole = ui.el("tr", "tl-total");
+    whole.append(ui.el("td", null, "Whole event"));
+    T.cols.forEach((c, i) => whole.append(timelineCell(c, i ? T.cols[i - 1] : null, cur)));
+    const steps = ui.el("tr", "tl-steps");
+    steps.append(ui.el("td", "m", "Since the scan before"));
+    T.scans.forEach((s, i) => {
+      const st = i ? T.steps[i - 1] : null;
+      const td = ui.el("td", "n m", st ? `+${st.added} −${st.removed} ↓${st.down} ↑${st.up}` : "—");
+      if (st) td.title = `${st.added} new, ${st.removed} removed (sold or taken off), ${st.down} cheaper, ${st.up} dearer`;
+      steps.append(td);
+    });
+    tbody.append(whole, steps);
+    for (const s of sections) {
+      const key = "t:" + s.key;
+      const open = diffOpen.has(key);
+      const tr = ui.el("tr", "sec" + (open ? " open" : "") + (s.status ? " st-" + s.status : ""));
+      tr.tabIndex = 0;
+      const first = ui.el("td");
+      first.append(ui.el("b", null, s.label || s.key));
+      if (s.status === "new") first.append(ui.el("small", "badge new", "new on viagogo"));
+      else if (s.status === "gone") first.append(ui.el("small", "badge gone", "nothing left"));
+      tr.append(first);
+      s.cols.forEach((c, i) => tr.append(timelineCell(c, i ? s.cols[i - 1] : null, cur)));
+      const toggle = () => {
+        if (diffOpen.has(key)) diffOpen.delete(key);
+        else diffOpen.add(key);
+        lastBodySig = null;
+        render();
+      };
+      tr.addEventListener("click", toggle);
+      tr.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); } });
+      tbody.append(tr);
+      if (!open) continue;
+      /* each listing of the section, in every scan */
+      const dtr = ui.el("tr", "dr-detail");
+      const td = ui.el("td");
+      td.colSpan = T.scans.length + 1;
+      const sub = ui.el("table", "dr-tl-tracks");
+      for (const k of T.tracks.filter((x) => x.key === s.key)) {
+        const seen = k.cells.filter(Boolean);
+        const r = seen[seen.length - 1];
+        const row = ui.el("tr", (k.changed ? "" : "same") + (r.mine ? " mine" : ""));
+        const what = [r.mine ? "yours" : "", r.row ? `Row ${r.row}` : "", `${qtyText(r)} ${r.qtyMax === 1 ? "ticket" : "tickets"}`, ...(r.features || [])].filter(Boolean).join(" · ");
+        const d = ui.el("td", "m", what + (k.how === "look" ? " · matched by look" : ""));
+        if (!r.anon && r.id) d.title = `listing ${r.id}`;
+        row.append(d);
+        k.cells.forEach((c, i) => {
+          const cell = ui.el("td", "n");
+          const before = k.cells.slice(0, i).reverse().find(Boolean);
+          if (!c) cell.textContent = before ? "gone" : "—";
+          else {
+            cell.textContent = money(c.price, cur);
+            if (before && before.price !== c.price) cell.classList.add(c.price < before.price ? "down" : "up");
+            if (before && qtyText(before) !== qtyText(c)) cell.append(ui.el("small", "m", ` · ${qtyText(c)}`));
+          }
+          row.append(cell);
+        });
+        sub.append(row);
+      }
+      td.append(sub);
+      dtr.append(td);
+      tbody.append(dtr);
+    }
+    t.append(thead, tbody);
+    wrap.append(t);
+    return wrap;
   }
 
   /* ---------------- the Last sales tab -------------------------------- *
@@ -1721,7 +2060,9 @@
       return `Scanning · "Show more" pressed ${U.plural(scanning.pages, "time")} · ${f ? `${f.shown} of ${f.total}` : U.plural(scanning.rows, "listing")} loaded`;
     }
     if (!t.sections)
-      return "Nothing scanned yet — remove viagogo's filters, then press Scan.";
+      return state && state.settings && state.settings.vgAutoScan !== false
+        ? "Nothing scanned yet — it scans by itself once viagogo's filters are off."
+        : "Nothing scanned yet — remove viagogo's filters, then press Scan.";
     const partly = store.scan && !store.scan.complete ? " · partly read" : "";
     return `${U.plural(t.sections, "section")} · ${U.plural(t.listings, "listing")} · ${U.plural(t.tickets, "ticket")} · yours in ${t.withMine} · read ${U.ago(t.oldest)}${partly}`;
   }
@@ -2111,7 +2452,7 @@
   }
 
   /* Nothing about the team is ever sent on its own: this button is the only
-   * way a message leaves this tab. */
+   * way a message to teammates leaves this tab. */
   function tellTeam(s, tracked, team, who) {
     const acts = ui.el("div", "dr-acts");
     const mates = ((state && state.team) || []).filter((x) => !x.me);
@@ -2738,8 +3079,10 @@
       view.stands,
       view.diffKind,
       view.diffOnly,
-      saved.map((x) => x.id),
+      saved.map((x) => x.id + (Array.isArray(x.rows) ? "+" : "")),
       diffPick,
+      diffAll,
+      rowsProblem,
       [...diffOpen],
       priceBusy,
       store.scan ? store.scan.at : 0,
@@ -3013,6 +3356,7 @@
     if (!ui.alive()) return shutdown();
     if (location.href === lastHref) return;
     lastHref = location.href;
+    hrefSince = Date.now();
     if (!VG.isEventPage(location)) {
       unmount();
       eventId = "";
@@ -3051,7 +3395,12 @@
     } catch (e) {
       /* extension context gone */
     }
-    timer = setInterval(follow, 1000);
+    /* every second: the address (viagogo moves between events and filters
+     * without loading a page), then whether a scan can start by itself */
+    timer = setInterval(() => {
+      follow();
+      maybeAutoScan();
+    }, 1000);
     /* a handed-over scan expires on its own: redraw so it leaves on time */
     setInterval(() => { if (!stopped && state && (state.compares || []).length) render(); }, 60000);
     window.addEventListener("popstate", () => setTimeout(follow, 50));

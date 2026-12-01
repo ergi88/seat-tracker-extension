@@ -611,6 +611,7 @@
       const kind = a.querySelector('.ensemble_listingCard__kindLabel');
       const all = textOf(a);
       const left = /only\s+(\d+)\s+left/i.exec(all);
+      const off = discountOf(a);
       out.push({
         id, index: Number(a.getAttribute('data-index')) || 0, sprite, zone, section, row,
         price: price ? price.amount : null, currency: price ? price.currency || '' : '',
@@ -622,10 +623,74 @@
         left: left ? Number(left[1]) : null,
         mine: !!kind && isMineLabel(textOf(kind)),
         anon: !a.hasAttribute('data-listing-id'),
-        sold: a.getAttribute('data-is-sold') === '1'
+        sold: a.getAttribute('data-is-sold') === '1',
+        /* as the card shows them: the "-41%" badge and its number, and the raw
+         * "1 - 6 tickets together" (kept for the team's market scans) */
+        off: off ? off.text : '',
+        offPct: off ? off.pct : null,
+        qtyText
       });
     }
     return out;
+  }
+
+  /* The "-41%" badge beside the price (a bare span in the card's right side,
+   * as captured 2026-11): the smallest piece of the card whose whole text is
+   * a percentage off. -> { text, pct } | null */
+  const DISCOUNT = /^[-−–]\s?(\d{1,3})\s?%$/;
+  function discountOf(card) {
+    const side = card.querySelector('.ensemble_listingCard__contentRight') || card;
+    for (const el of side.querySelectorAll('*')) {
+      if (el.children.length) continue;
+      const t = textOf(el);
+      const m = DISCOUNT.exec(t);
+      if (m) return { text: t, pct: Number(m[1]) };
+    }
+    return null;
+  }
+
+  /* ---------------- viagogo's filters, from the page's address --------
+   * As the owner checked them on 2026-11-30 (docs/plans/market-scans.md,
+   * step 0): ?quantity=2, a section picked (sections, ticketClasses), rows,
+   * estimatedFees=true (prices with fees: other numbers), instantDelivery=true
+   * and listingNotes=<feature ids>; seats, seatTypes and listingQty from the
+   * capture of 2026-09-17. The clean page is quantity=0 with the rest empty.
+   * lt and lg are the viewer's location: never kept anywhere. */
+  /* a list of picks: any value is a filter */
+  const LIST_FILTERS = ['sections', 'ticketClasses', 'rows', 'seats', 'seatTypes', 'listingQty', 'listingNotes'];
+  /* a switch: on unless false or 0 (quantity: 0 is "any") */
+  const FILTER_KEYS = ['quantity', 'estimatedFees', 'instantDelivery'].concat(LIST_FILTERS);
+  const FILTER_LIKE = /price|instant|feature/i;
+  const VIEWER_KEYS = /^(?:lt|lg)$/i;
+  const queryOf = loc => {
+    const s = typeof loc === 'string' ? loc : String((loc && loc.search) || '');
+    const q = s.includes('?') ? s.slice(s.indexOf('?') + 1) : s;
+    return q.split('#')[0];
+  };
+  const decodePart = p => { try { return decodeURIComponent(p.replace(/\+/g, ' ')); } catch (e) { return p; } };
+
+  /* the viagogo filters on in this address -> [{ key, value }], [] when none */
+  function listFilters(loc) {
+    const out = [];
+    for (const part of queryOf(loc).split('&')) {
+      if (!part) continue;
+      const at = part.indexOf('=');
+      const key = decodePart(at < 0 ? part : part.slice(0, at)).trim();
+      const value = decodePart(at < 0 ? '' : part.slice(at + 1)).trim();
+      if (!value || VIEWER_KEYS.test(key)) continue;
+      if (!FILTER_KEYS.includes(key) && !FILTER_LIKE.test(key)) continue;
+      if (!LIST_FILTERS.includes(key) && /^(?:false|0)$/i.test(value)) continue;
+      out.push({ key, value });
+    }
+    return out;
+  }
+
+  /* the address's query string without the viewer's location (lt, lg);
+   * everything else exactly as it was. '?a=1&b=' or '' */
+  function cleanQuery(search) {
+    const kept = queryOf(search).split('&')
+      .filter(part => part && !VIEWER_KEYS.test(decodePart(part.split('=')[0]).trim()));
+    return kept.length ? '?' + kept.join('&') : '';
   }
 
   /* "Show more": the only pagination; it leaves the page when everything is loaded */
@@ -790,6 +855,7 @@
   SK.viagogo = {
     listingDiffs, worstDiff, lastChange,
     isEventPage, eventIdOf, selectedSectionOf, sectionUrl, readEventInfo, readSections, readRows, isMineLabel, rowCount, firstRowSig, showMoreButton, listFooter,
+    listFilters, cleanQuery,
     isListingsPage, isPricePage, readListingCards, parseListingCard, listingStatus, LISTING_STATUSES,
     paginationOf, currentPage, arrowDead, sweepUrl, sweepReady, SWEEP_TABS,
     isConfirmedPage, readListings, parseCard, parseDetails, readSellDetails, parseWhen, titleWords,
