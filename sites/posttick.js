@@ -179,32 +179,49 @@
     throw lastErr || new Error('seats.io chart not found');
   }
 
-  /* [{ label, rows: [{ label, seats: [{ label, x, y, cat, id }] }] }] */
+  /* [{ label, rows: [{ label, seats: [{ label, x, y, cat, id }] }] }]
+   * A seat's x/y in the drawing is measured from its own section's corner
+   * (topLeft); it is placed on the whole chart here.
+   * One section can be drawn in more than one piece under one name: in
+   * Düsseldorf each side bench ("Sperrsitz links", "Sperrsitz rechts") is two
+   * pieces, seats 91-116 above the aisle and 1-90 below. seats.io names the
+   * seats by the section's name alone ("Sperrsitz links-Sperrsitz links-80"),
+   * so the pieces are one sector: they are merged in the order drawn, and on
+   * the whole chart the bench still runs end to end. */
   function buildLayout(drawing) {
-    const out = [];
+    const byLabel = new Map();
     for (const sec of (drawing && drawing.subChart && drawing.subChart.sections) || []) {
+      const ox = Number(sec.topLeft && sec.topLeft.x) || 0;
+      const oy = Number(sec.topLeft && sec.topLeft.y) || 0;
       const rows = [];
       for (const row of (sec.subChart && sec.subChart.rows) || []) {
         const seats = (row.seats || []).map(s => ({
-          label: String(s.label), x: Number(s.x), y: Number(s.y),
+          label: String(s.label), x: Number(s.x) + ox, y: Number(s.y) + oy,
           cat: s.categoryKey === null || s.categoryKey === undefined ? sec.categoryKey : s.categoryKey,
           id: `${sec.label}-${row.label}-${s.label}`
         }));
         if (seats.length) rows.push({ label: String(row.label), seats });
       }
-      if (rows.length) out.push({ label: sec.label, rows });
+      if (!rows.length) continue;
+      const had = byLabel.get(sec.label);
+      if (had) had.rows.push(...rows);
+      else byLabel.set(sec.label, { label: sec.label, rows });
     }
-    return out;
+    return [...byLabel.values()];
   }
+
+  /* what buildLayout returns; a layout cached in an older shape (before the
+   * pieces of one section were merged) is built again */
+  const LAYOUT_SHAPE = 2;
 
   /* the drawing only changes when seats.io publishes a new version */
   async function layoutFor(ctx, x, info) {
     const drawingVersion = info.drawingVersion;
     const cached = await ctx.cacheGet('layout');
-    if (cached && cached.version === drawingVersion && cached.chartKey === x.chartKey && cached.sectors) return cached.sectors;
+    if (cached && cached.shape === LAYOUT_SHAPE && cached.version === drawingVersion && cached.chartKey === x.chartKey && cached.sectors) return cached.sectors;
     const drawing = await fetchSeatsio(ctx, `charts/${x.chartKey}/published/${drawingVersion}`, x, formatOf(info));
     const sectors = buildLayout(drawing);
-    await ctx.cacheSet('layout', { version: drawingVersion, chartKey: x.chartKey, sectors });
+    await ctx.cacheSet('layout', { shape: LAYOUT_SHAPE, version: drawingVersion, chartKey: x.chartKey, sectors });
     return sectors;
   }
 

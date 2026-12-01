@@ -780,7 +780,13 @@ Phone setup: install the **ntfy** app, subscribe to a long, hard-to-guess topic,
   last good scan is kept. Don't scan while you're mid-checkout on eBileta in the same browser.
 - **Posttick prices** come from a checked price table for the Max Amini Tirana show and from each event
   page for other shows, in the currency the page sells in (its schema.org `priceCurrency`): euro in
-  Tirana, dollars for Max Amini in Istanbul. The buy price and the face values carry that currency.
+  Tirana and Düsseldorf, dollars for Max Amini in Istanbul. The buy price and the face values carry
+  that currency.
+- **Posttick sections drawn in pieces.** A section can be drawn as more than one piece under one name:
+  in Düsseldorf (Mitsubishi Electric Halle, 04.01.2027) each side bench, **Sperrsitz links** and
+  **Sperrsitz rechts**, is two pieces (seats 91–116 and 1–90 on the left). The pieces are one sector,
+  scanned whole, and the bench runs end to end, so seats together are found across both. A layout
+  read before 7.13.1 is read again once.
 - **Posttick dates.** The older pages put the day and time in the title, day first
   (`11.12.2026 - 7:00 PM`); the newer ones only the day, month first (`12/15/2026`). So the start is read
   from the page itself (its schema.org `startDate`, on the venue's clock) and saved as the event's date.

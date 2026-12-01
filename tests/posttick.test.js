@@ -122,7 +122,7 @@ function fakeCtx(pages) {
     cacheSet: async (name, value) => { cache[name] = value; }
   };
   cache.layout = {
-    version: 370, chartKey: 'chart-1',
+    shape: 2, version: 370, chartKey: 'chart-1',
     sectors: [{ label: 'VIP A', rows: [{ label: '1', seats: [{ label: '1', x: 0, y: 0, cat: 1, id: 'VIP A-1-1' }] }] }]
   };
   return ctx;
@@ -180,6 +180,107 @@ test('the Tirana show keeps its checked euro table', async () => {
   assert.equal(got.extra.path, 'c');
   assert.equal(got.extra.currency, '€');
   assert.equal(got.cats['1'].price, 182);
+});
+
+/* ---------------- Düsseldorf, 04.01.2027 ------------------------------ */
+
+const DUESSELDORF = 'https://posttick.com/events/c/abstraction_media/2027_01_04_max_amini_mitsubishi_duesseldorf/en';
+
+test('Düsseldorf: its link, and 01/04/2027 is 4 January at the time the page states', () => {
+  assert.equal(site.eventFromUrl(DUESSELDORF), 'abstraction_media/2027_01_04_max_amini_mitsubishi_duesseldorf');
+  assert.deepEqual(site.extraFromUrl(DUESSELDORF), { path: 'events/c' });
+  const page = PT.parsePage(`<title>Max Amini - 01/04/2027 7:00 PM - Düsseldorf - Germany - posttick.com</title>
+    <script type="application/ld+json">{"startDate":"2027-01-04T19:00:00+01:00","doorTime":"2027-01-04T17:30:00+01:00",
+    "offers":{"priceCurrency":"EUR"}}</script><script>seatsio.SeatingChart({ workspaceKey: "${WS}", event: "${EV}",
+    pricing: { prices: [{ "category": "Roast Free", "price": 400 }, { "category": "CAT 10", "price": 30 }] } })</script>`);
+  assert.equal(page.title, 'Max Amini - 01/04/2027 7:00 PM - Düsseldorf - Germany');
+  assert.equal(page.date, '2027-01-04 19:00');
+  assert.equal(page.currency, '€');
+  assert.equal(page.workspaceKey, WS);
+  assert.deepEqual(page.prices, { 'Roast Free': 400, 'CAT 10': 30 });
+  /* the title alone reads both ways; the page's own date wins */
+  assert.deepEqual(SK.util.splitEventTitle(page.title, { date: page.date }),
+    { name: 'Max Amini', date: '2027-01-04', time: '19:00', venue: 'Düsseldorf, Germany' });
+});
+
+/* each side bench is drawn as two pieces under one name; a seat's x/y is
+ * measured from its own piece's corner, as seats.io sends them */
+const BENCH = {
+  subChart: {
+    sections: [
+      { label: 'Block A', topLeft: { x: 731, y: 624 }, categoryKey: 1,
+        subChart: { rows: [{ label: '1', seats: [{ label: '1', x: 10, y: 10 }, { label: '2', x: 30, y: 10, categoryKey: 2 }] }] } },
+      /* the lower piece: seats 1-90, top to bottom 3, 2, 1 here */
+      { label: 'Sperrsitz links', topLeft: { x: 307.77, y: 601.65 },
+        subChart: { rows: [{ label: 'Sperrsitz links', seats: [
+          { label: '3', x: 14, y: 30, categoryKey: 12 }, { label: '2', x: 14, y: 52, categoryKey: 12 }, { label: '1', x: 14, y: 74, categoryKey: 12 }] }] } },
+      { label: 'Block B', topLeft: { x: 1343, y: 624 }, subChart: { rows: [] } },
+      /* the upper piece, drawn last: seats 91-116, here 5 and 4 */
+      { label: 'Sperrsitz links', topLeft: { x: 307.46, y: 2.55 },
+        subChart: { rows: [{ label: 'Sperrsitz links', seats: [
+          { label: '5', x: 14, y: 540, categoryKey: 11 }, { label: '4', x: 14, y: 562, categoryKey: 11 }] }] } }
+    ]
+  }
+};
+
+test('Düsseldorf: a section drawn in two pieces is one sector, with every seat on the whole chart', () => {
+  const layout = PT.buildLayout(BENCH);
+  assert.deepEqual(layout.map(s => s.label), ['Block A', 'Sperrsitz links'], 'one sector per name; an empty section is none');
+  const bench = layout[1];
+  const seats = bench.rows.flatMap(r => r.seats);
+  assert.deepEqual(seats.map(s => s.label), ['3', '2', '1', '5', '4']);
+  /* the ids are the chart's own labels, the same for both pieces */
+  assert.deepEqual(seats.map(s => s.id), ['3', '2', '1', '5', '4'].map(n => `Sperrsitz links-Sperrsitz links-${n}`));
+  assert.deepEqual([seats[0].x, seats[0].y], [307.77 + 14, 601.65 + 30]);
+  assert.deepEqual([seats[3].x, seats[3].y], [307.46 + 14, 2.55 + 540]);
+  assert.deepEqual(layout[0].rows[0].seats.map(s => [s.x, s.y, s.cat]), [[741, 634, 1], [761, 634, 2]]);
+});
+
+test('Düsseldorf: the merged bench runs end to end, so seats together are found across both pieces', () => {
+  const bench = PT.buildLayout(BENCH)[1];
+  const seats = bench.rows.flatMap(r => r.seats.map(s => ({ row: r.label, label: s.label, x: s.x, y: s.y, free: true, cat: s.cat, id: s.id })));
+  const scan = SK.rules.packScan('Sperrsitz links', seats, site.rowOrder);
+  assert.equal(scan.rows.length, 1);
+  assert.equal(scan.total, 5);
+  assert.equal(scan.available, 5);
+  /* top to bottom: 5, 4 above the aisle, then 3, 2, 1 */
+  assert.deepEqual(scan.rows[0].s.map(p => p[0]), ['5', '4', '3', '2', '1']);
+  assert.deepEqual(scan.cats, { 11: { total: 2, avail: 2 }, 12: { total: 3, avail: 3 } });
+});
+
+/* seats.io's format 0: every byte shifted by a hash of the chart key */
+function encode0(obj, key) {
+  let h = 0;
+  for (let i = 0; i < key.length; i++) h = (29 * h % 10007 + key.charCodeAt(i)) % 10007;
+  return Uint8Array.from(Buffer.from(JSON.stringify(obj)), b => (b + (h & 63)) & 0xff).buffer;
+}
+
+test('Düsseldorf: a layout cached before the pieces were merged is built again, once', async () => {
+  const cache = {
+    layout: { version: 663, chartKey: 'chart-d', sectors: [{ label: 'Sperrsitz links', rows: [] }, { label: 'Sperrsitz links', rows: [] }] }
+  };
+  const asked = [];
+  const ctx = {
+    net: {
+      async text() { return `<title>Max Amini - posttick.com</title><script>seatsio.SeatingChart({ workspaceKey: "${WS}", event: "${EV}" })</script>`; },
+      async json() { return { chartKey: 'chart-d', drawingVersion: 663, format: 0, channels: [], forSaleConfigsPerEvent: {}, categories: [] }; },
+      async buffer(url) { asked.push(url); return encode0(BENCH, 'chart-d'); }
+    },
+    cacheGet: async name => cache[name],
+    cacheSet: async (name, value) => { cache[name] = value; }
+  };
+  const ev = { siteId: 'abstraction_media/2027_01_04_max_amini_mitsubishi_duesseldorf', extra: site.extraFromUrl(DUESSELDORF) };
+  const got = await site.loadEvent(ev, ctx);
+  assert.equal(asked.length, 1);
+  assert.match(asked[0], /\/charts\/chart-d\/published\/663\/format\/0$/);
+  assert.deepEqual(got.sectors, [
+    { id: 'Block A', code: 'A', name: 'Block A', meta: { seats: 2 } },
+    { id: 'Sperrsitz links', code: 'Sperrsitz links', name: 'Sperrsitz links', meta: { seats: 5 } }
+  ]);
+  assert.equal(cache.layout.shape, 2);
+  /* the next load reads it from the cache */
+  await site.loadEvent(Object.assign({}, ev, { extra: got.extra }), ctx);
+  assert.equal(asked.length, 1);
 });
 
 test('the buy price is in the currency the event sells in', () => {
