@@ -601,6 +601,40 @@ ok(lastSales.join() === ['-:N207:-:120', '-:N207:-:120', '161613530:N207:1451462
 await db.exec(SCHEMA);
 ok((await db.query('select count(*)::int n from public.vg_last_sales')).rows[0].n === 9, 'running schema.sql again removes nothing more');
 
+console.log('\n== viagogo last sales: kept in dollars, one row per sale whoever read it (2026-12-02)');
+/* the team's rate that day: 82 lek a dollar */
+await db.query(`insert into public.fx_rates (day, lek_per, source) values ('2026-12-01', '{"USD": 82, "EUR": 95.6}', 'test')`);
+const read = (ev, at, section, tickets, price, currency, listing) => as(A, `insert into public.vg_last_sales
+  (vg_key, vg_event_id, title, section, tickets, price, currency, listing_id, first_seen, last_seen)
+  values ('x', $1, 'x', $2, $3, $4, $5, $6, $7, $7)`, [ev, section, tickets, price, currency, listing, at]);
+/* Max Amini, as the screenshots showed it: viagogo's answer "BLOCK E", a sell page's toast "E" */
+await read('161700018', '2026-12-01T17:39:00Z', 'BLOCK E', 2, 116.93, 'USD', '14600000001');
+await read('161700018', '2026-12-01T18:39:00Z', 'E', 2, 116.93, 'USD', '');
+await read('161700018', '2026-12-01T18:58:00Z', 'BLOCK E', 2, 116.93, 'USD', '14600000001');
+await read('161700018', '2026-12-01T20:43:00Z', 'BLOCK E', 2, 65.98, 'USD', '14600000002');
+await read('161700018', '2026-12-01T22:51:00Z', 'E', 2, 65.98, 'USD', '');
+await read('161700018', '2026-12-01T23:14:00Z', 'BLOCK E', 2, 65.98, 'USD', '14600000002');
+/* a sale read in lek first, then in dollars by a toast and by the scan */
+await read('161700018', '2026-12-01T23:38:00Z', 'BLOCK E', 2, 8722, 'ALL', '14600000003');
+await read('161700018', '2026-12-01T23:53:00Z', 'E', 2, 106.35, 'USD', '');
+await read('161700018', '2026-12-01T23:59:00Z', 'BLOCK E', 2, 106.35, 'USD', '14600000003');
+await read('161700018', '2026-12-02T00:10:00Z', 'BLOCK B', 2, 196.08, 'USD', '14600000004');
+/* Backstreet Boys: one listing, dollars and lek taking turns */
+await read('161700099', '2026-12-01T20:34:00Z', '201', 6, 2937.08, 'USD', '14600000005');
+await read('161700099', '2026-12-01T20:58:00Z', '201', 6, 240867, 'ALL', '14600000005');
+await read('161700099', '2026-12-01T21:15:00Z', '201', 6, 2937.08, 'USD', '14600000005');
+await db.exec(SCHEMA);
+const kept = (await as(B, `select vg_event_id, section, listing_id, price, currency from public.vg_last_sales
+  where vg_event_id in ('161700018', '161700099') order by vg_event_id, first_seen`)).rows
+  .map(r => `${r.vg_event_id}:${r.section}:${r.listing_id || '-'}:${Number(r.price)} ${r.currency}`);
+ok(kept.join() === ['161700018:BLOCK E:14600000001:116.93 USD', '161700018:BLOCK E:14600000002:65.98 USD', '161700018:BLOCK E:14600000003:106.37 USD',
+  '161700018:BLOCK B:14600000004:196.08 USD', '161700099:201:14600000005:2937.08 USD'].join(),
+  'one row per sale whoever read it, and the lek one in dollars at the day\'s rate', kept);
+ok((await db.query(`select count(*)::int n from public.vg_last_sales where currency not in ('USD', '')`)).rows[0].n === 0, 'no last sale left in another currency');
+await db.exec(SCHEMA);
+ok((await db.query('select count(*)::int n from public.vg_last_sales')).rows[0].n === 14, 'running schema.sql again changes nothing more');
+await db.query(`delete from public.fx_rates where day = '2026-12-01'`);
+
 console.log('\n== shared tickets: teammates who buy together');
 await as(A, `insert into public.buy_accounts (id, user_id, email) values ('accs', $1, 'shared@example.com')`, [A]);
 await as(A, `insert into public.purchases (id, user_id, account_id, event_key, qty, price, spent_all) values ('ps1', $1, 'accs', 'ebileta:2153', 5, 3000, 15000)`, [A]);
@@ -738,6 +772,56 @@ const sx = (await as(X, 'select public.sync_status() s')).rows[0].s;
 ok(sa.member === true && /\|1$/.test(sa.listings) && sb.listings === '|0' && /\|1$/.test(sb.teamPrices) && /\|1$/.test(sb.fx),
   'each person counts only their own listings; team prices and rates for everyone', { ergi: sa.listings, aldo: sb.listings });
 ok(sx.member === false && sx.events === '|0' && sx.teamPrices === '|0', 'a stranger\'s status shows nothing', sx);
+
+console.log('\n== required updates: an outdated extension counts for nothing (2026-12-02)');
+/* a request the way PostgREST makes it: its headers in request.headers (client null = no X-Client-Info) */
+async function asClient(uid, client, sql, params) {
+  return db.transaction(async tx => {
+    await tx.exec('set local role authenticated');
+    await tx.query(`select set_config('request.jwt.claim.sub', $1, true)`, [uid]);
+    const headers = Object.assign({ accept: 'application/json' }, client === null ? {} : { 'x-client-info': client });
+    await tx.query(`select set_config('request.headers', $1, true)`, [JSON.stringify(headers)]);
+    return tx.query(sql, params || []);
+  });
+}
+const failsAs = async (uid, client, sql) => { try { await asClient(uid, client, sql); return null; } catch (e) { return e; } };
+const OLD = null;                                        // an extension from before 7.13.3: it says nothing
+const extV = v => `seat-tracker-extension/${v}`;
+const APP = 'supabase-js/2.117.3; runtime=web';          // what the phone app's supabase-js says
+const teamBefore = (await db.query('select data from public.team_settings where id = 1')).rows[0].data;
+const shareUpdate = (version, minsAgo) => db.query(`update public.team_settings set data = jsonb_set(data, '{update}', $1::jsonb) where id = 1`,
+  [JSON.stringify({ version, url: 'https://example.com/seat-tracker.zip', note: '', at: Date.now() - minsAgo * 60000, by: 'Ergi' })]);
+const isMember = async client => (await asClient(A, client, 'select public.is_member() m')).rows[0].m;
+const eventsSeen = async client => (await asClient(A, client, 'select count(*)::int n from public.events')).rows[0].n;
+
+ok(await isMember(OLD) && await isMember(extV('7.13.3')) && await isMember(APP), 'no update shared: every client counts');
+await shareUpdate('7.13.0', 60);
+ok(await isMember(OLD), 'an update from before 7.13.3: an extension that says nothing is not judged by it');
+await shareUpdate('7.13.3', 5);
+ok(await isMember(OLD) && await isMember(extV('7.13.2')), 'shared 5 minutes ago: not required yet (10 minutes to fetch the link)');
+await shareUpdate('7.13.3', 11);
+ok(!(await isMember(OLD)), 'shared 11 minutes ago: an extension from before 7.13.3 counts as no member');
+ok(!(await isMember(extV('7.13.2'))), 'nor an older one that says its version');
+ok(await isMember(extV('7.13.3')) && await isMember(extV('7.14.0')), 'the required version and newer are fine');
+ok(await isMember(APP), 'the phone app is never refused');
+ok((await as(A, 'select public.is_member() m')).rows[0].m === true, 'nor a request with no headers (SQL editor, scheduled clean-up, storage)');
+ok(await eventsSeen(OLD) === 0 && await eventsSeen(extV('7.13.3')) > 0, 'an outdated extension reads nothing; an up-to-date one reads the team\'s events');
+const write = await failsAs(A, OLD, `insert into public.events (key, site, site_id) values ('efinity:1', 'efinity', '1')`);
+ok(write && /row-level security/.test(write.message), 'and it cannot write', write && write.message);
+const told = await failsAs(A, extV('7.13.2'), 'select public.sync_status() s');
+ok(told && /\(7\.13\.2\) is out of date: the team requires 7\.13\.3 or newer/.test(told.message) && /seat-tracker\.zip/.test(told.message),
+  'its sync status tells it to update, with the link', told && told.message);
+const oldTold = await failsAs(A, OLD, 'select public.sync_status() s');
+ok(oldTold && /an older version/.test(oldTold.message) && oldTold.hint === 'update_required' && JSON.parse(oldTold.detail).version === '7.13.3',
+  'hint update_required, and the update as JSON in the detail', oldTold && { message: oldTold.message, hint: oldTold.hint, detail: oldTold.detail });
+const fresh = (await asClient(A, extV('7.13.3'), 'select public.sync_status() s')).rows[0].s;
+ok(fresh.member === true && fresh.update && fresh.update.version === '7.13.3', 'an up-to-date extension is a member and sees the required update', fresh.update);
+ok((await asClient(A, APP, 'select public.sync_status() s')).rows[0].s.member === true, 'the app syncs as always');
+await shareUpdate('7.13.10', 11);
+ok(!(await isMember(extV('7.13.9'))) && await isMember(extV('7.13.10')), 'versions compare part by part: 7.13.9 is older than 7.13.10');
+ok(!(await isMember('seat-tracker-extension/x')), 'a version it cannot read counts as old');
+await db.query('update public.team_settings set data = $1::jsonb where id = 1', [JSON.stringify(teamBefore)]);
+ok(await isMember(OLD), 'the link taken back: every PC counts again');
 
 console.log('\n== cascades');
 await as(A, `insert into public.scans (event_key, sector_id, scan) values ('ebileta:2153', '1637', '{}')`);

@@ -1695,8 +1695,49 @@
     return meta && meta.lastError && meta.lastErrorAt && Date.now() - meta.lastErrorAt < 15 * 60000 ? meta.lastError : '';
   }
 
+  /* ---------------- a required update ------------------------------ */
+
+  /* The team requires a newer Seat Tracker and the database refuses this one
+   * (core/update.js, background.js noteUpdateRequired) -> what it said | null.
+   * Only while this PC still runs the version that was refused. */
+  function updateRequiredOf(st) {
+    const u = st && st.update;
+    return u && u.blocked ? u.blocked : null;
+  }
+
+  /* the Update required card: on its own in the popup, instead of the panel in a sidebar */
+  function updateRequiredCard(info, ctx) {
+    if (!info) return null;
+    const box = el('div', 'upreq');
+    box.setAttribute('role', 'alert');
+    box.append(el('b', 'upreq-head', 'Update required'),
+      el('p', null, `The team requires Seat Tracker ${info.version || 'a newer version'}; this PC runs ${info.have}. Until it is updated, this PC does nothing for the team: no scans, no alerts, nothing saved.`));
+    if (info.note) box.append(el('p', 'upreq-note', info.note));
+    const steps = el('ol', 'upreq-steps');
+    for (const t of [info.url ? 'Download the zip (Download below).' : 'Get the new zip from whoever shared it.',
+      'Unzip it and copy its files over your old Seat Tracker folder (the same folder, so Chrome keeps your sign-in).',
+      'Press Reload Seat Tracker below.']) steps.append(el('li', null, t));
+    box.append(steps);
+    const acts = el('div', 'row-acts');
+    /* the popup opens a tab; a page's sidebar has no chrome.tabs */
+    const open = url => (root.chrome && root.chrome.tabs && root.chrome.tabs.create ? root.chrome.tabs.create({ url }) : window.open(url, '_blank', 'noopener'));
+    if (info.url) acts.append(button(`Download ${info.version}`, 'mini primary', () => open(info.url), info.url));
+    acts.append(button('Reload Seat Tracker', 'mini', async function () {
+      this.disabled = true;
+      await send('reloadExtension').catch(() => {});
+    }, 'Restart the extension from its folder, after the new files are in it'));
+    const again = button('Check again', 'mini', () => busy(again, async () => {
+      await send('syncNow');
+      if (ctx && ctx.refresh) await ctx.refresh(true);
+    }, ctx), 'Ask the server again (after the link was taken back, for one)');
+    acts.append(again);
+    box.append(acts);
+    return box;
+  }
+
   SK.ui = {
     alive, requestMatches, searchInput, matchSectors, connectionNote, retrySync, recentError, profitChip, moneyBox, calculator, priceCalculator, teamLine, messageBox,
+    updateRequiredOf, updateRequiredCard,
     el, send, applyTheme, typingIn, statusClass, eventOf, siteOf, sectorIn,
     button, dot, labelled, checkbox, numberInput, textInput, segmented, busy,
     helpButton, openHelp, priceChips, fieldBox, sectorPicker, requestCard, requestList, addForm, sectorCard, sectorLabel, sectorHintText,

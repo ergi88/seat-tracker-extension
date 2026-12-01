@@ -1818,6 +1818,7 @@
       const said = w.error ? `not saved: ${w.error}`
         : !w.saved ? 'saving…'
         : w.saved.isNew ? 'saved as a new sale'
+        : w.saved.skipped === 'currency' ? 'not in dollars and no exchange rate yet, not saved'
         : 'the same sale as the last one saved, skipped';
       box.append(ui.el('p', 'vg-why' + (w.error ? ' warn' : ''), `On this page: ${saleLine(w.toast)} — ${said}.`));
     } else if (w.checked) {

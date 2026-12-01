@@ -238,11 +238,9 @@ test('compare: viagogo\'s display price moves by cents, and the same sale stays 
   /* the same listing: $185.28, and whatever the rate does over days */
   assert.equal(L.compare(saved, at(185.28, '14514628268')).same, true);
   assert.equal(L.compare(saved, at(176.40, '14514628268')).same, true, 'drift adds up while a sale stays the newest');
-  /* still a new sale: another listing, or another section, ticket count or currency */
+  /* still a new sale: another listing, or another ticket count from the same one */
   assert.equal(L.compare(saved, at(185.26, '14514699999')).same, false);
   assert.equal(L.compare(saved, L.clean(Object.assign({}, base, { price: 185.26, listingId: '14514628268', tickets: 3 }))).same, false);
-  assert.equal(L.compare(saved, L.clean(Object.assign({}, base, { price: 185.26, listingId: '14514628268', section: 'N208' }))).same, false);
-  assert.equal(L.compare(saved, L.clean(Object.assign({}, base, { price: 185.26, listingId: '14514628268', currency: 'EUR' }))).same, false);
   /* a toast on a page has no listing: within 2% is the same price, more is another sale */
   assert.equal(L.compare(saved, at(185.28, '')).same, true);
   assert.equal(L.compare(saved, at(181.60, '')).same, true, '2% under');
@@ -250,6 +248,76 @@ test('compare: viagogo\'s display price moves by cents, and the same sale stays 
   const toast = [Object.assign(at(185.26, ''), { id: '2', firstSeen: 2 })];
   assert.equal(L.compare(toast, at(185.30, '14514628268')).same, true, 'a toast, then the scan with its listing');
   assert.equal(L.compare(toast, at(195, '14514628268')).same, false);
+});
+
+/* the team's rates on 1 Dec: 82 lek a dollar */
+const FX = { '2026-12-01': { USD: 82, EUR: 95.6 } };
+const DEC1 = new Date(2026, 11, 1, 23, 38).getTime();
+
+test('sectionKey: viagogo\'s "BLOCK E" and the toast\'s "E" are one section', () => {
+  assert.equal(L.sectionKey('BLOCK E'), 'e');
+  assert.equal(L.sectionKey('Block E'), 'e');
+  assert.equal(L.sectionKey('E'), 'e');
+  assert.equal(L.sectionKey('Section 101'), '101');
+  assert.equal(L.sectionKey('S205'), 's205', 'a letter that only starts like a word stays');
+  assert.equal(L.sectionKey('VIP C'), 'vipc');
+  assert.equal(L.sectionKey('Block'), 'block', 'nothing left: the whole name');
+  /* the toast line is read without the word, viagogo's answer keeps it */
+  const toast = L.parseToast(['Tickets for Max Amini were just purchased!', 'Block E • 2 tickets', '$65.98', 'Just sold!']);
+  const api = L.parseRecentSold({ listingId: 14600000001, quantity: 2, section: 'BLOCK E', price: '$65.98', eventName: 'Max Amini' });
+  assert.equal(toast.section, 'E');
+  assert.equal(api.section, 'BLOCK E');
+  assert.equal(L.sectionKey(toast.section), L.sectionKey(api.section));
+});
+
+test('kept in dollars: a price in lek is turned at the team\'s rate of its day', () => {
+  const toUsd = L.dollarsWith(FX, {});
+  assert.equal(toUsd(8722, 'ALL', DEC1), 106.37);
+  assert.equal(toUsd(240867, 'ALL', DEC1), 2937.4);
+  assert.equal(toUsd(100, 'EUR', DEC1), 116.59);
+  assert.equal(toUsd(65.98, 'USD', DEC1), 65.98);
+  assert.equal(toUsd(65.98, '', DEC1), 65.98, 'no currency: viagogo\'s dollars');
+  assert.equal(toUsd(100, 'GBP', DEC1), null, 'no rate: null');
+  assert.equal(L.dollarsWith({}, {})(8722, 'ALL', DEC1), null, 'no rates at all: null');
+  const lek = L.clean(L.parseRecentSold({ listingId: 14600000002, quantity: 2, section: 'BLOCK E', price: '8,722 L', eventName: 'Max Amini' }));
+  assert.equal(lek.currency, 'ALL');
+  const usd = L.inDollars(lek, toUsd, DEC1);
+  assert.equal(usd.price, 106.37);
+  assert.equal(usd.currency, 'USD');
+  assert.equal(L.inDollars(lek, L.dollarsWith({}, {}), DEC1), null, 'no rate: not kept at all');
+  assert.equal(L.inDollars(Object.assign({}, lek, { price: 65.98, currency: '' }), toUsd, DEC1).currency, 'USD');
+});
+
+test('compare: one sale read by the scan and by a toast, in dollars or lek, is one sale (2026-12-02)', () => {
+  const toUsd = L.dollarsWith(FX, {});
+  const save = (list, read) => {
+    const it = L.inDollars(L.clean(Object.assign({ vgEventId: '161700018' }, read)), toUsd, DEC1);
+    const { same } = L.compare(list, it, { toUsd });
+    if (!same) list.push(Object.assign(it, { id: String(list.length + 1), firstSeen: DEC1 + list.length }));
+    return list;
+  };
+  const api = (price, listingId, section = 'BLOCK E', quantity = 2) => L.parseRecentSold({ listingId, quantity, section, price, eventName: 'Max Amini' });
+  const toast = price => L.parseToast(['Tickets for Max Amini were just purchased!', 'Block E • 2 tickets', price, 'Just sold!']);
+  /* Max Amini on 30 Nov: BLOCK E, E, BLOCK E, E… */
+  const a = [];
+  for (const r of [api('$65.98', 14600000001), toast('$65.98'), api('$65.98', 14600000001), toast('$65.98'), api('$65.98', 14600000001)]) save(a, r);
+  assert.equal(a.length, 1);
+  /* Backstreet Boys: $2,937.08, 240,867 L, $2,937.08… from one listing */
+  const b = [];
+  for (const p of ['$2,937.08', '240,867 L', '$2,937.08', '240,867 L']) save(b, api(p, 14600000003, '201', 6));
+  assert.equal(b.length, 1);
+  assert.equal(b[0].currency, 'USD');
+  /* the lek read first: kept in dollars, and the toast in dollars after it is the same sale */
+  const c = [];
+  for (const r of [api('8,722 L', 14600000002), toast('$106.35'), api('$106.35', 14600000002)]) save(c, r);
+  assert.deepEqual(c.map(s => [s.section, s.price, s.currency]), [['BLOCK E', 106.37, 'USD']]);
+  /* real sales still come in: another listing, another section, another ticket count */
+  const d = [];
+  for (const r of [api('$65.98', 14600000001), toast('$65.98'), api('$65.98', 14600000009), api('$196.08', 14600000005, 'BLOCK B'), api('$98.04', 14600000005, 'BLOCK B', 1)]) save(d, r);
+  assert.equal(d.length, 4);
+  /* a row saved in lek before this change still counts, once in dollars */
+  const old = [Object.assign(L.clean({ title: 'Max Amini', vgEventId: '161700018', section: 'BLOCK E', tickets: 2, price: 8722, currency: 'ALL' }), { id: '1', firstSeen: DEC1 })];
+  assert.equal(L.compare(old, L.inDollars(L.clean(Object.assign({ vgEventId: '161700018' }, toast('$106.35'))), toUsd, DEC1), { toUsd }).same, true);
 });
 
 test('sessionsFrom reads viagogo\'s list of sell sessions in the browser', () => {

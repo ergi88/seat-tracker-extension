@@ -155,7 +155,9 @@ const Supa = (() => {
         apikey: C.supabaseKey,
         Authorization: 'Bearer ' + tok,
         Accept: 'application/json',
-        'Content-Type': 'application/json'
+        'Content-Type': 'application/json',
+        /* which Seat Tracker asks: the database refuses one older than the required update (core/update.js) */
+        'X-Client-Info': SK.update ? SK.update.clientInfo() : `seat-tracker-extension/${chrome.runtime.getManifest().version}`
       };
       if (opts.prefer) headers.Prefer = opts.prefer;
       try {
@@ -183,6 +185,12 @@ const Supa = (() => {
         err.message = `The Seat Tracker server (Supabase) had a problem (HTTP ${res.status}).`;
         err.server = true;
         err.detail = String(detail || '');
+      }
+      /* this Seat Tracker is older than the update the team requires (schema.sql check_client) */
+      if (data && typeof data === 'object' && data.hint === 'update_required') {
+        err.message = String(data.message || 'This Seat Tracker is out of date.');
+        err.updateRequired = true;
+        try { err.update = data.details ? JSON.parse(data.details) : null; } catch (e) { err.update = null; }
       }
       if (err.code === 'PGRST205' || err.code === 'PGRST202') {
         const missing = /'public\.([\w]+)/.exec(String((data && data.message) || ''));

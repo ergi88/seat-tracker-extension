@@ -51,8 +51,30 @@ The popup's **Updates** section tells every signed-in PC when a newer Seat Track
 
 A PC is told only when the shared version is higher than the `"version"` in its `manifest.json`, so
 **raise that number for every release**. Updates also lists every PC with the version it runs
-("not updated" when it is behind). **Copy link** is for someone who is not signed in; **Take the link
-back** removes it.
+("not updated" when it is behind, "stopped until updated" once the update is required). **Copy link**
+is for someone who is not signed in; **Take the link back** removes it.
+
+**Every shared update is required.** 10 minutes after it is sent (time for every PC online to fetch
+the link), a PC on an older version is refused by the database: nothing it does counts any more (no
+scans, no alerts, no double-sale alarm, no phone commands, nothing saved) until it runs the new
+version. Each PC says which version it runs on every request, so this works on PCs that were never
+told about it:
+
+- **From 7.13.3 on**, the PC shows an **Update required** screen in the popup and in every sidebar
+  (the version needed, this one, **Download**, **Reload Seat Tracker**, **Check again**), a red `UPD`
+  badge, and one desktop notification. After the update and a reload, it carries on by itself.
+- **Older PCs** (7.13.2 and before) don't know about it. Their popup shows *Syncing failed* with the
+  database's own words: *Seat Tracker on this PC (an older version) is out of date: the team requires
+  7.13.3 or newer. Download it: <link>…* After two failed syncs they also show a "connection lost"
+  notification, which really means this. Their update bar shows the link if they were online when it
+  was shared.
+
+The phone app is never stopped. If a shared version can't be installed, **Take the link back** from a
+PC that is up to date, or run `update public.team_settings set data = data - 'update';` in Supabase.
+
+**Releasing, in order:** run `schema.sql`, build and publish the zip, install it on your own PC, then
+share it in Updates. Until a version of 7.13.3 or later is shared, PCs from before 7.13.3 are never
+stopped (they can't say which version they run).
 
 After a release that changes the database, run `supabase/schema.sql` again (see below) before the
 PCs update **and before the app is published**. Running it twice is harmless.
@@ -587,10 +609,21 @@ saved, and the same sale as the newest one already saved is skipped. The price i
 for all its tickets and shown as total and per ticket: `Price: $100 | $25/pc`. Lists are grouped by
 day: "Today · 6 Nov · 7 tickets · 3 sales".
 
-**The same sale** is the same viagogo event (by its event number, so two nights of one show never mix),
-section, row, ticket count and currency, from the same listing. viagogo's price is a display price
-converted for you, so it moves by a few cents as rates change ($185.26, then $185.28): from the same
-listing the price doesn't matter, and a toast with no listing counts a price within 2% as the same.
+**Kept in dollars.** Every last sale is saved in dollars. viagogo sometimes answers the scan in lek
+(most likely when the scan asks with a sell session it started by itself), so a price in lek or any
+other currency is turned into dollars at the team's rate of that day before it is saved. With no rate
+yet, it isn't saved, and the scan's status says *not in dollars, and no rate yet*.
+
+**The same sale** is the same viagogo event (by its event number, so two nights of one show never mix)
+and the same ticket count, and then:
+- **the same listing** when both reads carry viagogo's listing number, whatever the section's wording,
+  the currency or the price say (another listing is always another sale);
+- otherwise (a toast has no listing): the same section, counting viagogo's `BLOCK E` and the toast's
+  `E` as one, the same row when both show one, and a price within 2%. viagogo's price is a display
+  price converted for you, so it moves by a few cents as rates change ($185.26, then $185.28).
+
+One sale reaches Seat Tracker from several places (the scan asking viagogo, and any sell page someone
+has open), each wording it a little differently; this is what keeps it to one row.
 
 **Where it shows:** the drawer's **Last sales** tab, the sidebar on the sell pages, the popup's
 **viagogo last sales** section, and in the app (an event's **Sold** tab, the map's **Sales** mode, and

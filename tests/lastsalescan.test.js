@@ -53,7 +53,9 @@ function world(opts) {
       l1: { vgEventId: '161613530', title: 'Albania vs Finland', when: 'Thu 12 Nov', seenAt: now - day },
       l2: { vgEventId: '161600003', title: 'Kosovo vs Sweden', when: 'Tue 17 Nov', seenAt: now - day }
     },
-    teamPrices: {}, lastSales: {}
+    teamPrices: {}, lastSales: {},
+    /* the team's rates (lek per unit), as bg/events.js saveLastSale reads them */
+    fx: o.fx === undefined ? { '2026-11-06': { USD: 82, EUR: 95.6 } } : o.fx
   };
   const saved = [];
   const log = { leases: 0, released: 0, blocked: 0, windows: 0 };
@@ -74,9 +76,12 @@ function world(opts) {
       releaseLease: async () => { log.released++; },
       saveTeam: async data => { m.team = JSON.parse(JSON.stringify(data)); }
     },
+    /* the way bg/events.js saveLastSale does it: in dollars, then compared */
     saveLastSale: async item => {
-      const it = ctx.SK.lastSales.clean(item);
-      const { latest, same } = ctx.SK.lastSales.compare(saved, it);
+      const toUsd = ctx.SK.lastSales.dollarsWith(m.fx, {});
+      const it = ctx.SK.lastSales.inDollars(ctx.SK.lastSales.clean(item), toUsd, now);
+      if (!it) return { sale: null, isNew: false, skipped: 'currency' };
+      const { latest, same } = ctx.SK.lastSales.compare(saved, it, { toUsd });
       if (same) return { sale: latest, isNew: false };
       const sale = Object.assign({ id: String(saved.length + 1), firstSeen: now, seenCount: 1 }, it);
       saved.push(sale);
@@ -204,6 +209,31 @@ test('the same sale at a price that moves by cents with the rate is saved once',
   assert.equal(w.saved.length, 1, 'one sale, not one per price');
   assert.equal(w.saved[0].price, 185.26, 'it keeps the price first read');
   assert.equal(w.last().result, 'same');
+});
+
+test('viagogo answering one sale in dollars, then lek, then dollars: saved once, in dollars (2026-12-02)', async () => {
+  const prices = ['8,722 L', '$106.35', '8,722 L', '$106.35', '8,722 L'];
+  let n = 0;
+  const w = world({ answers: { recent: () => ({ status: 200, body: JSON.stringify({ listingId: 14600000002, quantity: 2, section: 'BLOCK E', price: prices[n++ % prices.length], eventName: 'Max Amini' }) }) } });
+  await w.S.learn({ '161613530': { id: S1, at: w.now() } });
+  w.m.listings = { l1: w.m.listings.l1 };
+  for (let i = 0; i < prices.length; i++) {
+    await w.S.tick();
+    w.later(31 * 60000);
+  }
+  assert.equal(n, prices.length);
+  assert.equal(w.saved.length, 1, 'one sale, not one per currency');
+  assert.deepEqual([w.saved[0].price, w.saved[0].currency], [106.37, 'USD'], 'the lek read first, kept in dollars at the team\'s rate');
+  assert.equal(w.last().result, 'same');
+});
+
+test('an answer in lek with no exchange rate yet is not saved, and says why', async () => {
+  const w = world({ fx: {}, answers: { recent: () => ({ status: 200, body: JSON.stringify({ listingId: 14600000002, quantity: 2, section: 'BLOCK E', price: '8,722 L', eventName: 'Max Amini' }) }) } });
+  await w.S.learn({ '161613530': { id: S1, at: w.now() } });
+  w.m.listings = { l1: w.m.listings.l1 };
+  await w.S.tick();
+  assert.equal(w.saved.length, 0);
+  assert.equal(w.last().result, 'currency', 'the scan\'s status says: not in dollars, no rate yet');
 });
 
 test('{} is "no sale"; an old session that says {} is renewed', async () => {

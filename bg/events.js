@@ -1329,11 +1329,16 @@ async function withoutListingId(row, write) {
 }
 
 async function saveLastSale(item, userId) {
-  const it = SK.lastSales.clean(item);
-  if (!it) throw new Error('That toast did not show a section, tickets and a price.');
+  const read = SK.lastSales.clean(item);
+  if (!read) throw new Error('That toast did not show a section, tickets and a price.');
   const m = await model();
   const now = Date.now();
-  const { latest, same } = SK.lastSales.compare(Object.values(m.lastSales || {}), it);
+  /* kept in dollars: a price viagogo gave in lek (or anything else) is turned
+   * at the team's rate; with no rate yet it waits for a read in dollars */
+  const toUsd = SK.lastSales.dollarsWith(m.fx, SK.settings.normalize(m.team || {}).fxOverride);
+  const it = SK.lastSales.inDollars(read, toUsd, now);
+  if (!it) return { sale: null, isNew: false, skipped: 'currency' };
+  const { latest, same } = SK.lastSales.compare(Object.values(m.lastSales || {}), it, { toUsd });
   const by = m.device.name || m.device.id;
   try {
     /* still the same sale: skipped, the saved one keeps its first time */

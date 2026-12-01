@@ -41,3 +41,36 @@ test('the form: a Chrome version and an http(s) link', () => {
   assert.throws(() => Up.clean({ version: '3.1', url: 'javascript:alert(1)' }), /https:\/\//);
   assert.equal(Up.clean({ version: '3.1', url: 'https://x.test', note: 'n'.repeat(500) }).note.length, 300);
 });
+
+/* ---------------- every shared update is required (2026-12-02) ---------------- */
+
+const MIN = 60000;
+const NOW = Date.UTC(2026, 11, 2, 12, 0);
+const shared = (version, minsAgo) => ({ version, url: 'https://x.test/st.zip', at: NOW - minsAgo * MIN, by: 'Ergi' });
+
+test('a shared update is required 10 minutes after it is shared', () => {
+  assert.equal(Up.REQUIRED_AFTER_MS, 10 * MIN, 'as supabase/schema.sql required_update has it');
+  assert.equal(Up.requiredFrom(shared('7.13.3', 0)), NOW + 10 * MIN);
+  assert.equal(Up.requiredFrom(null), 0, 'nothing shared');
+  assert.equal(Up.requiredFrom({ version: '7.13.3', at: NOW }), 0, 'no link: nothing to require');
+  assert.equal(Up.requiredFrom({ version: 'x', url: 'https://x.test', at: NOW }), 0);
+  assert.equal(Up.blocks(shared('7.13.3', 5), '7.13.2', NOW), false, '5 minutes in: not yet');
+  assert.equal(Up.blocks(shared('7.13.3', 11), '7.13.2', NOW), true, '11 minutes in: an older PC stops');
+  assert.equal(Up.blocks(shared('7.13.3', 11), '7.13.3', NOW), false, 'the same version is fine');
+  assert.equal(Up.blocks(shared('7.13.3', 11), '7.14.0', NOW), false, 'and a newer one');
+  assert.equal(Up.blocks(shared('7.13.10', 11), '7.13.9', NOW), true, 'part by part: 7.13.9 is older than 7.13.10');
+  assert.equal(Up.blocks(null, '1.0.0', NOW), false, 'nothing shared: nobody stops');
+});
+
+test('a PC from before 7.13.3 does not say its version: older only than an update at 7.13.3 or after', () => {
+  assert.equal(Up.IDENTIFIED, '7.13.3', 'as supabase/schema.sql client_outdated has it');
+  assert.equal(Up.blocks(shared('7.13.0', 60), '', NOW), false);
+  assert.equal(Up.blocks(shared('7.13.3', 60), '', NOW), true);
+  assert.equal(Up.blocks(shared('7.14.0', 60), '', NOW), true);
+});
+
+test('every database request says which Seat Tracker asks', () => {
+  assert.equal(Up.CLIENT_PREFIX, 'seat-tracker-extension/', 'as supabase/schema.sql client_version reads it');
+  assert.equal(Up.clientInfo('7.13.3'), 'seat-tracker-extension/7.13.3');
+  assert.match(Up.clientInfo(), /^seat-tracker-extension\/\d/, 'this copy\'s own version when none is given');
+});

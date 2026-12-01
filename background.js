@@ -152,6 +152,14 @@ async function updateBadge() {
       await chrome.action.setTitle({ title: `Seat Tracker · ${m.authProblem ? m.authProblem.message : 'sign in to start'}` });
       return;
     }
+    /* a required update: this PC does nothing until it is installed */
+    const blocked = m.meta && m.meta.updateRequired;
+    if (blocked && blocked.have === SK.update.installed()) {
+      await chrome.action.setBadgeText({ text: 'UPD' });
+      await chrome.action.setBadgeBackgroundColor({ color: '#b3261e' });
+      await chrome.action.setTitle({ title: `Seat Tracker · update required: the team needs ${blocked.version || 'a newer version'}, this PC runs ${blocked.have}. Nothing runs until it is updated.` });
+      return;
+    }
     /* the double-sale alarm beats every other badge */
     const vital = vitalState(m, m.meId);
     if (vital.tickets) {
@@ -224,6 +232,8 @@ async function doTick() {
     try {
       res = await Remote.pull();
     } catch (e) {
+      /* the team requires a newer Seat Tracker: nothing else runs here until it is updated */
+      if (e.updateRequired) { await noteUpdateRequired(e); await updateBadge(); return; }
       if (e.notMember) await Supa.setProblem(e.message);
       if (!e.auth) await noteSyncFailure(e, m.meta);
       return;
@@ -231,6 +241,7 @@ async function doTick() {
     /* connected: forget the failure, and the never-cleared "Cannot reach Supabase" of earlier versions */
     const wasDown = m.meta && m.meta.sync;
     const connected = { lastSyncAt: Date.now(), sync: null };
+    if (m.meta && m.meta.updateRequired) connected.updateRequired = null;
     if (/Cannot reach Supabase/.test((m.meta && m.meta.lastError) || '')) connected.lastError = '';
     await setMeta(connected);
     if (wasDown && wasDown.notified) {
@@ -263,14 +274,44 @@ async function doTick() {
 }
 
 /* a newer Seat Tracker shared in the popup's Updates section: tell this PC
- * at once, then again once a day until it runs that version. A click opens the link. */
+ * at once, then again once a day until it runs that version. A click opens the link.
+ * Every shared update is required (core/update.js): the note says from when. */
 async function remindUpdate() {
   const m = await model();
   const u = SK.update.pending((m.team || {}).update, SK.update.installed());
   if (!u) return;
+  const from = SK.update.requiredFrom(u);
   await Notify.local(`Seat Tracker ${u.version} is ready`,
-    `${u.note ? u.note + '\n' : ''}This PC runs ${SK.update.installed()}. Click to download, then unzip it over the old Seat Tracker folder and press Reload in the popup → Updates.`,
+    `${u.note ? u.note + '\n' : ''}This PC runs ${SK.update.installed()}. It is required: ${from > Date.now() ? `from ${SK.util.fmtClock(from)}` : 'now'}, this PC does nothing for the team until it runs ${u.version}. Click to download, then unzip it over the old Seat Tracker folder and press Reload in the popup → Updates.`,
     `update:${u.version}:${u.at}`, 24 * 3600000, { click: u.url });
+}
+
+/* THE TEAM REQUIRES A NEWER SEAT TRACKER (core/update.js): the database
+ * refuses this one, so nothing runs here until it is updated (no scan, no
+ * alert, no save, no phone command). Kept in meta.updateRequired for the
+ * popup's Update required screen and the sidebars; told once per version. */
+async function noteUpdateRequired(e) {
+  const u = e.update || {};
+  const m = await model();
+  const was = m.meta && m.meta.updateRequired;
+  const info = {
+    version: String(u.version || ''), url: String(u.url || ''), note: String(u.note || ''),
+    message: String(e.message || ''), have: SK.update.installed(),
+    since: (was && was.version === String(u.version || '') && was.since) || Date.now()
+  };
+  await setMeta({ updateRequired: info, sync: null });
+  if (!was || was.version !== info.version) {
+    await Notify.local('Seat Tracker needs an update',
+      `The team requires Seat Tracker ${info.version || 'a newer version'}; this PC runs ${info.have}. Until it is updated, this PC does nothing for the team.${info.url ? ' Click to download.' : ''}`,
+      `update-required:${info.version}`, 24 * 3600000, info.url ? { click: info.url } : undefined);
+  }
+}
+
+/* stopped by a required update, and still running the version that was stopped */
+async function blockedByUpdate() {
+  const m = await model();
+  const b = m.meta && m.meta.updateRequired;
+  return !!(b && b.have === SK.update.installed());
 }
 
 /* desktop notifications for the signed-in user, found by any PC */
@@ -406,7 +447,11 @@ chrome.alarms.onAlarm.addListener(alarm => {
   if (alarm.name.startsWith(AUTO_PREFIX)) run = () => autoCheckEvent(alarm.name.slice(AUTO_PREFIX.length));
   else if (alarm.name.startsWith(SWEEP_PREFIX)) run = () => sweepEvent(alarm.name.slice(SWEEP_PREFIX.length));
   else run = { [ALARM.sync]: tick, [ALARM.events]: eventListCheck, [ALARM.digest]: dailySummaries, [LastSaleScan.ALARM]: LastSaleScan.tick }[alarm.name];
-  if (run) Promise.resolve().then(run).catch(() => {});
+  /* stopped by a required update: only the sync runs, to notice the update */
+  if (run) Promise.resolve().then(async () => {
+    if (alarm.name !== ALARM.sync && await blockedByUpdate()) return;
+    return run();
+  }).catch(() => {});
 });
 
 function boot() {
@@ -509,7 +554,12 @@ async function dropCompare(eventId) {
 function updateState(m) {
   const latest = (m.team || {}).update || null;
   const installed = SK.update.installed();
-  return { installed, latest, pending: !!SK.update.pending(latest, installed) };
+  /* every shared update is required from requiredFrom; `blocked` = the database refuses this PC now */
+  const b = m.meta && m.meta.updateRequired;
+  return {
+    installed, latest, pending: !!SK.update.pending(latest, installed),
+    requiredFrom: SK.update.requiredFrom(latest), blocked: b && b.have === installed ? b : null
+  };
 }
 
 async function buildState(msg) {
@@ -932,6 +982,13 @@ const HANDLERS = {
       await Remote.pull({ full: true });
     } catch (e) {
       if (e.notMember) { await Supa.signOut(); }
+      /* signed in, but this Seat Tracker is too old: the popup shows Update required */
+      if (e.updateRequired) {
+        await noteUpdateRequired(e);
+        await syncAlarms();
+        await updateBadge();
+        return { email: user.email, updateRequired: true };
+      }
       throw e;
     }
     await Remote.ensureProfile(user);
@@ -1152,7 +1209,7 @@ const HANDLERS = {
   saveLastSale: msg => me().then(async m => {
     const r = await saveLastSale(msg.item, m.meId);
     const id = msg.item && msg.item.vgEventId;
-    if (id) await LastSaleScan.seen(id, r && r.isNew ? 'sale' : 'same', 'page').catch(() => {});
+    if (id) await LastSaleScan.seen(id, r && r.isNew ? 'sale' : (r && r.skipped) || 'same', 'page').catch(() => {});
     return r;
   }),
   /* ask viagogo for one event's last sale now, outside the schedule */
@@ -1187,11 +1244,22 @@ const HANDLERS = {
   openPage: msg => chrome.tabs.create({ url: chrome.runtime.getURL(msg.path || 'popup/popup.html?page=1') }).then(() => true)
 };
 
+/* stopped by a required update: only what the Update required screen needs still answers */
+const WHILE_OUTDATED = new Set(['state', 'syncNow', 'reloadExtension', 'openPage', 'signIn', 'signOut', 'testDesktop']);
+
+/* one message from the popup or a page, answered by its handler */
+async function answer(msg, sender) {
+  if (!WHILE_OUTDATED.has(msg.type) && await blockedByUpdate()) {
+    throw new Error('Seat Tracker needs an update first: the team requires a newer version, and this PC does nothing until it has it. Open the Seat Tracker popup.');
+  }
+  return HANDLERS[msg.type](msg, sender);
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   const h = HANDLERS[msg && msg.type];
   if (!h) { sendResponse({ ok: false, error: 'unknown message ' + (msg && msg.type) }); return false; }
   Promise.resolve()
-    .then(() => h(msg, sender))
+    .then(() => answer(msg, sender))
     .then(data => sendResponse({ ok: true, data }), err => sendResponse({ ok: false, error: String((err && err.message) || err) }));
   return true;
 });

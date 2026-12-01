@@ -245,7 +245,7 @@ const LastSaleScan = (() => {
         await setLog(log);
         return;
       }
-      note(log, target, saved && saved.isNew ? 'sale' : 'same');
+      note(log, target, saved && saved.isNew ? 'sale' : (saved && saved.skipped) || 'same');
     } else if (r.kind === 'bad-session' && !(had.source === 'scan' && Date.now() - (had.at || 0) < 3600000)) {
       /* a renewal is not a visit: ask again as soon as the new session is there */
       note(log, target, 'renew', r.why);
@@ -357,7 +357,7 @@ const LastSaleScan = (() => {
     } catch (e) {
       return finish('error', { why: e.message, sale: r.sale });
     }
-    return finish(saved && saved.isNew ? 'sale' : 'same', { sale: r.sale });
+    return finish(saved && saved.isNew ? 'sale' : (saved && saved.skipped) || 'same', { sale: r.sale });
   }
 
   /* ---------------- sessions a sell page hands over ------------------- */

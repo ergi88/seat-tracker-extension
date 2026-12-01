@@ -366,6 +366,15 @@
         return;
       }
 
+      /* the team requires a newer Seat Tracker: nothing here works until it is installed */
+      const outdated = ui.updateRequiredOf(st);
+      if (outdated) {
+        bodyEl.append(ui.updateRequiredCard(outdated, ctx));
+        panel.append(bodyEl);
+        if (keepDrawer) panel.append(keepDrawer);
+        return;
+      }
+
       /* an event page that is not tracked: nothing is added until the user says so */
       if (!ev && looked && opts.onTrack) {
         const card = ui.el('div', 'track-card');

@@ -32,6 +32,7 @@
       case 'sale': return `New sale saved: ${saleText(r.sale)}.`;
       case 'same': return `viagogo still shows the last saved sale${r.sale ? ` (${saleText(r.sale)})` : ''}: skipped.`;
       case 'none': return 'viagogo has no sale to show for this event.';
+      case 'currency': return 'viagogo showed the last sale in another currency, and there is no exchange rate yet to keep it in dollars: not saved.';
       case 'recent': return `Asked ${U.ago(r.at)} already${r.result ? `: ${L.RESULT_TEXT[r.result] || r.result}` : ''}.`;
       case 'blocked': return `Not asked: viagogo's bot check is on until ${U.fmtAt(r.blockedUntil)}.`;
       case 'signed-out': return 'viagogo is signed out in this browser. Sign in there, then try again.';

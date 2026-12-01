@@ -111,6 +111,7 @@
     renderUpdateBar();
     renderVital();
     if (!signedIn) { renderLogin(); return; }
+    if (renderBlocked()) return;
     renderMain();
     renderAdd();
     renderLastSales();
@@ -133,6 +134,24 @@
     const st = ctx.state;
     const b = st && st.auth.signedIn ? ui.vitalBanner(st.vital, ctx) : null;
     if (b) slot.append(b);
+  }
+
+  /* A REQUIRED UPDATE: the team requires a newer Seat Tracker and the
+   * database refuses this one, so the popup shows only how to update. */
+  function renderBlocked() {
+    let slot = $('blocked');
+    if (!slot) {
+      slot = ui.el('div');
+      slot.id = 'blocked';
+      $('main').before(slot);
+    }
+    slot.textContent = '';
+    const info = ui.updateRequiredOf(ctx.state);
+    $('main').hidden = !!info;
+    if (!info) return false;
+    for (const id of ['updateBar', 'scanBtn', 'search', 'muteBtn']) if ($(id)) $(id).hidden = true;
+    slot.append(ui.updateRequiredCard(info, ctx));
+    return true;
   }
 
   /* ---------------- sign in ----------------------------------------- */
@@ -959,6 +978,7 @@
     line('This PC:', `Seat Tracker ${u.installed}.`);
     if (u.latest) {
       line('Shared:', `${u.latest.version}${u.latest.by ? ` by ${u.latest.by}` : ''}, ${U.fmtAt(u.latest.at)} (${U.ago(u.latest.at)})${u.pending ? '' : ' — this PC has it'}.`);
+      if (u.requiredFrom) line('Required:', `${u.requiredFrom > Date.now() ? `from ${U.fmtAt(u.requiredFrom)} (${U.until(u.requiredFrom)})` : `since ${U.fmtAt(u.requiredFrom)}`}: a PC on an older version does nothing for the team until it installs it.`);
       if (u.latest.note) line('Note:', u.latest.note);
       const row = ui.el('div', 'row');
       row.append(ui.button(u.pending ? 'Download' : 'Open the link', 'mini' + (u.pending ? ' primary' : ''), () => chrome.tabs.create({ url: u.latest.url }), u.latest.url),
@@ -995,10 +1015,11 @@
       list.append(ui.el('div', 'set-title', 'PCs'));
       for (const d of pcs) {
         const old = d.version && SK.update.compare(d.version, want) < 0;
-        const r = ui.el('div', 'up-pc' + (old ? ' old' : ''));
+        const blocked = !!u.latest && SK.update.blocks(u.latest, d.version || '', Date.now());
+        const r = ui.el('div', 'up-pc' + (old || blocked ? ' old' : ''));
         r.append(ui.el('span', 'nm', `${d.name}${d.thisPc ? ' (this PC)' : ''}`), ui.el('span', 'muted', d.owner),
           ui.el('span', 'spacer'),
-          ui.el('span', 'ver', d.version ? (old ? `${d.version} · not updated` : d.version) : 'version unknown'),
+          ui.el('span', 'ver', d.version ? (blocked ? `${d.version} · stopped until updated` : old ? `${d.version} · not updated` : d.version) : 'version unknown'),
           ui.el('span', 'muted', d.online ? 'online' : U.ago(d.lastSeen)));
         list.append(r);
       }
@@ -1008,6 +1029,7 @@
     /* share a new one */
     box.append(ui.el('div', 'set-sep'));
     box.append(ui.el('div', 'set-title', 'Share a new version'));
+    box.append(ui.el('p', 'note', 'Every version shared here is required: 10 minutes after you send it, a PC on an older version stops (nothing it does counts) until it installs it. Taking the link back lifts that.'));
     if (!upDraft.version) upDraft.version = u.installed;
     const form = ui.el('div', 'form up-form');
     const ver = ui.textInput(upDraft.version, null, '3.1.0');

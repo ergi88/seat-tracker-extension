@@ -10,10 +10,11 @@
  * It has no time and no ID, so a sale is told apart from the one before
  * only by what it shows: the same section, tickets and price as the last
  * one saved for that event is the same sale, and is skipped; anything else
- * is a new sale, saved with the time it was first read. The price is the
- * viewer's converted display price, so it may move by a few cents between
- * two reads of one sale: see compare(). The class names are generated, so
- * the toast is read by its text alone.
+ * is a new sale, saved with the time it was first read. One sale is read
+ * by several readers (the scan asking viagogo, any open sell page's toast),
+ * each wording it a little differently, so "the same" is not "identical":
+ * see compare(). Sales are kept in dollars (see inDollars). The class names
+ * are generated, so the toast is read by its text alone.
  *
  * Pure: used by the sell-page watcher, the service worker, the drawers
  * and (copied by sync-core) the phone app.
@@ -201,12 +202,54 @@
   }
 
   /* what makes two sightings the same sale, to the cent (the sell page uses
-   * it to send one toast once; compare() lets the price move, see there) */
+   * it to send one toast once; compare() is looser, see there) */
   const fingerprint = s => [s.vgKey || vgKeyOf(s.title), fold(s.section).replace(/[^a-z0-9]/g, ''), fold(s.row).replace(/[^a-z0-9]/g, ''),
     Number(s.tickets) || 0, (Number(s.price) || 0).toFixed(2), s.currency || ''].join('|');
-  /* the same, without the price */
-  const lookOf = s => [s.vgKey || vgKeyOf(s.title), fold(s.section).replace(/[^a-z0-9]/g, ''), fold(s.row).replace(/[^a-z0-9]/g, ''),
-    Number(s.tickets) || 0, s.currency || ''].join('|');
+
+  /* A section the way both readers write it: viagogo's answer says "BLOCK E",
+   * the toast's line is read without the word ("E"). -> "e" */
+  const SECTION_WORD = /^(?:section|sector|block)\s*:?\s*/;
+  function sectionKey(section) {
+    const f = fold(section);
+    return f.replace(SECTION_WORD, '').replace(/[^a-z0-9]/g, '') || f.replace(/[^a-z0-9]/g, '');
+  }
+
+  /* ---------------- kept in dollars --------------------------------- */
+
+  /* Every sale is kept in dollars: nobody in the team sells in anything else
+   * (the team's rule, 2026-12-02). viagogo still answers some reads in lek,
+   * most likely the ones asked with a sell session the scan started by itself
+   * (viagogo gives it the Albanian event's own currency, where a session from
+   * your own sell page is in your dollars). So a price in another currency is
+   * turned into dollars at the team's rate of its day, before it is compared
+   * or saved. */
+  const KEEP_CURRENCY = 'USD';
+
+  /* -> (amount, currency, at) -> dollars | null, from the team's rates by day
+   * ({ '2026-12-01': { USD: 82, EUR: 95.6 } }: lek per unit) and the manual
+   * ones (`override`, today only). null: no rate for that currency. */
+  function dollarsWith(fxByDay, override) {
+    return (amount, currency, at) => {
+      const P = SK.profit;
+      const n = Number(amount);
+      if (!(n > 0)) return null;
+      const cur = currency || KEEP_CURRENCY;
+      if (cur === KEEP_CURRENCY) return n;
+      if (!P || !P.pickRates) return null;
+      const rates = P.pickRates(fxByDay, override, at).rates;
+      const from = P.rateOf(rates, cur), usd = P.rateOf(rates, KEEP_CURRENCY);
+      return from && usd ? Math.round((n * from / usd) * 100) / 100 : null;
+    };
+  }
+
+  /* a cleaned sale with its price in dollars -> sale | null (no rate to turn it) */
+  function inDollars(sale, toUsd, at) {
+    if (!sale) return null;
+    const cur = sale.currency || KEEP_CURRENCY;
+    if (cur === KEEP_CURRENCY) return Object.assign({}, sale, { currency: KEEP_CURRENCY });
+    const usd = toUsd ? toUsd(sale.price, cur, at) : null;
+    return usd > 0 ? Object.assign({}, sale, { price: usd, currency: KEEP_CURRENCY }) : null;
+  }
 
   /* viagogo's price is the viewer's converted display price: one sale reads
    * $185.26, then $185.28, then $185.26 again as the rate moves (2026-11-29).
@@ -218,26 +261,39 @@
   };
 
   /* The newest sale saved for the same event, and whether `sale` is it.
-   * The same event is the same name and, when both carry one, the same
-   * viagogo event ID: the name leaves the date out, so two nights of one
-   * show (or one tour in two cities) would share one "newest sale", and each
-   * scan of one would save the other's latest sale again (2026-11-28).
-   * The same sale is the same section, row, tickets and currency, and
-   *   - from the same listing (both carry viagogo's listing ID): whatever the
-   *     price says, since the drift adds up while a sale stays the newest;
-   *   - else (a toast on a page has no listing): a price within PRICE_DRIFT.
+   * The same event: the same name and, when both carry one, the same viagogo
+   * event ID (the name leaves the date out, so two nights of one show would
+   * share one "newest sale", 2026-11-28).
+   * One sale reaches us through several readers (viagogo's answer to the
+   * scan, the toast of any sell page someone has open), each writing it a
+   * little differently: "BLOCK E" or "E", $106.35 or 8,722 L, a few cents
+   * apart. Any difference saved it again, and with two readers taking turns
+   * that was every read (2026-12-02). So the same sale is the same number of
+   * tickets, and
+   *   - both carry viagogo's listing ID: the same listing, whatever the
+   *     section's wording, the currency or the price say (another listing is
+   *     always another sale);
+   *   - else (a toast has no listing): the same section (sectionKey), the
+   *     same row when both show one, and a price within PRICE_DRIFT once both
+   *     are in dollars (opts.toUsd turns an older row's lek; with no rate the
+   *     prices are not compared).
    * -> { latest, same } */
-  function compare(saved, sale) {
+  function compare(saved, sale, opts) {
+    const toUsd = (opts && opts.toUsd) || null;
     const key = sale.vgKey || vgKeyOf(sale.title);
     const id = String(sale.vgEventId || '');
     const mine = s => (s.vgKey || vgKeyOf(s.title)) === key && !(id && s.vgEventId && String(s.vgEventId) !== id);
     const latest = (saved || []).filter(mine)
       .sort((a, b) => (b.firstSeen || 0) - (a.firstSeen || 0))[0] || null;
     if (!latest) return { latest, same: false };
-    const both = !!latest.listingId && !!sale.listingId;
-    /* two listings never make the same sale, whatever else they share */
-    if (both && String(latest.listingId) !== String(sale.listingId)) return { latest, same: false };
-    return { latest, same: lookOf(latest) === lookOf(sale) && (both || nearPrice(latest.price, sale.price)) };
+    if ((Number(latest.tickets) || 0) !== (Number(sale.tickets) || 0)) return { latest, same: false };
+    if (latest.listingId && sale.listingId) return { latest, same: String(latest.listingId) === String(sale.listingId) };
+    if (sectionKey(latest.section) !== sectionKey(sale.section)) return { latest, same: false };
+    const rowA = fold(latest.row).replace(/[^a-z0-9]/g, ''), rowB = fold(sale.row).replace(/[^a-z0-9]/g, '');
+    if (rowA && rowB && rowA !== rowB) return { latest, same: false };
+    const usd = (s, at) => ((s.currency || KEEP_CURRENCY) === KEEP_CURRENCY ? Number(s.price) : toUsd ? toUsd(s.price, s.currency, at) : null);
+    const a = usd(latest, latest.firstSeen || Date.now()), b = usd(sale, sale.firstSeen || Date.now());
+    return { latest, same: a > 0 && b > 0 ? nearPrice(a, b) : true };
   }
 
   /* The price split over the tickets: the toast's price is taken to be for
@@ -459,7 +515,8 @@
     sale: 'saved a new sale', same: 'the same sale as before', none: 'no sale to show',
     session: 'started a sell session for it', renew: 'its sell session had expired',
     'no-sell': 'viagogo has no sell page for it (over?)', error: 'no answer', 'signed-out': 'viagogo was signed out',
-    blocked: 'viagogo refused (bot check)', recent: 'asked a moment ago already'
+    blocked: 'viagogo refused (bot check)', recent: 'asked a moment ago already',
+    currency: 'not in dollars, and no rate yet to turn it into dollars'
   };
   /* who asked last */
   const BY_TEXT = { scan: 'by the scan', hand: 'by you, with Get last sale now', page: 'by a sell page you opened' };
@@ -526,7 +583,7 @@
 
   SK.lastSales = {
     isSellPage, pipelineIdOf, eventIdIn, eventIdOnPage, vgKeyOf, parseToast, readToast, whenNear, isBlockPage,
-    clean, fingerprint, compare, PRICE_DRIFT, sameEvent, forEvent, priceSplit, priceText, byDay, dayLabel, dayLine, nextDelay, EVERY, DEFAULT_EVERY, MIN_GAP_MS, BLOCK_PAUSE_MS,
+    clean, fingerprint, sectionKey, compare, PRICE_DRIFT, KEEP_CURRENCY, dollarsWith, inDollars, sameEvent, forEvent, priceSplit, priceText, byDay, dayLabel, dayLine, nextDelay, EVERY, DEFAULT_EVERY, MIN_GAP_MS, BLOCK_PAUSE_MS,
     sellUrl, isLoginPage, isPastWhen, scanPlan, scanTargets, nextTarget, scanQueue, requestsPerHour, eventIdFrom, EVENT_EVERY, RESULT_TEXT, SOURCE_TEXT, BY_TEXT, scanGap, SCAN_GAP_MS, SCAN_MIN_EVERY,
     recentSoldUrl, parseRecentSold, sessionsFrom, SESSION_KEY, isBotAnswer, SESSION_FRESH_MS
   };

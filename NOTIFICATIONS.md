@@ -524,6 +524,16 @@ pop-up with the alarm sound on every PC of yours.
 
 ---
 
+## This PC's own notices
+
+Desktop only, about the PC itself (never sent to a phone):
+
+| Notice | When | Click |
+|---|---|---|
+| **Seat Tracker X is ready** | a newer version is shared in Updates; again once a day until this PC runs it. Says from when it is required (10 minutes after it was shared). | downloads the zip |
+| **Seat Tracker needs an update** | the required update's 10 minutes are over and the database refuses this PC: from now on it does nothing for the team. Once per required version. | downloads the zip |
+| **Seat Tracker: connection lost** / **back online** | syncing has failed for a minute / works again. A PC from before 7.13.3 also shows *connection lost* when it is stopped by a required update (its popup says why). | — |
+
 ## What never notifies
 
 - **The first scan of a request.** Adding a request only records where it stands.

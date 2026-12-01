@@ -548,6 +548,13 @@
 .sk-app .vital .row-acts { display: flex; gap: 6px; flex-wrap: wrap; }
 @keyframes sk-vital { 50% { box-shadow: 0 0 0 3px var(--badbg); border-color: var(--bad); } }
 @media (prefers-reduced-motion: reduce) { .sk-app .vital { animation: none; } }
+/* ---- a required update (ui/components.js updateRequiredCard): the popup and every sidebar stop here ---- */
+.sk-app .upreq { margin: 8px 10px; padding: 10px 12px; border-radius: 10px; border: 2px solid var(--s-bad); background: var(--badbg); color: var(--ink); display: grid; gap: 6px; }
+.sk-app .upreq-head { color: var(--bad); font-size: 14px; letter-spacing: .02em; }
+.sk-app .upreq p { margin: 0; font-size: 12.5px; }
+.sk-app .upreq-note { color: var(--muted); }
+.sk-app .upreq-steps { margin: 0; padding-left: 18px; font-size: 12px; }
+.sk-app .upreq .row-acts { display: flex; gap: 6px; flex-wrap: wrap; }
 /* a StubHub listing (typed in the app) */
 .sk-app .pill.market-sh { color: #fff; background: #3f1dcb; }
 /* a listing holding tickets shared with teammates (background.js buildState: shared) */

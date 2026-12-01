@@ -13,6 +13,9 @@
 --   * What is yours (lots, tickets, listings, sales...) stays yours, except
 --     tickets you share with teammates who bought them with you (shares): they
 --     see those, and what holds or sold them, through the shared_* views.
+--   * An outdated Seat Tracker extension counts as no member at all: every
+--     update shared in the popup's Updates section is required 10 minutes
+--     after it is shared (see "Required updates" just below).
 -- ====================================================================
 
 -- ---------------------------------------------------------------- members
@@ -22,9 +25,104 @@ create table if not exists public.members (
   added_at timestamptz not null default now()
 );
 
+-- ------------------------------------------------------- required updates
+-- Every update shared in the popup's Updates section (team_settings.data.update
+-- = { version, url, note, at, by }) is required 10 minutes after it is shared
+-- (the team's rule, 2026-12-02). From then on an older Seat Tracker extension
+-- is refused everything: is_member() says no, so its scans, alerts and saves
+-- no longer count, and sync_status() (the first thing it asks every 30 s)
+-- answers with an error telling it to update. The 10 minutes let every PC
+-- online, old ones too, fetch the link first.
+-- A PC says what it runs in the X-Client-Info header of every request:
+-- "seat-tracker-extension/7.13.3". Versions before 7.13.3 say nothing, so they
+-- count as older only than an update at 7.13.3 or after. The phone app
+-- ("supabase-js/…") and anything not asking through the data API (SQL editor,
+-- scheduled clean-up, file storage without headers) are never refused.
+-- Stuck (an update nobody can install)? Take the link back in Updates from an
+-- up-to-date PC, or run: update public.team_settings set data = data - 'update';
+-- Keep the 10 minutes, 7.13.3 and the prefix as core/update.js has them.
+
+-- "7.13.10" -> {7,13,10,0}, for comparing versions part by part
+create or replace function public.version_key(v text) returns int[]
+language sql immutable as $$
+  select array[
+    coalesce(nullif(left(regexp_replace(split_part(coalesce(v, ''), '.', 1), '\D', '', 'g'), 6), ''), '0')::int,
+    coalesce(nullif(left(regexp_replace(split_part(coalesce(v, ''), '.', 2), '\D', '', 'g'), 6), ''), '0')::int,
+    coalesce(nullif(left(regexp_replace(split_part(coalesce(v, ''), '.', 3), '\D', '', 'g'), 6), ''), '0')::int,
+    coalesce(nullif(left(regexp_replace(split_part(coalesce(v, ''), '.', 4), '\D', '', 'g'), 6), ''), '0')::int]
+$$;
+
+-- the shared update once it is required -> { version, url, note, at } | null
+create or replace function public.required_update() returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare
+  u  jsonb;
+  at double precision;
+begin
+  select data -> 'update' into u from public.team_settings where id = 1;
+  if u is null or coalesce(u ->> 'version', '') !~ '^\d{1,5}(\.\d{1,5}){0,3}$' or coalesce(u ->> 'url', '') = '' then
+    return null;
+  end if;
+  at := case when coalesce(u ->> 'at', '') ~ '^\d{1,15}(\.\d+)?$' then (u ->> 'at')::double precision else 0 end;
+  if to_timestamp(at / 1000) + interval '10 minutes' > now() then return null; end if;
+  return jsonb_build_object('version', u ->> 'version', 'url', u ->> 'url', 'note', coalesce(u ->> 'note', ''), 'at', at);
+end $$;
+
+-- the Seat Tracker version this request says it runs: '' = it says nothing
+-- (before 7.13.3), null = not a Seat Tracker extension (or not through the API)
+create or replace function public.client_version() returns text
+language plpgsql stable as $$
+declare
+  raw text := current_setting('request.headers', true);
+  ci  text;
+begin
+  if coalesce(raw, '') = '' then return null; end if;
+  begin
+    ci := coalesce(raw::jsonb ->> 'x-client-info', '');
+  exception when others then
+    return null;
+  end;
+  if ci = '' then return ''; end if;
+  if ci not like 'seat-tracker-extension/%' then return null; end if;
+  return btrim(split_part(substr(ci, length('seat-tracker-extension/') + 1), ';', 1));
+end $$;
+
+-- is this request from a Seat Tracker extension older than the required update?
+create or replace function public.client_outdated() returns boolean
+language plpgsql stable security definer set search_path = public as $$
+declare
+  v text := public.client_version();
+  u jsonb;
+begin
+  if v is null then return false; end if;
+  u := public.required_update();
+  if u is null then return false; end if;
+  if v = '' then return public.version_key(u ->> 'version') >= public.version_key('7.13.3'); end if;
+  return public.version_key(v) < public.version_key(u ->> 'version');
+end $$;
+
+-- sync_status() asks this first: an outdated extension gets an error saying
+-- what to do (its popup shows it), with hint 'update_required' and the update
+-- as JSON in the detail (newer extensions draw their Update required screen
+-- from it). Anyone else: the required update, or null.
+create or replace function public.check_client() returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare
+  u jsonb := public.required_update();
+  v text;
+begin
+  if not public.client_outdated() then return u; end if;
+  v := public.client_version();
+  raise exception using
+    message = format('Seat Tracker on this PC (%s) is out of date: the team requires %s or newer. Download it: %s — unzip it over the Seat Tracker folder, then press Reload Seat Tracker in the popup (Updates). Until then this PC does nothing for the team.',
+      case when coalesce(v, '') = '' then 'an older version' else v end, u ->> 'version', u ->> 'url'),
+    hint = 'update_required',
+    detail = u::text;
+end $$;
+
 create or replace function public.is_member() returns boolean
 language sql stable security definer set search_path = public
-as $$ select exists (select 1 from public.members where user_id = auth.uid()) $$;
+as $$ select not public.client_outdated() and exists (select 1 from public.members where user_id = auth.uid()) $$;
 
 create or replace function public.touch_updated_at() returns trigger
 language plpgsql as $$
@@ -452,30 +550,61 @@ create table if not exists public.vg_last_sales (
 alter table public.vg_last_sales add column if not exists listing_id text not null default '';
 create index if not exists vg_last_sales_event on public.vg_last_sales (vg_key, first_seen desc);
 create index if not exists vg_last_sales_tracked on public.vg_last_sales (event_key, sector_id);
--- Clean-up (2026-11-29). Before core 3.4.1 the scan saved one sale again and
--- again, two ways: it told events apart by name alone (two nights of one
--- show each saved the other's latest sale on every round), and it compared
--- prices to the cent while viagogo's display price moves by a few cents with
--- the rate ($185.26, $185.28, $185.26 …). A row that repeats the row before
--- it for the same viagogo event is that sale again and goes; the first one
--- stays. A repeat has the same section, row, tickets and currency, and the
--- same listing (whatever the price) or, when either has no listing, a price
--- within 2% (SK.lastSales.PRICE_DRIFT). Rows with no viagogo event ID are
--- left as they are. Safe to run again.
-with seq as (
-  select id, section, row_label, tickets, currency, listing_id, price,
-         lag(id) over w as p_id, lag(section) over w as p_section, lag(row_label) over w as p_row,
-         lag(tickets) over w as p_tickets, lag(currency) over w as p_currency,
-         lag(listing_id) over w as p_listing, lag(price) over w as p_price
-  from public.vg_last_sales
-  where vg_event_id <> ''
+-- Clean-up (2026-12-02): kept in dollars, and one row per sale. Safe to run again.
+-- 1. Every last sale is kept in dollars: nobody in the team sells in anything
+--    else. viagogo answered some reads in lek all the same, so a row in lek (or
+--    any other currency) is turned into dollars at the team's rate of its day
+--    (fx_rates, lek per unit: the closest earlier day, else the oldest), as the
+--    scan now does before it saves (SK.lastSales.inDollars). With no rate yet
+--    a row stays as it is.
+update public.vg_last_sales v
+   set price = round(v.price * r.from_rate / r.usd_rate, 2), currency = 'USD', updated_at = now()
+  from (
+    select s.id,
+           case when s.currency = 'ALL' then 1 else (f.lek_per ->> s.currency)::numeric end as from_rate,
+           (f.lek_per ->> 'USD')::numeric as usd_rate
+      from public.vg_last_sales s
+      cross join lateral (
+        select coalesce(
+          (select x.lek_per from public.fx_rates x where x.day <= s.first_seen::date order by x.day desc limit 1),
+          (select x.lek_per from public.fx_rates x order by x.day limit 1)) as lek_per
+      ) f
+     where s.currency not in ('USD', '') and s.price > 0
+  ) r
+ where v.id = r.id and r.from_rate > 0 and r.usd_rate > 0;
+-- 2. One sale was saved again and again: by name alone (two nights of one
+--    show), to the cent ($185.26, $185.28 …), and as each reader wrote it
+--    ("BLOCK E" in viagogo's answer to the scan, "E" in a sell page's toast;
+--    dollars on one read, lek on the next). A row that repeats the row before
+--    it for the same viagogo event is that sale again and goes; the first one
+--    stays. A repeat has the same tickets and the same listing, whatever else
+--    it says, or, when either has no listing, the same section without its
+--    "Block"/"Section"/"Sector" word, the same row when both show one, and a
+--    price within 2% (SK.lastSales.compare). Rows with no viagogo event ID are
+--    left as they are.
+with k as (
+  select id, vg_event_id, first_seen, tickets, listing_id, price, currency,
+         coalesce(nullif(regexp_replace(regexp_replace(lower(section), '^(section|sector|block)\s*:?\s*', ''), '[^a-z0-9]', '', 'g'), ''),
+                  regexp_replace(lower(section), '[^a-z0-9]', '', 'g')) as sec,
+         regexp_replace(lower(row_label), '[^a-z0-9]', '', 'g') as rw
+    from public.vg_last_sales
+   where vg_event_id <> ''
+), seq as (
+  select k.*, lag(id) over w as p_id, lag(tickets) over w as p_tickets, lag(listing_id) over w as p_listing,
+         lag(sec) over w as p_sec, lag(rw) over w as p_rw, lag(price) over w as p_price, lag(currency) over w as p_currency
+    from k
   window w as (partition by vg_event_id order by first_seen, id)
 )
 delete from public.vg_last_sales v using seq s
-where v.id = s.id and s.p_id is not null
-  and (s.section, s.row_label, s.tickets, s.currency) is not distinct from (s.p_section, s.p_row, s.p_tickets, s.p_currency)
-  and case when s.listing_id <> '' and s.p_listing <> '' then s.listing_id = s.p_listing
-           else abs(coalesce(s.price, 0) - coalesce(s.p_price, 0)) <= 0.02 * greatest(coalesce(s.price, 0), coalesce(s.p_price, 0)) end;
+ where v.id = s.id and s.p_id is not null
+   and s.tickets is not distinct from s.p_tickets
+   and case when s.listing_id <> '' and s.p_listing <> '' then s.listing_id = s.p_listing
+            else s.sec = s.p_sec
+             and (s.rw = '' or s.p_rw = '' or s.rw = s.p_rw)
+             -- still two currencies (no rate to turn one): the prices are not compared
+             and (coalesce(nullif(s.currency, ''), 'USD') <> coalesce(nullif(s.p_currency, ''), 'USD')
+                  or abs(coalesce(s.price, 0) - coalesce(s.p_price, 0)) <= 0.02 * greatest(coalesce(s.price, 0), coalesce(s.p_price, 0)))
+       end;
 
 -- ------------------------------------------------ viagogo stored scans
 
@@ -1552,9 +1681,11 @@ returns void language sql as $$
 $$;
 
 -- one small call tells a PC which tables changed since it last looked
+-- ('update' first: an outdated extension is told to update, see check_client)
 create or replace function public.sync_status()
 returns jsonb language sql stable as $$
   select jsonb_build_object(
+    'update',   public.check_client(),
     'now',      now(),
     'member',   public.is_member(),
     'team',     (select concat(max(updated_at), '|', count(*)) from public.team_settings),
@@ -1628,7 +1759,8 @@ begin
                            'leases', 'alerts', 'handled_commands', 'fx_rates', 'sector_prices', 'vg_last_sales'] loop
     execute format('alter table public.%I enable row level security', t);
     execute format('drop policy if exists team_members on public.%I', t);
-    execute format('create policy team_members on public.%I for all to authenticated using (public.is_member()) with check (public.is_member())', t);
+    -- (select …): asked once per query, not once per row (is_member also checks the PC's version)
+    execute format('create policy team_members on public.%I for all to authenticated using ((select public.is_member())) with check ((select public.is_member()))', t);
   end loop;
 end $$;
 
@@ -1699,6 +1831,8 @@ revoke insert, update, delete on public.shared_lots, public.shared_tickets, publ
 -- viagogo stored scans and daily records change only through their functions (the app included)
 revoke insert, update, delete on public.vg_scans, public.vg_scan_days from authenticated;
 grant usage, select on all sequences in schema public to authenticated;
+grant execute on function public.version_key(text), public.required_update(), public.client_version(),
+  public.client_outdated(), public.check_client() to authenticated;
 grant execute on function public.is_member(), public.claim_lease(text, text, int), public.release_lease(text, text),
   public.sync_status(), public.cleanup_old(), public.touch_updated_at(), public.assign_event_num(),
   public.assign_request_num(), public.check_ticket(), public.check_listing_ticket(),

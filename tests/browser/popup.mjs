@@ -442,7 +442,7 @@ const READ = `window.__t = {
       window.confirm = () => true;
       const base = window.__state;
       window.__state = () => { const st = base(); st.lastSaleScan.blockedUntil = 0; st.lastSaleScan.block = null;
-        st.update = { installed: '3.0.0', pending: true,
+        st.update = { installed: '3.0.0', pending: true, requiredFrom: Date.now() - 3000000, blocked: null,
           latest: { version: '3.1.0', url: 'https://drive.google.com/file/d/abc/view', note: 'fixes the viagogo listings', at: Date.now() - 3600000, by: 'Aldo' } };
         st.devices = [{ id: 'pc1', name: 'Office', owner: 'Sam Rivers', lastSeen: Date.now(), online: true, thisPc: true, version: '3.0.0' },
           { id: 'pc2', name: 'Laptop', owner: 'Aldo', lastSeen: Date.now() - 3 * 3600000, online: false, thisPc: false, version: '3.1.0' }];
@@ -462,8 +462,11 @@ const READ = `window.__t = {
       && /Unzip it and copy its files over your old Seat Tracker folder/.test(upText),
       'the section: this PC, what is shared, by whom, the note and the steps', upText.slice(0, 400));
     const pcs = await t.eval(`[...document.querySelectorAll('.up-pc')].map(r => r.className + ' | ' + r.textContent)`);
-    expect(pcs.length === 2 && /old/.test(pcs[0]) && /3\.0\.0 · not updated/.test(pcs[0]) && !/old/.test(pcs[1].split('|')[0]),
-      'each PC with its version; the one behind is marked', pcs);
+    expect(pcs.length === 2 && /old/.test(pcs[0]) && /3\.0\.0 · stopped until updated/.test(pcs[0]) && !/old/.test(pcs[1].split('|')[0]),
+      'each PC with its version; the one behind is marked, stopped since the update is required', pcs);
+    expect(/Required: since .*a PC on an older version does nothing for the team until it installs it/.test(upText)
+      && /Every version shared here is required: 10 minutes after you send it/.test(upText),
+      'every shared update is required, and the section says from when', upText);
     await t.eval(`(() => { [...document.querySelectorAll('#updateBar button')].find(b => b.textContent === 'Download').click(); return true; })()`);
     const dl = await until(() => t.eval(`window.__opened.find(u => /drive\.google\.com/.test(u)) || null`), 2000);
     expect(!!dl, 'Download opens the shared link', dl);
@@ -484,6 +487,33 @@ const READ = `window.__t = {
     await t.eval(`(() => { for (const x of document.querySelectorAll('#listings, #viewswitch')) x.hidden = true; document.getElementById('updateBox').scrollIntoView(); return true; })()`);
     await sleep(200);
     console.log('  screenshot:', await t.shot('popup-updates.png'));
+
+    /* A REQUIRED UPDATE: the database refuses this PC, so the popup shows only how to update */
+    await t.eval(`(() => {
+      const base = window.__state;
+      window.__unblocked = base;
+      window.__state = () => { const st = base();
+        st.update = Object.assign({}, st.update, { blocked: { version: '3.1.0', url: 'https://x.test/st-3.1.0.zip', note: 'fixes the viagogo listings', have: '3.0.0', since: Date.now() } });
+        return st; };
+      document.getElementById('muteBtn').click();
+      [...document.querySelectorAll('#muteMenu button')].find(b => b.textContent === '30 min').click();
+      return true; })()`);
+    const req = await until(() => t.eval(`(() => { const b = document.querySelector('#blocked .upreq'); return b ? b.textContent : null; })()`), 3000);
+    expect(!!req && /Update required/.test(req) && /requires Seat Tracker 3\.1\.0; this PC runs 3\.0\.0/.test(req) && /does nothing for the team/.test(req)
+      && /Reload Seat Tracker/.test(req) && /Check again/.test(req), 'blocked: the Update required card, with the versions and what to do', req);
+    const hiddenMain = await t.eval(`document.getElementById('main').hidden && document.getElementById('scanBtn').hidden`);
+    expect(hiddenMain === true, 'and nothing else: the panel and the scan button are gone');
+    await t.eval(`(() => { [...document.querySelectorAll('#blocked button')].find(b => /^Download/.test(b.textContent)).click(); return true; })()`);
+    const dl2 = await until(() => t.eval(`window.__opened.find(u => /st-3\.1\.0\.zip/.test(u)) || null`), 2000);
+    expect(!!dl2, 'Download opens the link to the required version', dl2);
+    console.log('  screenshot:', await t.shot('popup-update-required.png'));
+    await t.eval(`(() => {
+      window.__state = window.__unblocked;
+      document.getElementById('muteBtn').click();
+      [...document.querySelectorAll('#muteMenu button')].find(b => b.textContent === '30 min').click();
+      return true; })()`);
+    const back = await until(() => t.eval(`!document.getElementById('main').hidden || null`), 3000);
+    expect(!!back, 'updated: the popup is back');
 
     /* Settings: old PCs can be taken off the list */
     await t.eval(`(() => {

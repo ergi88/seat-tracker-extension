@@ -7,6 +7,15 @@
  * and compares it with the version it runs (manifest.json's "version").
  *
  *   update = { version: '3.1.0', url: 'https://…', note: '', at: ms, by: 'Ergi' }
+ *
+ * Every update shared there is REQUIRED (the team's rule, 2026-12-02): from
+ * REQUIRED_AFTER_MS after it is shared, the database refuses every Seat
+ * Tracker older than it (supabase/schema.sql client_outdated), so an
+ * outdated PC's work no longer counts and it does nothing until it is
+ * updated. The wait lets every PC online, old ones too, fetch the link first.
+ * A PC says which version it runs on every database request (clientInfo);
+ * versions before IDENTIFIED say nothing, so they count as older only than
+ * an update at IDENTIFIED or after. Pure: copied to the phone app.
  * ------------------------------------------------------------------ */
 (function (root) {
   'use strict';
@@ -51,6 +60,34 @@
     return { version, url: u.href, note, at: now || Date.now(), by: String(by || '') };
   }
 
-  SK.update = { VERSION_RE, installed, compare, pending, clean };
+  /* ---------------- a required update ------------------------------ */
+
+  /* keep these three as supabase/schema.sql has them (required_update, client_outdated) */
+  const REQUIRED_AFTER_MS = 10 * 60000;
+  const IDENTIFIED = '7.13.3';
+  const CLIENT_PREFIX = 'seat-tracker-extension/';
+
+  /* what every database request says about this copy (X-Client-Info) */
+  const clientInfo = version => CLIENT_PREFIX + String(version || installed());
+
+  /* when the shared update starts to be required -> ms | 0 (none shared) */
+  function requiredFrom(update) {
+    if (!update || !VERSION_RE.test(String(update.version || '')) || !update.url) return 0;
+    return (Number(update.at) || 0) + REQUIRED_AFTER_MS;
+  }
+
+  /* Is a PC running `version` stopped by the shared `update` at `now`?
+   * version '' = unknown (it ran a Seat Tracker from before IDENTIFIED). */
+  function blocks(update, version, now) {
+    const from = requiredFrom(update);
+    if (!from || (now || Date.now()) < from) return false;
+    if (!version) return compare(update.version, IDENTIFIED) >= 0;
+    return compare(version, update.version) < 0;
+  }
+
+  SK.update = {
+    VERSION_RE, installed, compare, pending, clean,
+    REQUIRED_AFTER_MS, IDENTIFIED, CLIENT_PREFIX, clientInfo, requiredFrom, blocks
+  };
   if (typeof module === 'object' && module.exports) module.exports = SK;
 })(globalThis);
