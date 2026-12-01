@@ -283,6 +283,48 @@ test('Düsseldorf: a layout cached before the pieces were merged is built again,
   assert.equal(asked.length, 1);
 });
 
+/* posttick re-prices seats per event (seats.io objectCategories): in
+ * Düsseldorf 73 seats of D were drawn CAT 4 (130 €) and sell as CAT 5 (90 €),
+ * 360 of J drawn CAT 9 (40 €) sell as CAT 10 (30 €) */
+test('the seat\'s category for this event wins over the drawing\'s, and keeps the drawing\'s type', () => {
+  const catOf = PT.eventCategories({ objectCategories: { 'Block D-3-7': '4', 'Block J-1-1': 8, 'X-1-1': 'vip', 'X-1-2': '' } });
+  assert.equal(catOf('Block D-3-7', 3), 4);
+  assert.equal(catOf('Block J-1-1', 7), 8);
+  assert.equal(catOf('X-1-1', 1), 'vip');
+  assert.equal(catOf('X-1-2', 1), 1, 'an empty one is no change');
+  assert.equal(catOf('Block D-3-8', 3), 3, 'a seat not re-priced keeps its own');
+  assert.equal(PT.eventCategories({})('A-1-1', 5), 5);
+  assert.equal(PT.eventCategories({ objectCategories: [] })('0', 5), 5);
+  assert.equal(PT.eventCategories(null)('A-1-1', 5), 5);
+});
+
+test('Düsseldorf: a scan prices re-priced seats as the chart does, and follows posttick when it changes them', async () => {
+  const cache = { layout: { shape: 2, version: 663, chartKey: 'chart-d', sectors: PT.buildLayout(BENCH) } };
+  let overrides = { 'Block A-1-2': '4', 'Sperrsitz links-Sperrsitz links-5': '8' };
+  const ctx = {
+    net: {
+      async json() { return { chartKey: 'chart-d', drawingVersion: 663, format: 0, channels: [], forSaleConfigsPerEvent: {}, categories: [], objectCategories: overrides }; },
+      async buffer(url) { assert.match(url, /object-statuses/); return encode0({}, 'chart-d'); }
+    },
+    cacheGet: async name => cache[name],
+    cacheSet: async (name, value) => { cache[name] = value; }
+  };
+  const ev = { siteId: 'abstraction_media/2027_01_04_max_amini_mitsubishi_duesseldorf', extra: { workspaceKey: WS, eventKey: EV, region: 'eu', chartKey: 'chart-d' } };
+  const got = await site.scan(ev, ['Block A', 'Sperrsitz links'], ctx);
+  const cat = (res, sec, label) => res.results[sec].seats.find(s => s.label === label).cat;
+  assert.equal(cat(got, 'Block A', '1'), 1, 'drawn with the section\'s category, not re-priced');
+  assert.equal(cat(got, 'Block A', '2'), 4, 'drawn as 2, sold as 4');
+  assert.equal(cat(got, 'Sperrsitz links', '5'), 8);
+  assert.equal(cat(got, 'Sperrsitz links', '4'), 11);
+  /* what the sidebar, the price chips and the app's dots count */
+  assert.deepEqual(SK.rules.packScan('Block A', got.results['Block A'].seats, site.rowOrder).cats,
+    { 1: { total: 1, avail: 1 }, 4: { total: 1, avail: 1 } });
+  /* never stored with the drawing: posttick puts the seat back, the next scan follows */
+  assert.equal(cache.layout.sectors[0].rows[0].seats[1].cat, 2);
+  overrides = {};
+  assert.equal(cat(await site.scan(ev, ['Block A'], ctx), 'Block A', '2'), 2);
+});
+
 test('the buy price is in the currency the event sells in', () => {
   const P = SK.profit;
   const cats = { 1: { price: 245 }, 12: { price: 25 } };

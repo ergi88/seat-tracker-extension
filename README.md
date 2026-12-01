@@ -782,6 +782,12 @@ Phone setup: install the **ntfy** app, subscribe to a long, hard-to-guess topic,
   page for other shows, in the currency the page sells in (its schema.org `priceCurrency`): euro in
   Tirana and Düsseldorf, dollars for Max Amini in Istanbul. The buy price and the face values carry
   that currency.
+- **Posttick seats re-priced for one show.** posttick can move seats to another price for one event
+  without redrawing the chart, and its map colours and prices them by that. Every scan reads those
+  changes and prices each seat as the map does. In Düsseldorf, 73 seats of D (and some of C, 2, 3,
+  22, 23) are drawn CAT 4 (130 €) but sell as CAT 5 (90 €). 360 of J (and some of 15, 35) are drawn
+  CAT 9 (40 €) but sell as CAT 10 (30 €). Before 7.13.2 they were scanned at the drawn price, so the
+  price dots, chips and blocks were wrong there until the next scan.
 - **Posttick sections drawn in pieces.** A section can be drawn as more than one piece under one name:
   in Düsseldorf (Mitsubishi Electric Halle, 04.01.2027) each side bench, **Sperrsitz links** and
   **Sperrsitz rechts**, is two pieces (seats 91–116 and 1–90 on the left). The pieces are one sector,

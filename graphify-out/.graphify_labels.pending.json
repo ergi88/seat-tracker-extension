@@ -2,6 +2,7 @@
   "0": "viagogo-event.js",
   "16": "profit.js",
   "21": "sales.js",
+  "33": "kindOf",
   "74": "posttick.test.js",
   "75": "ticketalerts.test.js",
   "84": "stages.js",
@@ -13,7 +14,7 @@
   "90": "takeList",
   "91": "saveListings",
   "92": "Plan: team scans — hourly, checked before saving, rolled up into daily records",
-  "93": "startScan",
+  "93": "bodySig",
   "94": "market.test.js",
   "95": "faceTable",
   "96": "boot",
@@ -25,6 +26,8 @@
   "102": "Plan: store viagogo event scans for analysis (\"market scans\")",
   "103": "3. Database — `supabase/schema.sql`",
   "104": "scandays.js",
+  "105": "diffScans",
+  "106": "4. Facts this plan relies on (checked 2026-11-30)",
   "108": "ring",
   "109": "tab"
 }

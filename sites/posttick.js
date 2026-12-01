@@ -15,6 +15,8 @@
  *
  * Buyable = not booked/held, not excluded by the for-sale config and not
  * fenced inside a private sales channel (seats.io's own `selectable`).
+ * A seat's price is its category for this event (rendering-info's
+ * objectCategories) over the one it was drawn with.
  * On posttick taken seats are grey; CAT 1 is drawn crimson but is free.
  * ------------------------------------------------------------------ */
 (function (root) {
@@ -241,6 +243,26 @@
     return id => !bad.has(id) && (!onlyForSale || onlyForSale.has(id));
   }
 
+  /* posttick can re-price seats for one event without touching the drawing:
+   * rendering-info's objectCategories maps a seat's label to its category for
+   * this event ({ "Block D-3-7": "4" }), and the chart colours and prices the
+   * seat by it. Düsseldorf moved 738 seats one price down that way (D, C and
+   * blocks 2, 3, 22, 23 from CAT 4 to CAT 5; J, 15 and 35 from CAT 9 to
+   * CAT 10). It changes whenever posttick edits the event, so it is read on
+   * every scan and never cached with the drawing. The key keeps the drawing's
+   * type, a number, as the stored scans have it.
+   * -> (id, drawnCat) => the seat's category for this event */
+  function eventCategories(info) {
+    const raw = info && info.objectCategories;
+    const map = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    return (id, drawn) => {
+      if (!Object.prototype.hasOwnProperty.call(map, id)) return drawn;
+      const k = map[id];
+      if (k === null || k === undefined || k === '') return drawn;
+      return /^\d+$/.test(String(k)) ? Number(k) : k;
+    };
+  }
+
   /* { <key>: { key, label, color, price } }: the known table wins, then the page.
    * rendering-info sends categories as a plain array, the drawing wraps it in { list }. */
   function buildCategories(info, pagePrices, table) {
@@ -329,6 +351,7 @@
       const layout = await layoutFor(ctx, keys, info);
       const statuses = await fetchSeatsio(ctx, `events/object-statuses?event_key=${x.eventKey}`, keys, formatOf(info));
       const isFree = unavailableSet(info, statuses, x.eventKey);
+      const catOf = eventCategories(info);
 
       const bySec = new Map(layout.map(s => [s.label, s]));
       const results = {};
@@ -338,7 +361,7 @@
         if (!sec) { errors.push(`${shortSec(id)}: no longer on the chart`); continue; }
         const seats = [];
         for (const row of sec.rows) {
-          for (const s of row.seats) seats.push({ row: row.label, label: s.label, x: s.x, y: s.y, free: isFree(s.id), cat: s.cat, id: s.id });
+          for (const s of row.seats) seats.push({ row: row.label, label: s.label, x: s.x, y: s.y, free: isFree(s.id), cat: catOf(s.id, s.cat), id: s.id });
         }
         results[id] = { seats };
       }
@@ -347,7 +370,7 @@
     }
   });
 
-  SK.posttick = { decodeSeatsio, parsePage, parsePrices, parseCurrency, parseStart, buildLayout, shortSec, catSlug, pathOf };
+  SK.posttick = { decodeSeatsio, parsePage, parsePrices, parseCurrency, parseStart, buildLayout, eventCategories, shortSec, catSlug, pathOf };
 
   if (typeof module === 'object' && module.exports) module.exports = SK;
 })(globalThis);
