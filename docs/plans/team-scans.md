@@ -1,8 +1,10 @@
 # Plan: team scans — hourly, checked before saving, rolled up into daily records
 
-Status: **plan only, nothing built.** Written 2026-12-01. Every decision in it was made by the
-owner of the product on 2026-12-01. Don't reopen them when building; ask only if something is very
-unsettling.
+Status: **implemented 2026-12-01, not committed, not released.** Sections 3–10 are built in both
+repos. Left for the owner: section 12 (run `supabase/schema.sql` in Supabase before any PC updates,
+update the PCs, deploy the app, the check on a real event, the commits). Written 2026-12-01. Every
+decision in it was made by the owner of the product on 2026-12-01. Don't reopen them when building;
+ask only if something is very unsettling.
 
 It replaces parts of [market-scans.md](market-scans.md): the team-wide listing tables
 (`vg_market_scans`, `vg_market_listings`), the newest-2 rule (already gone), and Save scan by itself

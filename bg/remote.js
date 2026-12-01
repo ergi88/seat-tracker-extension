@@ -507,15 +507,18 @@ const Remote = (() => {
     return (out || []).length;
   }
 
-  /* ---------------- saved viagogo event scans ------------------------
-   * Your own, every save kept (2026-12-01: no newest-two rule any more). Not
-   * mirrored: they are large and only the drawer and the app read them.
-   * Listed without their rows (rows: null): the rows of the scans picked to
-   * compare come with vgScanRows. */
-  const VG_SCAN_LIST = 'id,vg_event_id,event_key,name,start_text,scanned_at,signed_in,complete,shown,total,listings,saved_by,created_at';
-  async function saveVgScan(row) {
-    await Supa.rest('POST', 'vg_scans?on_conflict=user_id,vg_event_id,scanned_at', { body: [row], prefer: 'resolution=ignore-duplicates,return=minimal' });
-    return listVgScans(row.vg_event_id);
+  /* ---------------- the team's stored viagogo event scans -----------
+   * docs/plans/team-scans.md. Written only through save_vg_scan, deleted
+   * only through delete_vg_scan (the newest) and compact_vg_day (a day more
+   * than 168 hours old becomes its daily record). Not mirrored: they are
+   * large and only the drawer and the app read them. Listed without their
+   * rows or summary (rows: null): the rows of the scans picked to compare
+   * come with vgScanRows. */
+  const VG_SCAN_LIST = 'id,vg_event_id,event_key,name,start_text,scanned_at,signed_in,complete,shown,total,listings,currency,saved_by,created_at';
+  /* -> { answer: save_vg_scan's answer, list: the event's stored scans now } */
+  async function saveVgScan(row, replaceId, auto) {
+    const answer = await Supa.rpc('save_vg_scan', { p_scan: row, p_replace: replaceId ? Number(replaceId) : null, p_auto: !!auto });
+    return { answer, list: await listVgScans(row.vg_event_id) };
   }
   async function listVgScans(vgEventId) {
     const rows = await Supa.rest('GET', `vg_scans?select=${VG_SCAN_LIST}&${eq('vg_event_id', String(vgEventId))}&order=scanned_at.desc`);
@@ -528,22 +531,20 @@ const Remote = (() => {
     const rows = await Supa.rest('GET', `vg_scans?select=*&${inList('id', ids)}`);
     return (rows || []).map(SK.market.scanFromRow);
   }
-  async function deleteVgScan(vgEventId, at) {
-    await Supa.rest('DELETE', `vg_scans?${eq('vg_event_id', String(vgEventId))}&${eq('scanned_at', new Date(Number(at)).toISOString())}`, { prefer: 'return=minimal' });
+  /* only the event's newest stored scan can go (an undo)
+   * -> { answer: { deleted } | { deleted: false, reason: 'gone' | 'not_newest' }, list } */
+  async function deleteVgScan(dbId, vgEventId) {
+    const answer = await Supa.rpc('delete_vg_scan', { p_id: Number(dbId) });
+    return { answer, list: vgEventId ? await listVgScans(vgEventId) : null };
   }
-
-  /* every saved scan of one event (yours: row level security) */
-  async function deleteVgScans(vgEventId) {
-    await Supa.rest('DELETE', `vg_scans?${eq('vg_event_id', String(vgEventId))}`, { prefer: 'return=minimal' });
+  /* every team scan stored before the cutoff, by event and time, with its summary */
+  async function dueVgScans(cutoffIso, limit) {
+    const rows = await Supa.rest('GET', `vg_scans?select=${VG_SCAN_LIST},summary&scanned_at=lt.${enc(cutoffIso)}&order=vg_event_id.asc,scanned_at.asc&limit=${Number(limit) || 1000}`);
+    return (rows || []).map(SK.market.scanFromRow);
   }
-
-  /* ---------------- viagogo market scans (the team's, for analysis) ---
-   * A complete drawer scan, header and listings in one call: the function
-   * stores it, or says a teammate stored this event within 15 minutes. Never
-   * mirrored, never read here: nothing shows them yet.
-   * -> { stored: true, id, listings } | { stored: false, reason: 'recent', by, at } */
-  async function saveMarketScan(scan, rows) {
-    return Supa.rpc('save_market_scan', { p_scan: scan, p_rows: rows });
+  /* one event's UTC day into its daily record -> compact_vg_day's answer */
+  async function compactVgDay(vgEventId, day, dbIds, summary) {
+    return Supa.rpc('compact_vg_day', { p_event: String(vgEventId), p_day: day, p_ids: (dbIds || []).map(Number), p_summary: summary });
   }
 
   /* a sale the "just sold" toast showed: a new one, or the same seen again */
@@ -765,6 +766,12 @@ const Remote = (() => {
     return ok === true;
   }
 
+  /* who holds a lease now, straight from Supabase -> { deviceId, expiresAt } | null */
+  async function readLease(name) {
+    const r = first(await Supa.rest('GET', `leases?select=name,device_id,expires_at&${eq('name', name)}`));
+    return r ? { deviceId: r.device_id, expiresAt: time(r.expires_at) } : null;
+  }
+
   async function releaseLease(name, deviceId) {
     await Supa.rpc('release_lease', { p_name: name, p_device: deviceId });
     await mutateMirror(m => { if (m.leases[name] && m.leases[name].deviceId === deviceId) delete m.leases[name]; });
@@ -863,10 +870,10 @@ const Remote = (() => {
     pull, toEvent, toRequest,
     insertEvent, patchEvent, deleteEvent,
     insertRequest, insertRequests, patchRequest, insertAccount, insertPurchases, insertTickets, insertReservation, confirmReservation, deleteReservation, deleteRequest, deleteRequests, saveListings, patchListing, patchListings, deleteListings, saveSales, patchSales,
-    patchTickets, unlinkTickets, shareSell, shareUnlink, insertSale, insertLastSale, patchLastSale, saveVgScan, listVgScans, vgScanRows, deleteVgScan, deleteVgScans, saveMarketScan, saveFx,
+    patchTickets, unlinkTickets, shareSell, shareUnlink, insertSale, insertLastSale, patchLastSale, saveVgScan, listVgScans, vgScanRows, deleteVgScan, dueVgScans, compactVgDay, saveFx,
     baselineState, casState, resetState, forgetRequest,
     saveScans, fetchScans, saveHealth,
-    claimLease, releaseLease,
+    claimLease, releaseLease, readLease,
     insertAlert, alertsSince, markHandled,
     ensureProfile, saveProfile, saveTeam, heartbeat, fetchDevices, deleteDevices,
     insertCatalog, upsertCatalog, markCatalogSite, cleanup,

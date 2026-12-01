@@ -477,18 +477,22 @@ where v.id = s.id and s.p_id is not null
   and case when s.listing_id <> '' and s.p_listing <> '' then s.listing_id = s.p_listing
            else abs(coalesce(s.price, 0) - coalesce(s.p_price, 0)) <= 0.02 * greatest(coalesce(s.price, 0), coalesce(s.p_price, 0)) end;
 
--- ------------------------------------------------ viagogo saved scans
+-- ------------------------------------------------ viagogo stored scans
 
--- A viagogo event page as read by the drawer's Scan, kept when Save is
--- pressed (or by itself, after every complete scan, on a PC with that
--- switched on): every listing of every section (rows: the drawer's
--- saved-scan rows). Every save is kept, until further notice (2026-12-01):
--- no newest-two rule and no clean-up; only Delete and Reset remove one. The
--- app and the drawer list them without their rows and fetch the rows of
--- the scans picked to compare. Their owner's alone: a signed-in scan knows
--- which listings are yours, and its prices are the ones viagogo shows you.
---   scanned_at  when the scan was read (two saves of one scan are one row)
+-- The team's stored scans of a viagogo event page, as read by the drawer's
+-- Scan (since 2026-12-01; each person's own before): at most one an hour by
+-- itself, when someone opens the event, plus saves by hand. Every listing of
+-- every section (rows: the drawer's saved-scan rows) and a small summary
+-- (summary: SK.market.scanSummary, with what changed since the stored scan
+-- of its kind before it). Written only through save_vg_scan; deleted only
+-- through delete_vg_scan (the newest) and compact_vg_day (a day more than
+-- 168 hours old becomes one vg_scan_days record). The app and the drawer
+-- list them without their rows and fetch the rows of the scans picked.
+-- docs/plans/team-scans.md
+--   user_id     who stored it
+--   scanned_at  when the scan was read (one scan per event and time)
 --   listings    listings for sale in it, for the list without the rows
+--   currency    the prices' currency (most rows'); with signed_in, its kind
 create table if not exists public.vg_scans (
   id          bigint generated always as identity primary key,
   user_id     uuid not null default auth.uid() references auth.users (id) on delete cascade,
@@ -506,182 +510,155 @@ create table if not exists public.vg_scans (
   saved_by    text not null default '',
   created_at  timestamptz not null default now()
 );
-create unique index if not exists vg_scans_one on public.vg_scans (user_id, vg_event_id, scanned_at);
+alter table public.vg_scans add column if not exists currency text not null default '';
+alter table public.vg_scans add column if not exists summary jsonb;
+
+-- one scan per event and time for the team (it was one per person)
+drop index if exists public.vg_scans_one;
+delete from public.vg_scans a using public.vg_scans b
+ where a.vg_event_id = b.vg_event_id and a.scanned_at = b.scanned_at and a.id > b.id;
+create unique index if not exists vg_scans_at on public.vg_scans (vg_event_id, scanned_at);
+
+-- the currency of scans stored before the column (their rows carry it)
+update public.vg_scans s set currency = coalesce((
+    select r->>'currency' from jsonb_array_elements(s.rows) r
+     where coalesce(r->>'currency', '') <> '' limit 1), '')
+ where s.currency = '' and jsonb_typeof(s.rows) = 'array' and jsonb_array_length(s.rows) > 0;
 
 -- Before 2026-12-01 a trigger kept only the newest two per person and event.
--- Gone: every saved scan stays.
 drop trigger if exists vg_scans_keep_two on public.vg_scans;
 drop function if exists public.keep_two_vg_scans();
 
--- ------------------------------------------------ viagogo market scans
--- Every complete Scan of a viagogo event page in the drawer, stored on its
--- own for the team's later analysis (charts). Separate from the saved scans
--- above: nobody presses anything, and nothing here is shown yet.
--- Shared with the team: it is the market's. Prices are viagogo's DISPLAY
--- prices, as the scanning viewer saw them, in their currency: two viewers (or
--- one signed in and out) see different numbers, so a chart groups by user_id
--- and signed_in. A scan made with viagogo's filters on is never sent.
--- At most one per event per 15 minutes per kind (signed in / out), team-wide,
--- judged on the scans' own times. Written only by save_market_scan; never
--- edited. Kept until 90 days after the event (365 days after the scan when
--- the page gave no date): cleanup_market_scans.
---   start_text      the event's start as the page's ld+json gives it
---   event_at_local  the same cut to minutes, venue-local time (no zone)
---   started_at      when Scan was pressed; scanned_at when the list was read
---   pages           how many times "Show more" was pressed
---   shown / total   viagogo's own "Showing X of Y" at the end
---   page_query      the page's query string, without lt/lg (the viewer's location)
---   device_name     the PC; ext_version / core_version what it ran
-create table if not exists public.vg_market_scans (
-  id             bigint generated always as identity primary key,
-  user_id        uuid references auth.users (id) on delete set null,
-  vg_event_id    text not null,
-  event_key      text references public.events (key) on delete set null,
-  name           text not null default '',
-  venue          text not null default '',
-  start_text     text not null default '',
-  event_at_local timestamp,
-  scanned_at     timestamptz not null,
-  started_at     timestamptz,
-  duration_ms    int,
-  pages          int,
-  signed_in      boolean not null,
-  shown          int,
-  total          int,
-  listings       int not null default 0,   -- for sale (not sold, with a price)
-  rows_read      int not null default 0,   -- every row stored, sold ones too
-  page_query     text not null default '',
-  device_name    text not null default '',
-  ext_version    text not null default '',
-  core_version   text not null default '',
-  created_at     timestamptz not null default now()
+-- One viagogo event's day (a UTC day), made from that day's stored scans
+-- once the whole day is more than 168 hours old (compact_vg_day); the day's
+-- scans go in the same step. Kept until further notice. summary: section 4.4
+-- of docs/plans/team-scans.md (SK.market.dayOf). The team's, like vg_scans.
+create table if not exists public.vg_scan_days (
+  vg_event_id text not null,
+  day         date not null,
+  event_key   text references public.events (key) on delete set null,
+  name        text not null default '',
+  start_text  text not null default '',
+  scans       int not null default 0,
+  summary     jsonb not null,
+  made_by     uuid default auth.uid() references auth.users (id) on delete set null,
+  created_at  timestamptz not null default now(),
+  primary key (vg_event_id, day)
 );
-create index if not exists vg_market_scans_event on public.vg_market_scans (vg_event_id, signed_in, scanned_at desc);
 
--- One row per listing per stored scan, in viagogo's list order (n).
---   listing_id     viagogo's, signed in only (signed out a row has none)
---   position       its place in the list as read, 1 = first
---   sector_id/code the tracked event's sector its section matched, if any
---   price          the price shown; was_price the struck-through one (null when none)
---   discount_text  the "-41%" badge as shown; discount_pct its number (41)
---   qty_text       the card's raw "1 - 6 tickets together"
---   left_count     "Only N left", when shown
---   tickets        left_count when shown, else the top of the range
---   split          DERIVED from what the card shows, never viagogo's own split
---                  setting (the buyer's card does not show it):
---                    single        one ticket
---                    all_together  "N tickets", nothing more left than N
---                    fixed         "N tickets" with more left: a buyer takes exactly N
---                    range         "1 - 6 tickets together"
---                    unknown       no quantity read
---   owner_id       whose listing it was at scan time: the scanner's or a
---                  teammate's (by listing ID), else null (always null signed out)
--- Seats are not stored: for the team's own listings a chart joins
--- listing_tickets -> tickets by listing_id.
-create table if not exists public.vg_market_listings (
-  scan_id       bigint not null references public.vg_market_scans (id) on delete cascade,
-  n             int not null,
-  listing_id    text,
-  position      int,
-  sprite        text not null default '',
-  zone          text not null default '',
-  section       text not null default '',
-  row_label     text not null default '',
-  sector_id     text,
-  sector_code   text,
-  price         numeric,
-  was_price     numeric,
-  currency      text not null default '',
-  discount_text text not null default '',
-  discount_pct  numeric,
-  qty_min       int,
-  qty_max       int,
-  left_count    int,
-  qty_text      text not null default '',
-  tickets       int,
-  split         text not null default 'unknown'
-                check (split in ('single', 'all_together', 'fixed', 'range', 'unknown')),
-  features      text[] not null default '{}',
-  tags          text[] not null default '{}',
-  sold          boolean not null default false,
-  mine          boolean not null default false,
-  owner_id      uuid references auth.users (id) on delete set null,
-  primary key (scan_id, n)
-);
-create index if not exists vg_market_listings_listing on public.vg_market_listings (listing_id) where listing_id is not null;
-
--- The only way in: one call, one transaction (the header and every row, or
--- nothing). p_scan is the header, p_rows the listings in list order; who
--- scanned is the caller (auth.uid()), never what the PC says. A tracked event
--- or an owner that no longer exists is dropped, never a reason to refuse.
--- -> { "stored": true, "id": …, "listings": n }
---  | { "stored": false, "reason": "recent", "by": "<user id>", "at": "<scanned_at>" }
--- Refused (raised): not_member, bad_scan.
-create or replace function public.save_market_scan(p_scan jsonb, p_rows jsonb) returns jsonb
-language plpgsql security definer set search_path = public as $$
-declare v_ev text; v_in boolean; v_at timestamptz;
-        v_prev record; v_id bigint; v_n int;
+-- The only way a scan is stored. p_scan is SK.market.scanToRow(...), with
+-- rows, summary and currency; who stored it is the caller (auth.uid()).
+-- p_replace: the event's newest scan, deleted in the same step (a save by
+-- hand that replaces it). p_auto: stored by itself, once an hour at most.
+-- -> { stored: true, id, replaced }
+--  | { stored: false, reason, at, by }   (at / by: the event's newest scan)
+--    recent     automatic, and the newest is less than 50 minutes older
+--    stale      p_replace is not the event's newest scan (any more)
+--    older      not newer than the newest: storing it would break the chain
+--    duplicate  the same event and time is already there
+-- Refused (raised): not_member, bad_scan (event id, a time unreadable, more
+-- than 10 minutes ahead or a day back, not complete, not 1-5000 rows, no
+-- summary). A day back at most, so nothing lands in a day already rolled up.
+create or replace function public.save_vg_scan(p_scan jsonb, p_replace bigint default null, p_auto boolean default false)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare v_ev text; v_at timestamptz; v_rows jsonb := p_scan->'rows';
+        v_nid bigint; v_nat timestamptz; v_nby text; v_id bigint;
 begin
   if not public.is_member() then raise exception 'not_member: not on the team'; end if;
   v_ev := p_scan->>'vg_event_id';
-  begin
-    v_in := coalesce((p_scan->>'signed_in')::boolean, false);
-    v_at := (p_scan->>'scanned_at')::timestamptz;
-  exception when others then
-    raise exception 'bad_scan: scan time or signed-in flag unreadable';
-  end;
-  if coalesce(v_ev, '') !~ '^\d{5,}$' or v_at is null or v_at > now() + interval '10 minutes' then
+  begin v_at := (p_scan->>'scanned_at')::timestamptz;
+  exception when others then raise exception 'bad_scan: scan time unreadable'; end;
+  if coalesce(v_ev, '') !~ '^\d{5,}$' or v_at is null
+     or v_at > now() + interval '10 minutes' or v_at < now() - interval '1 day' then
     raise exception 'bad_scan: event id or scan time missing or wrong';
   end if;
-  if (case when jsonb_typeof(p_rows) = 'array' then jsonb_array_length(p_rows) else 0 end) not between 1 and 5000 then
+  if not coalesce((p_scan->>'complete')::boolean, false) then raise exception 'bad_scan: only a complete scan is stored'; end if;
+  if jsonb_typeof(v_rows) is distinct from 'array' or jsonb_array_length(v_rows) not between 1 and 5000 then
     raise exception 'bad_scan: 1 to 5000 listings';
   end if;
-  -- two PCs finishing the same event at once: one waits for the other
-  perform pg_advisory_xact_lock(hashtext('market:' || v_ev || ':' || v_in::text));
-  select user_id, scanned_at into v_prev from public.vg_market_scans
-   where vg_event_id = v_ev and signed_in = v_in
-     and scanned_at > v_at - interval '15 minutes' and scanned_at < v_at + interval '15 minutes'
-   order by scanned_at desc limit 1;
-  if found then
-    return jsonb_build_object('stored', false, 'reason', 'recent', 'by', v_prev.user_id, 'at', v_prev.scanned_at);
+  if jsonb_typeof(p_scan->'summary') is distinct from 'object' then raise exception 'bad_scan: no summary'; end if;
+  -- two PCs storing the same event at once: one waits for the other
+  perform pg_advisory_xact_lock(hashtext('vgscan:' || v_ev));
+  select id, scanned_at, saved_by into v_nid, v_nat, v_nby from public.vg_scans
+   where vg_event_id = v_ev order by scanned_at desc limit 1;
+  if v_nid is not null and p_auto and v_nat > v_at - interval '50 minutes' then
+    return jsonb_build_object('stored', false, 'reason', 'recent', 'at', v_nat, 'by', v_nby);
   end if;
-  insert into public.vg_market_scans (user_id, vg_event_id, event_key, name, venue, start_text, event_at_local,
-      scanned_at, started_at, duration_ms, pages, signed_in, shown, total, listings, rows_read,
-      page_query, device_name, ext_version, core_version)
+  if p_replace is not null and v_nid is distinct from p_replace then
+    return jsonb_build_object('stored', false, 'reason', 'stale', 'at', v_nat, 'by', v_nby);
+  end if;
+  if v_nid is not null and v_at <= v_nat then
+    return jsonb_build_object('stored', false, 'reason', case when v_at = v_nat then 'duplicate' else 'older' end,
+                              'at', v_nat, 'by', v_nby);
+  end if;
+  if p_replace is not null then delete from public.vg_scans where id = p_replace; end if;
+  insert into public.vg_scans (user_id, vg_event_id, event_key, name, start_text, scanned_at, signed_in, complete,
+      shown, total, listings, currency, rows, summary, saved_by)
   select auth.uid(), v_ev, (select e.key from public.events e where e.key = nullif(s.event_key, '')),
-      coalesce(s.name, ''), coalesce(s.venue, ''), coalesce(s.start_text, ''),
-      s.event_at_local, v_at, s.started_at, s.duration_ms, s.pages, v_in, s.shown, s.total,
-      coalesce(s.listings, 0), jsonb_array_length(p_rows), coalesce(s.page_query, ''),
-      coalesce(s.device_name, ''), coalesce(s.ext_version, ''), coalesce(s.core_version, '')
-  from jsonb_populate_record(null::public.vg_market_scans, p_scan) s
+         coalesce(s.name, ''), coalesce(s.start_text, ''), v_at, coalesce(s.signed_in, false), true,
+         s.shown, s.total, coalesce(s.listings, 0), coalesce(s.currency, ''), v_rows, p_scan->'summary',
+         coalesce(s.saved_by, '')
+  from jsonb_populate_record(null::public.vg_scans, p_scan) s
   returning id into v_id;
-  insert into public.vg_market_listings (scan_id, n, listing_id, position, sprite, zone, section, row_label,
-      sector_id, sector_code, price, was_price, currency, discount_text, discount_pct, qty_min, qty_max,
-      left_count, qty_text, tickets, split, features, tags, sold, mine, owner_id)
-  select v_id, e.ord::int, nullif(r.listing_id, ''), r.position, coalesce(r.sprite, ''), coalesce(r.zone, ''),
-         coalesce(r.section, ''), coalesce(r.row_label, ''), r.sector_id, r.sector_code,
-         r.price, r.was_price, coalesce(r.currency, ''), coalesce(r.discount_text, ''), r.discount_pct,
-         r.qty_min, r.qty_max, r.left_count, coalesce(r.qty_text, ''), r.tickets, coalesce(r.split, 'unknown'),
-         coalesce(r.features, '{}'), coalesce(r.tags, '{}'), coalesce(r.sold, false), coalesce(r.mine, false),
-         (select u.id from auth.users u where u.id = r.owner_id)
-  from jsonb_array_elements(p_rows) with ordinality e(j, ord),
-       jsonb_populate_record(null::public.vg_market_listings, e.j) r;
-  get diagnostics v_n = row_count;
-  return jsonb_build_object('stored', true, 'id', v_id, 'listings', v_n);
+  return jsonb_build_object('stored', true, 'id', v_id, 'replaced', p_replace);
 end $$;
 
--- Retention, called from cleanup_old(). Its own function, run as its owner:
--- nobody may delete these rows straight (see the grants), cleanup_old() runs
--- as whoever calls it, and a delete it is not allowed would stop every other
--- clean-up in it. The listing rows go with their scan (on delete cascade).
--- A member (the PC holding the cleanup lease), or the SQL editor (no user).
-create or replace function public.cleanup_market_scans() returns void
+-- Only an event's newest stored scan can be deleted (an undo), by anyone on
+-- the team. -> { deleted: true } | { deleted: false, reason: gone | not_newest }
+create or replace function public.delete_vg_scan(p_id bigint) returns jsonb
 language plpgsql security definer set search_path = public as $$
+declare v_ev text; v_newest bigint;
 begin
-  if auth.uid() is not null and not public.is_member() then return; end if;
-  delete from public.vg_market_scans
-   where coalesce(event_at_local::date + 90, scanned_at::date + 365) < current_date;
+  if not public.is_member() then raise exception 'not_member: not on the team'; end if;
+  select vg_event_id into v_ev from public.vg_scans where id = p_id;
+  if not found then return jsonb_build_object('deleted', false, 'reason', 'gone'); end if;
+  perform pg_advisory_xact_lock(hashtext('vgscan:' || v_ev));
+  select id into v_newest from public.vg_scans where vg_event_id = v_ev order by scanned_at desc limit 1;
+  if v_newest is distinct from p_id then return jsonb_build_object('deleted', false, 'reason', 'not_newest'); end if;
+  delete from public.vg_scans where id = p_id;
+  return jsonb_build_object('deleted', true);
 end $$;
+
+-- One event's UTC day becomes its daily record, made by a PC (the one holding
+-- the "vgdays" lease) from the day's scans: p_ids are the scans it read,
+-- p_summary SK.market.dayOf(them). In one step: the record in, the scans out.
+-- -> { done: true, scans } | { done: false, reason }
+--    not_due  the day ended less than 168 hours ago
+--    empty    the day has no scans
+--    changed  p_ids is not exactly the day's scans (one came or went since)
+--    exists   the day already has its record (the scans stay)
+-- Refused (raised): not_member, bad_day (no summary).
+create or replace function public.compact_vg_day(p_event text, p_day date, p_ids bigint[], p_summary jsonb)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare v_from timestamptz := (p_day::timestamp at time zone 'UTC'); v_have bigint[]; v_meta record;
+begin
+  if not public.is_member() then raise exception 'not_member: not on the team'; end if;
+  if jsonb_typeof(p_summary) is distinct from 'object' then raise exception 'bad_day: no summary'; end if;
+  if v_from + interval '1 day' > now() - interval '168 hours' then
+    return jsonb_build_object('done', false, 'reason', 'not_due');
+  end if;
+  perform pg_advisory_xact_lock(hashtext('vgscan:' || p_event));
+  select array_agg(id order by id) into v_have from public.vg_scans
+   where vg_event_id = p_event and scanned_at >= v_from and scanned_at < v_from + interval '1 day';
+  if v_have is null then return jsonb_build_object('done', false, 'reason', 'empty'); end if;
+  if v_have is distinct from (select array_agg(x order by x) from unnest(p_ids) x) then
+    return jsonb_build_object('done', false, 'reason', 'changed');
+  end if;
+  select name, start_text, event_key into v_meta from public.vg_scans
+   where id = any(v_have) order by scanned_at desc limit 1;
+  insert into public.vg_scan_days (vg_event_id, day, event_key, name, start_text, scans, summary)
+  values (p_event, p_day, v_meta.event_key, v_meta.name, v_meta.start_text, array_length(v_have, 1), p_summary)
+  on conflict (vg_event_id, day) do nothing;
+  if not found then return jsonb_build_object('done', false, 'reason', 'exists'); end if;
+  delete from public.vg_scans where id = any(v_have);
+  return jsonb_build_object('done', true, 'scans', array_length(v_have, 1));
+end $$;
+
+-- 2026-12-01: one team store (vg_scans) replaced the listing tables; never used in production
+drop function if exists public.save_market_scan(jsonb, jsonb);
+drop function if exists public.cleanup_market_scans();
+drop table if exists public.vg_market_listings;
+drop table if exists public.vg_market_scans;
 
 -- ------------------------------------------------------------- tickets
 -- A ticket is one page of a ticket PDF, with its own file: listings link to
@@ -1597,7 +1574,8 @@ returns jsonb language sql stable as $$
     'purchases', (select concat(max(updated_at), '|', count(*)) from public.purchases where user_id = auth.uid()),
     'prices',   (select concat(max(updated_at), '|', count(*)) from public.sector_prices),
     'lastSales', (select concat(max(updated_at), '|', count(*)) from public.vg_last_sales),
-    'vgScans',  (select concat(max(created_at), '|', count(*)) from public.vg_scans where user_id = auth.uid()),
+    'vgScans',  (select concat(max(created_at), '|', count(*)) from public.vg_scans),
+    'vgDays',   (select concat(max(created_at), '|', count(*)) from public.vg_scan_days),
     'tickets',  (select concat(max(updated_at), '|', count(*)) from public.tickets where user_id = auth.uid()),
     'ticketLinks', (select concat(max(updated_at), '|', count(*)) from public.listing_tickets where user_id = auth.uid()),
     'deposits', (select concat(max(updated_at), '|', count(*)) from public.deposits where user_id = auth.uid()),
@@ -1637,11 +1615,8 @@ returns void language sql as $$
   delete from public.listings where market = 'stubhub' and updated_at < now() - interval '120 days'
     and btrim(status) !~* '^(active|live|pending|draft|paused|on hold)\y';
   delete from public.vg_last_sales where last_seen < now() - interval '180 days';
-  -- saved viagogo scans (vg_scans) are kept until further notice (2026-12-01):
-  -- no clean-up here; they went after 120 days before
-  -- market scans: 90 days after the event, or 365 after the scan when the
-  -- page gave no date (the delete itself runs as the owner: see the function)
-  select public.cleanup_market_scans();
+  -- stored viagogo scans (vg_scans) are rolled up into vg_scan_days by the
+  -- PCs (compact_vg_day); days are kept until further notice
 $$;
 
 -- ------------------------------------------------------- row level security
@@ -1676,12 +1651,12 @@ create policy own_sales on public.sales for all to authenticated
   with check (public.is_member() and user_id = auth.uid());
 
 -- buying accounts (names, birthdays), purchases, their tickets and the listings
--- those are on, saved viagogo scans, deposits with the sales they paid, and
--- reservations: their owner's alone
+-- those are on, deposits with the sales they paid, and reservations: their
+-- owner's alone
 do $$
 declare t text;
 begin
-  foreach t in array array['buy_accounts', 'purchases', 'vg_scans', 'tickets', 'listing_tickets', 'deposits', 'deposit_sales', 'reservations'] loop
+  foreach t in array array['buy_accounts', 'purchases', 'tickets', 'listing_tickets', 'deposits', 'deposit_sales', 'reservations'] loop
     execute format('alter table public.%I enable row level security', t);
     execute format('drop policy if exists own_rows on public.%I', t);
     execute format('create policy own_rows on public.%I for all to authenticated using (public.is_member() and user_id = auth.uid()) with check (public.is_member() and user_id = auth.uid())', t);
@@ -1695,13 +1670,15 @@ drop policy if exists shares_read on public.shares;
 create policy shares_read on public.shares for select to authenticated
   using (public.is_member() and public.share_has(id, auth.uid()));
 
--- viagogo market scans: the whole team reads them; nobody writes them
--- straight (no policy for it, and the grants below take the right away):
--- only save_market_scan adds, and only cleanup_market_scans removes
+-- viagogo stored scans (each person's own before 2026-12-01) and their daily
+-- records: the whole team reads them; nobody writes them straight (no policy
+-- for it, and the grants below take the right away): only save_vg_scan,
+-- delete_vg_scan and compact_vg_day change them
+drop policy if exists own_rows on public.vg_scans;
 do $$
 declare t text;
 begin
-  foreach t in array array['vg_market_scans', 'vg_market_listings'] loop
+  foreach t in array array['vg_scans', 'vg_scan_days'] loop
     execute format('alter table public.%I enable row level security', t);
     execute format('drop policy if exists team_read on public.%I', t);
     execute format('create policy team_read on public.%I for select to authenticated using (public.is_member())', t);
@@ -1719,8 +1696,8 @@ revoke insert, update, delete on public.team_prices from authenticated;
 -- so do the shared views (what is shared with you): they are changed only through the share_* functions
 revoke insert, update, delete on public.shared_lots, public.shared_tickets, public.shared_links,
   public.shared_listings, public.shared_sales, public.shared_reservations from authenticated;
--- market scans are write-once, through save_market_scan alone (the app included)
-revoke insert, update, delete on public.vg_market_scans, public.vg_market_listings from authenticated;
+-- viagogo stored scans and daily records change only through their functions (the app included)
+revoke insert, update, delete on public.vg_scans, public.vg_scan_days from authenticated;
 grant usage, select on all sequences in schema public to authenticated;
 grant execute on function public.is_member(), public.claim_lease(text, text, int), public.release_lease(text, text),
   public.sync_status(), public.cleanup_old(), public.touch_updated_at(), public.assign_event_num(),
@@ -1732,7 +1709,8 @@ grant execute on function public.is_member(), public.claim_lease(text, text, int
   public.drop_share(text), public.share_check(text[]), public.share_sell(text[], text), public.share_reserve(text[], text),
   public.share_unlink(text, text[]), public.share_sold_elsewhere(text, jsonb), public.share_drop_elsewhere(text, text),
   public.sees_sale(text), public.banked(text), public.shared_file(text),
-  public.save_market_scan(jsonb, jsonb), public.cleanup_market_scans() to authenticated;
+  public.save_vg_scan(jsonb, bigint, boolean), public.delete_vg_scan(bigint),
+  public.compact_vg_day(text, date, bigint[], jsonb) to authenticated;
 
 -- ------------------------------------------------------------ the team
 -- Who is on the team lives in supabase/team.sql, kept off GitHub because it

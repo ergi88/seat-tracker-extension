@@ -29,8 +29,7 @@ const LOCAL_DEFAULTS = {
   throttle: {},
   pushLog: [],         // [{ at, type, who, ok, reason }] — why the last phone pushes did or did not arrive
   ticketAlertsSent: {}, // "<userId>:<alert key>" -> when this PC claimed it (bg/alerts.js tickets, sharedSold): asked about once
-  vitalSeen: {},       // "<userId>:takeoff:<ticket>:<listing>" -> when this PC first saw it at risk (bg/alerts.js vital): one Inbox row per incident
-  marketQueue: []      // [{ scan, rows }]: complete viagogo event scans waiting to go up (bg/marketscans.js), oldest first, 20 at most
+  vitalSeen: {}        // "<userId>:takeoff:<ticket>:<listing>" -> when this PC first saw it at risk (bg/alerts.js vital): one Inbox row per incident
 
 };
 

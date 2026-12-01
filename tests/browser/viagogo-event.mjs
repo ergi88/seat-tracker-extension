@@ -132,6 +132,13 @@ const PAGE = `<!doctype html><html><head><meta charset="utf-8"><title>Albania vs
     renderList(true);
     return true;
   };
+  /* and again: three E106 listings sell */
+  window.__marketMovesAgain = () => {
+    for (let i = 0; i < 3; i++) OTHERS.splice(OTHERS.findIndex(r => r.sprite === '1844501'), 1);
+    pages = 1;
+    renderList(true);
+    return true;
+  };
   if (SPA) window.addEventListener('popstate', () => { pages = 1; renderList(true); });
   renderList(true);
 })();
@@ -182,8 +189,6 @@ const STUB = `(() => {
           return setTimeout(() => cb({ ok: true, data }), 10);
         }
         if (msg.type === 'notifyTeam') { (window.__sent = window.__sent || []).push(msg); return setTimeout(() => cb({ ok: true, data: { sent: [{ userId: 'u2', name: 'Ana Krasniqi' }] } }), 10); }
-        /* a complete scan, stored for the team's analysis (bg/marketscans.js) */
-        if (msg.type === 'storeMarketScan') { (window.__market = window.__market || []).push(msg.scan); return setTimeout(() => cb({ ok: true, data: { status: 'stored', listings: msg.scan.rows.length } }), 10); }
         const cmp = () => { try { return JSON.parse(localStorage.getItem('__compares') || '{}'); } catch (e) { return {}; } };
         /* the last-sales scan: this event is not in it until Scan is pressed */
         if (msg.type === 'setLastSaleEvent') {
@@ -197,26 +202,49 @@ const STUB = `(() => {
           (window.__checkNow = window.__checkNow || []).push(msg);
           return setTimeout(() => cb({ ok: true, data: { kind: 'sale', sale: { section: 'S118', tickets: 2, price: 90, currency: 'USD' } } }), 10);
         }
-        /* Supabase's vg_scans: every save kept, across a refresh; listed
-           without their rows (as listVgScans), the rows asked by id (vgScanRows) */
-        if (msg.type === 'saveVgScan' || msg.type === 'vgScans' || msg.type === 'deleteVgScan' || msg.type === 'resetVgScans' || msg.type === 'vgScanRows') {
+        /* Supabase's vg_scans, the team's (bg/scandays.js, save_vg_scan,
+           delete_vg_scan): kept across a refresh; listed without their rows
+           (as listVgScans), the rows asked by id (vgScanRows). The gate
+           answers as __gate says (go, recent, held); holds are recorded. */
+        if (/^(saveVgScan|vgScans|deleteVgScan|vgScanRows|vgScanGate|vgScanHold)$/.test(msg.type)) {
           const all = JSON.parse(localStorage.getItem('__vgRemote') || '[]');
+          const put = list => localStorage.setItem('__vgRemote', JSON.stringify(list));
+          const id = msg.vgEventId || (msg.scan && msg.scan.eventId);
+          const bare = x => Object.assign({}, x, { rows: null, summary: undefined, listings: x.rows.filter(r => !r.sold && r.price > 0).length });
+          const listOf = list => list.filter(x => x.eventId === id).slice().sort((a, b) => b.at - a.at).map(bare);
+          const reply = data => setTimeout(() => cb({ ok: true, data }), 10);
           if (msg.type === 'vgScanRows') {
             (window.__rowsAsked = window.__rowsAsked || []).push(...msg.ids);
             return setTimeout(() => cb({ ok: true, data: all.filter(x => msg.ids.includes(x.dbId)) }), 30);
           }
-          let list = all;
-          if (msg.type === 'saveVgScan') {
-            (window.__vgSaved = window.__vgSaved || []).push({ at: msg.scan.at, eventKey: msg.eventKey });
-            /* a row read back has its database id, as scanFromRow gives it */
-            if (!all.some(x => x.at === msg.scan.at)) list = all.concat(Object.assign({}, msg.scan, { dbId: 'db' + msg.scan.at })).sort((a, b) => a.at - b.at);
+          if (msg.type === 'vgScans') return reply(listOf(all));
+          if (msg.type === 'vgScanHold') { (window.__holds = window.__holds || []).push({ until: msg.until }); return reply({ held: !!msg.until }); }
+          if (msg.type === 'vgScanGate') {
+            (window.__gates = window.__gates || []).push(msg.vgEventId);
+            const g = localStorage.getItem('__gate') || 'go';
+            if (g === 'recent') return reply({ go: false, why: 'recent', at: Date.now() - 23 * 60000, by: "Ana's PC", list: listOf(all) });
+            if (g === 'held') return reply({ go: false, why: 'held', until: Date.now() + 30 * 60000, device: "Ana's PC", list: listOf(all) });
+            return reply({ go: true, list: listOf(all) });
           }
-          if (msg.type === 'deleteVgScan') list = all.filter(x => x.at !== msg.at);
-          if (msg.type === 'resetVgScans') list = all.filter(x => x.eventId !== msg.vgEventId);
-          localStorage.setItem('__vgRemote', JSON.stringify(list));
-          const id = msg.vgEventId || (msg.scan && msg.scan.eventId);
-          const bare = x => Object.assign({}, x, { rows: null, listings: x.rows.filter(r => !r.sold && r.price > 0).length });
-          return setTimeout(() => cb({ ok: true, data: /^(delete|reset)/.test(msg.type) ? null : list.filter(x => x.eventId === id).reverse().map(bare) }), 10);
+          const mine = all.filter(x => x.eventId === id).sort((a, b) => a.at - b.at);
+          const newest = mine[mine.length - 1] || null;
+          if (msg.type === 'deleteVgScan') {
+            if (!newest || newest.dbId !== msg.id) return reply({ answer: { deleted: false, reason: newest && all.some(x => x.dbId === msg.id) ? 'not_newest' : 'gone' }, list: listOf(all) });
+            const left = all.filter(x => x.dbId !== msg.id);
+            put(left);
+            return reply({ answer: { deleted: true }, list: listOf(left) });
+          }
+          /* saveVgScan: as save_vg_scan answers */
+          (window.__vgSaved = window.__vgSaved || []).push({ at: msg.scan.at, eventKey: msg.eventKey, replaceId: msg.replaceId || null, auto: !!msg.auto, summary: msg.scan.summary || null });
+          const said = r => reply({ answer: Object.assign({ at: newest && new Date(newest.at).toISOString(), by: newest && newest.by }, r), list: listOf(all) });
+          const forced = localStorage.getItem('__saveAnswer');
+          if (forced) { localStorage.removeItem('__saveAnswer'); return said({ stored: false, reason: forced }); }
+          if (msg.auto && newest && newest.at > msg.scan.at - 50 * 60000) return said({ stored: false, reason: 'recent' });
+          if (msg.replaceId && (!newest || newest.dbId !== msg.replaceId)) return said({ stored: false, reason: 'stale' });
+          if (newest && msg.scan.at <= newest.at) return said({ stored: false, reason: msg.scan.at === newest.at ? 'duplicate' : 'older' });
+          const next = all.filter(x => x.dbId !== msg.replaceId).concat(Object.assign({}, msg.scan, { dbId: 'db' + msg.scan.at, by: 'Office PC' }));
+          put(next);
+          return reply({ answer: { stored: true, id: 'db' + msg.scan.at, replaced: msg.replaceId || null }, list: listOf(next) });
         }
         if (msg.type === 'putCompare') { const all = cmp(); all[msg.compare.eventId] = msg.compare; localStorage.setItem('__compares', JSON.stringify(all)); return setTimeout(() => cb({ ok: true, data: msg.compare }), 10); }
         if (msg.type === 'dropCompare') { const all = cmp(); delete all[msg.eventId]; localStorage.setItem('__compares', JSON.stringify(all)); return setTimeout(() => cb({ ok: true, data: true }), 10); }
@@ -231,13 +259,13 @@ const STUB = `(() => {
           const listing = { price: 50, payout: 270, tickets: 6, currency: 'USD', recommended: null, seenAt: Date.now() };
           const money = Object.assign(SK.profit.profitOf(listing, { amount: 1500, currency: 'ALL' }, { USD: 83.36 }), { rateDay: '2026-09-17', manualRates: [], listing });
           cb({ ok: true, data: {
-            auth: { signedIn: true, email: 'you@example.com', userId: 'me' }, settings: SK.settings.normalize({
-              /* scanning and saving by themselves: off for the checks that press the buttons, on in their own section */
-              vgAutoScan: !!localStorage.getItem('__auto'), vgMarketStore: !localStorage.getItem('__marketOff') }),
+            auth: { signedIn: !localStorage.getItem('__signedOut'), email: 'you@example.com', userId: 'me' }, settings: SK.settings.normalize({
+              /* scanning and storing by themselves: off for the checks that press the buttons, on in their own section */
+              vgAutoScan: !!localStorage.getItem('__auto') }),
             sites: [], events: [ev, { key: 'posttick:maxamini2027/show', num: 2, site: 'posttick', siteId: 'maxamini2027/show', title: 'Max Amini', date: '27.11.2026', archived: false, sectors: [], cats: {} }], requests: [], scans: {}, catalog: [], devices: [], snoozeUntil: 0, meta: {},
             team: [{ userId: 'me', name: 'Sam Rivers', me: true }, { userId: 'u2', name: 'Ana Krasniqi', me: false }],
             teamPrices: [
-              /* Ana's listing is the page's 900040: its market-scan row is stamped hers */
+              /* Ana's listing is the page's 900040 */
               { listingId: '900040', userId: 'u2', owner: 'Ana Krasniqi', eventKey: ev.key, sectorId: null, section: 'S202', row: '', price: 88, currency: 'USD', tickets: 6, status: 'active', seenAt: Date.now() },
               { listingId: 'a2', userId: 'u2', owner: 'Ana Krasniqi', eventKey: ev.key, sectorId: null, section: 'S202', row: '', price: 92, currency: 'USD', tickets: 6, status: 'active', seenAt: Date.now() },
               { listingId: 'a3', userId: 'u2', owner: 'Ana Krasniqi', eventKey: ev.key, sectorId: null, section: 'E106', row: '', price: 95, currency: 'USD', tickets: 6, status: 'active', seenAt: Date.now() }
@@ -435,30 +463,9 @@ const tableRows = t => t.eval(`[...${D}.querySelectorAll('.dr-table tr.sec')].ma
     expect(!!st && st.sections['1844501'].rows.length === 12 && st.sections['1844530'].rows.length === 2, 'E106 has 12 (11 others + yours), E210 has 2', st && Object.fromEntries(Object.values(st.sections).map(s => [s.label, s.rows.length])));
     expect(!!st && Object.keys(st.own).sort().join(',') === '13981313702,13988951528,14048806484', 'your 3 listings are recognised from "Your listing"', st && Object.keys(st.own));
 
-    /* the complete scan went to the team's market scans by itself */
-    const storedNote = await until(async () => /Stored for the team's analysis\./.test(await noticeText(t)) ? await noticeText(t) : null, 4000);
-    expect(storedNote === 'Scanned: 22 listings in 5 sections. Stored for the team\'s analysis.', 'a complete scan is stored for the team\'s analysis, and the note says so in one more sentence', storedNote || await noticeText(t));
-    const market = await t.eval('window.__market || []');
-    const mk = market[0] || { scan: {}, rows: [] };
-    const mRow = id => mk.rows.find(r => r.listing_id === id) || {};
-    expect(market.length === 1 && mk.rows.length === 22 && mk.scan.vg_event_id === '161613516' && mk.scan.signed_in === true && mk.scan.listings === 22,
-      'exactly one send, with every row of the page', { sends: market.length, rows: mk.rows.length, scan: mk.scan });
-    expect(mk.rows.map(r => r.position).join() === Array.from({ length: 22 }, (_, i) => i + 1).join() && mk.rows[0].listing_id === '13981313702',
-      'in viagogo\'s list order', mk.rows.map(r => r.listing_id).slice(0, 4));
-    expect(mRow('900001').was_price === 30 && mRow('900001').discount_pct === 41 && mRow('900001').discount_text === '-41%' && mRow('900002').was_price === 30 && mRow('900002').discount_pct === 41
-      && mRow('900010').was_price === null && mRow('900010').discount_pct === null,
-      'the struck-through price and the "-41%" badge, as shown, on the two rows that have them', [mRow('900001'), mRow('900010')].map(r => [r.was_price, r.discount_text, r.discount_pct]));
-    expect(mRow('13981313702').owner_id === 'me' && mRow('14048806484').owner_id === 'me' && mRow('900040').owner_id === 'u2' && mRow('900041').owner_id === null,
-      'owners stamped at scan time: yours you, Ana\'s 900040 hers, a stranger\'s nobody', ['13981313702', '900040', '900041'].map(id => mRow(id).owner_id));
-    const fx = mRow('13981313702');
-    expect(fx.qty_text === '1 - 6 tickets together' && fx.qty_min === 1 && fx.qty_max === 6 && fx.left_count === 6 && fx.tickets === 6 && fx.split === 'range',
-      'the fixture\'s "1 - 6 tickets together", "Only 6 left": split range, 6 tickets', fx);
-    expect(fx.sector_id === '1601' && fx.sector_code === 'E101' && mRow('900040').sector_id === null && mk.scan.event_key === 'ebileta:2153',
-      'E101 carries its matched eBileta sector; S202, with none, carries none', [fx.sector_id, mRow('900040').sector_id, mk.scan.event_key]);
-    expect(!/[?&](lt|lg)=/.test(mk.scan.page_query) && /quantity=0/.test(mk.scan.page_query),
-      'the page\'s address is kept without the viewer\'s location (lt, lg)', mk.scan.page_query);
-    expect(mk.scan.event_at_local === '2026-09-26T20:45' && mk.scan.name === 'Albania vs Belarus - Nations League' && mk.scan.pages >= 2 && mk.scan.shown === 22 && mk.scan.total === 22,
-      'with the event, its start, and how the scan went', mk.scan);
+    await sleep(400);
+    expect(!(await t.eval('window.__gates || []')).length && !(await t.eval('window.__vgSaved || []')).length && !/Stored/.test(await noticeText(t)),
+      'with this PC\'s switch off, a scan pressed by hand asks no gate and stores nothing by itself', await noticeText(t));
 
     const rows = await tableRows(t);
     const row = label => rows.find(r => r[0].startsWith(label)) || [];
@@ -626,32 +633,40 @@ const tableRows = t => t.eval(`[...${D}.querySelectorAll('.dr-table tr.sec')].ma
     await chip('All');
     await layout('By section');
 
-    console.log('\n== saved scans and what changed');
+    console.log('\n== stored scans: the team\'s, checked before they are stored');
     const savedKey = 'cache:vgscans:161613516';
-    const savedNow = () => t.eval(`(async () => ((await chrome.storage.local.get('${savedKey}'))['${savedKey}'] || []).map(x => ({ at: x.at, rows: x.rows ? x.rows.length : null, signedIn: x.signedIn })))()`);
+    const savedNow = () => t.eval(`(async () => ((await chrome.storage.local.get('${savedKey}'))['${savedKey}'] || []).map(x => ({ at: x.at, rows: x.rows ? x.rows.length : null, signedIn: x.signedIn, by: x.by || '' })))()`);
     const changesTab = () => t.eval(`(() => { const b = [...${D}.querySelectorAll('.dr-tabs button')].find(x => /^Changes/.test(x.textContent)); b.click(); return b.textContent; })()`);
-    expect(!!(await buttonState(t, /^Save scan$/)) && !(await buttonState(t, /^Save scan$/)).disabled, 'a finished scan can be saved');
+    const askText = () => t.eval(`(${D}.querySelector('.dr-ask') || {}).textContent || ''`);
+    const askClick = re => t.eval(`(() => { const b = [...(${D}.querySelector('.dr-ask') || { querySelectorAll: () => [] }).querySelectorAll('button')].find(x => ${re}.test(x.textContent)); if (!b) return false; b.click(); return true; })()`);
+    const sentNow = () => t.eval('window.__vgSaved || []');
+    const remoteNow = () => t.eval(`JSON.parse(localStorage.getItem('__vgRemote') || '[]')`);
+    const noteIs = re => until(async () => re.test(await noticeText(t)) ? await noticeText(t) : null, 6000);
+    expect(!!(await buttonState(t, /^Save scan$/)) && !(await buttonState(t, /^Save scan$/)).disabled, 'a finished scan can be stored');
     await clickButton(t, /^Save scan$/);
-    const savedNote = await until(async () => /Saved, here and in the app/.test(await noticeText(t)) ? await noticeText(t) : null, 4000);
+    const savedNote = await noteIs(/^Stored for the team\.$/);
     let list = await savedNow();
-    expect(!!savedNote && list.length === 1 && list[0].rows === 22 && list[0].signedIn === true, 'Save keeps the 22 listings on this PC, marked signed in', { savedNote, list });
-    const up = await t.eval(`JSON.stringify(window.__vgSaved || [])`);
-    expect(/"eventKey":"ebileta:/.test(up) && JSON.parse(up).length === 1, 'and sends it to Supabase for the app, with the tracked event', up);
-    expect((await buttonState(t, /^Saved ✓$/) || {}).disabled === true, 'the button then says Saved and cannot save it twice');
-    expect(await changesTab() === 'Changes · 1', 'the Changes tab counts the saved scans');
+    let vgSent = await sentNow();
+    expect(!!savedNote && list.length === 1 && list[0].rows === 22 && list[0].signedIn === true && list[0].by === 'Office PC' && !(await askText()),
+      'nothing stored yet: no question, stored for the team at once, its 22 listings kept here, with who stored it', { savedNote, list });
+    expect(vgSent.length === 1 && vgSent[0].eventKey === 'ebileta:2153' && !vgSent[0].auto && !vgSent[0].replaceId && vgSent[0].summary && vgSent[0].summary.kind === 'in|USD' && vgSent[0].summary.delta === null,
+      'sent with the tracked event and its summary (nothing to compare with yet)', vgSent);
+    expect((await buttonState(t, /^Stored ✓$/) || {}).disabled === true, 'the button then says Stored and cannot store it twice');
+    expect(await changesTab() === 'Changes · 1', 'the Changes tab counts the stored scans');
     const oneNote = await until(() => t.eval(`(() => { const v = ${D}.querySelector('.dr-diff-view'); return v && v.innerText; })()`), 3000);
-    expect(/One scan saved/.test(oneNote || ''), 'with one saved scan it asks for another', oneNote);
+    expect(/One scan stored/.test(oneNote || '') && /Older days are kept as daily records/.test(oneNote || '') && !(await buttonState(t, /^Reset/)),
+      'with one stored scan it asks for another; older days are daily records; there is no Reset', oneNote);
 
     await t.eval(`__marketMoves()`);
     await clickButton(t, /^Scan again$/);
     expect(!!(await until(async () => /Scanned: 22 listings/.test(await noticeText(t)), 60000)), 'the market moved and was scanned again');
     const diffTiles = await until(() => t.eval(`(() => { const x = ${D}.querySelector('.dr-diff-tiles'); return x && x.innerText.replace(/\\s+/g, ' '); })()`), 4000);
     expect(!!diffTiles && /22 → 22 listings/.test(diffTiles) && /1 new · 6 tickets/.test(diffTiles) && /1 removed · 6 tickets/.test(diffTiles) && /↓1 ↑0 prices moved/.test(diffTiles),
-      'the unsaved scan against the saved one: 1 new, 1 removed, 1 cheaper', diffTiles);
-    const picks = () => t.eval(`[...${D}.querySelectorAll('.dr-pick')].map(x => ({ on: x.querySelector('input').checked, text: x.textContent }))`);
+      'the scan not stored against the stored one: 1 new, 1 removed, 1 cheaper', diffTiles);
+    const picks = () => t.eval(`[...${D}.querySelectorAll('.dr-pick')].map(x => ({ on: x.querySelector('input').checked, text: x.textContent, del: !!x.querySelector('button') }))`);
     const pick = await picks();
-    expect(pick.length === 2 && pick.every(x => x.on) && /^This scan, not saved/.test(pick[0].text),
-      'every scan is listed with a box: by default the scan on screen, not saved yet, and the saved one, both picked', pick);
+    expect(pick.length === 2 && pick.every(x => x.on) && /^This scan, not stored/.test(pick[0].text) && /Office PC/.test(pick[1].text),
+      'every scan is listed with a box and who stored it: by default the scan on screen and the stored one, both picked', pick);
     const diffRows = () => t.eval(`[...${D}.querySelectorAll('.dr-diff tr.sec')].map(tr => [...tr.children].map(td => td.textContent.trim()))`);
     const dr = await diffRows();
     const dRow = l => dr.find(r => r[0].startsWith(l)) || [];
@@ -665,10 +680,19 @@ const tableRows = t => t.eval(`[...${D}.querySelectorAll('.dr-table tr.sec')].ma
     expect(!!onlyNew && onlyNew[0][0].startsWith('N102'), '"New" keeps only N102', onlyNew);
     await t.eval(`(() => { [...${D}.querySelectorAll('.dr-diff-kinds button')].find(b => /^All changes/.test(b.textContent)).click(); return true; })()`);
     console.log('   screenshot:', await t.shot('viagogo-event-changes.png'));
+    /* worth storing, with one stored: replace it or add this one */
     await clickButton(t, /^Save scan$/);
-    await until(async () => /Changes shows what moved/.test(await noticeText(t)), 4000);
+    const choose = await until(async () => /^Replace the latest stored scan \(.+, Office PC\) or add this one as a new scan\?/.test(await askText()) ? await askText() : null, 5000);
+    expect(!!choose && /Replace latest/.test(choose) && /Add as new/.test(choose) && /Cancel/.test(choose), 'Save scan asks: replace the latest stored scan, or add this one', choose || await askText());
+    console.log('   screenshot:', await t.shot('viagogo-event-ask.png'));
+    await askClick(/^Add as new$/);
+    await noteIs(/^Stored for the team\.$/);
     list = await savedNow();
-    expect(list.length === 2 && list[0].at < list[1].at, 'saving the second scan keeps both, oldest first', list);
+    vgSent = await sentNow();
+    const d2 = (vgSent[1] && vgSent[1].summary && vgSent[1].summary.delta) || {};
+    expect(list.length === 2 && list[0].at < list[1].at && !vgSent[1].replaceId && !(await askText()), 'Add as new keeps both, oldest first', { list, vgSent: vgSent[1] });
+    expect(d2.gone && d2.gone.listings === 1 && d2.added.listings === 1 && d2.down === 1 && d2.fromId === 'db' + list[0].at,
+      'its summary says what changed since the stored one: 1 gone, 1 new, 1 cheaper', d2);
     expect(/^Changes · 2$/.test(await t.eval(`[...${D}.querySelectorAll('.dr-tabs button')].find(x => /^Changes/.test(x.textContent)).textContent`)), 'and the tab says 2');
 
     await t.reload();
@@ -676,19 +700,19 @@ const tableRows = t => t.eval(`[...${D}.querySelectorAll('.dr-table tr.sec')].ma
     expect(/Nothing scanned yet/.test(await sub(t)), 'a refresh clears the scan on screen…');
     expect(await changesTab() === 'Changes · 2', 'the tab still counts 2');
     const afterReload = await until(() => t.eval(`(() => { const x = ${D}.querySelector('.dr-diff-tiles'); return x && x.innerText.replace(/\\s+/g, ' '); })()`), 5000);
-    expect(!!afterReload && /1 new/.test(afterReload) && /1 removed/.test(afterReload), '…but not the saved scans: Changes still compares the two', afterReload);
-    /* a third save: every save is kept, here and in Supabase */
+    expect(!!afterReload && /1 new/.test(afterReload) && /1 removed/.test(afterReload), '…but not the stored scans: Changes still compares the two', afterReload);
     const firstAt = (await savedNow())[0].at;
-    await t.eval(`__marketMoves()`);
+    await t.eval(`__marketMoves() && __marketMovesAgain()`);
     await clickButton(t, /^Scan$/);
     await until(async () => /Scanned: 22 listings/.test(await noticeText(t)), 60000);
     await clickButton(t, /^Save scan$/);
-    const thirdNote = await until(async () => /Changes shows what moved/.test(await noticeText(t)) ? await noticeText(t) : null, 4000);
+    await until(async () => /Add as new/.test(await askText()), 5000);
+    await askClick(/^Add as new$/);
+    await noteIs(/^Stored for the team\.$/);
     list = await savedNow();
-    const remoteAts = await t.eval(`JSON.parse(localStorage.getItem('__vgRemote') || '[]').map(x => x.at)`);
-    expect(!!thirdNote && !/oldest/.test(thirdNote) && list.length === 3 && list[0].at === firstAt && remoteAts.length === 3,
-      'a third save keeps all three, here and in the app: nothing is pushed out', { thirdNote, list, remoteAts });
-    expect(list[0].rows === null && list[1].rows === 22 && list[2].rows === 22,
+    const remoteAts = (await remoteNow()).map(x => x.at);
+    expect(list.length === 3 && list[0].at === firstAt && remoteAts.length === 3, 'a third scan added: all three kept, here and in the app', { list, remoteAts });
+    expect(list[0].rows === null && list[1].rows === 22 && list[2].rows === 19,
       'this PC keeps the listings of the newest two only; the older ones stay in Supabase', list);
 
     /* three scans picked: the timeline; after a refresh the oldest's listings are not on this PC, so they come from Supabase */
@@ -716,40 +740,91 @@ const tableRows = t => t.eval(`[...${D}.querySelectorAll('.dr-table tr.sec')].ma
     const twoAgain = await until(() => t.eval(`(() => { const x = ${D}.querySelector('.dr-diff-tiles'); return !${D}.querySelector('.dr-timeline') && x ? x.innerText.replace(/\\s+/g, ' ') : null; })()`), 3000);
     expect(!!twoAgain && /1 new/.test(twoAgain), 'unticking one leaves two: compared listing by listing again, the oldest with the middle one', twoAgain);
 
-    /* another PC's save shows up here, next to the rest */
-    await t.eval(`(() => { const all = JSON.parse(localStorage.getItem('__vgRemote')); const last = all[all.length - 1]; const x = Object.assign({}, last, { at: last.at + 60000, id: String(last.at + 60000), dbId: 'db' + (last.at + 60000) }); localStorage.setItem('__vgRemote', JSON.stringify(all.concat(x))); return true; })()`);
+    /* another PC's scan shows up here, with who stored it */
+    await t.eval(`(() => { const all = JSON.parse(localStorage.getItem('__vgRemote')); const last = all[all.length - 1]; const x = Object.assign({}, last, { at: last.at + 60000, id: String(last.at + 60000), dbId: 'db' + (last.at + 60000), by: 'Ana\\'s PC' }); localStorage.setItem('__vgRemote', JSON.stringify(all.concat(x))); return true; })()`);
     await t.reload();
     await openDrawer(t);
     const merged = await until(async () => { const l = await savedNow(); return l.length === 4 && l[3].at === remoteAts[2] + 60000 ? l : null; }, 5000);
-    expect(!!merged && merged[0].at === firstAt, 'a scan saved on another PC is added here; nothing is dropped', merged);
+    expect(!!merged && merged[0].at === firstAt && merged[3].by === 'Ana\'s PC', 'a scan stored on another PC is added here, with its PC; nothing is dropped', merged);
 
-    /* deleted in the app (a Reset there, or a delete on another PC): it goes from this PC too, and is not sent back up */
+    /* gone from Supabase (deleted elsewhere, or rolled up into a day): it goes from this PC too */
     const all4 = await t.eval(`localStorage.getItem('__vgRemote')`);
     await t.eval(`(() => { const all = JSON.parse(localStorage.getItem('__vgRemote')); localStorage.setItem('__vgRemote', JSON.stringify([all[0]])); return true; })()`);
     await t.reload();
     await openDrawer(t);
     const dropped = await until(async () => { const l = await savedNow(); return l.length === 1 ? l : null; }, 5000);
-    const remoteNow = await t.eval(`JSON.parse(localStorage.getItem('__vgRemote') || '[]').length`);
-    expect(!!dropped && dropped[0].at === firstAt && remoteNow === 1, 'a scan deleted in the app is dropped here, not uploaded again', { dropped, remoteNow });
+    expect(!!dropped && dropped[0].at === firstAt && (await remoteNow()).length === 1, 'a scan gone from Supabase is dropped here, and never sent back', dropped);
     await t.eval(`localStorage.setItem('__vgRemote', ${JSON.stringify(all4)}); true`);
     await t.reload();
     await openDrawer(t);
     await until(async () => (await savedNow()).length === 4, 5000);
 
+    /* × only on the newest, for the whole team; one stored meanwhile wins */
     await changesTab();
-    await until(async () => (await picks()).length === 4, 3000);
-    await t.eval(`(() => { const b = [...${D}.querySelectorAll('.dr-saved-chip button')][0]; b.click(); return true; })()`);
-    list = await until(async () => { const l = await savedNow(); return l.length === 3 ? l : null; }, 3000);
-    const remoteLeft = await t.eval(`JSON.parse(localStorage.getItem('__vgRemote') || '[]').length`);
-    expect(!!list && remoteLeft === 3, 'a saved scan can be deleted, in the app too', { list, remoteLeft });
-    /* Reset: every saved scan of the event, here and in the app */
-    await t.eval(`window.confirm = () => true; true`);
-    await clickButton(t, /^Reset saved scans$/);
-    const resetNote = await until(async () => /Saved scans deleted/.test(await noticeText(t)) ? await noticeText(t) : null, 4000);
-    const afterReset = await savedNow();
-    const remoteAfterReset = await t.eval(`JSON.parse(localStorage.getItem('__vgRemote') || '[]').length`);
-    expect(!!resetNote && afterReset.length === 0 && remoteAfterReset === 0, 'Reset saved scans deletes them all, here and in the app', { resetNote, afterReset, remoteAfterReset });
+    const vgChips = await until(async () => { const p = await picks(); return p.length === 4 ? p : null; }, 3000);
+    expect(!!vgChips && vgChips.filter(x => x.del).length === 1 && vgChips[0].del && /Ana's PC/.test(vgChips[0].text), '× is on the newest stored scan only', vgChips);
+    let vgAsked = '';
+    await t.eval(`window.confirm = m => { window.__confirmed = m; return true; }; true`);
+    await t.eval(`(() => { const all = JSON.parse(localStorage.getItem('__vgRemote')); const last = all[all.length - 1]; localStorage.setItem('__vgRemote', JSON.stringify(all.concat(Object.assign({}, last, { at: last.at + 1000, id: String(last.at + 1000), dbId: 'db' + (last.at + 1000) })))); return true; })()`);
+    await t.eval(`(() => { [...${D}.querySelectorAll('.dr-saved-chip button')][0].click(); return true; })()`);
+    const raced = await noteIs(/A newer scan was stored meanwhile/);
+    vgAsked = await t.eval('window.__confirmed || ""');
+    expect(!!raced && /^Delete the newest stored scan \(.+, Ana's PC\) for the whole team\?$/.test(vgAsked) && (await remoteNow()).length === 5,
+      'it asks first; a scan stored on another PC meanwhile is newer, so nothing is deleted', { raced, vgAsked });
+    const five = await until(async () => { const p = await picks(); return p.length === 5 && p[0].del ? p : null; }, 3000);
+    await t.eval(`(() => { [...${D}.querySelectorAll('.dr-saved-chip button')][0].click(); return true; })()`);
+    await noteIs(/^Deleted for the whole team\.$/);
+    list = await until(async () => { const l = await savedNow(); return l.length === 4 ? l : null; }, 3000);
+    expect(!!five && !!list && (await remoteNow()).length === 4, 'the newest is deleted, here and in the app', { list });
     await t.eval(`(() => { [...${D}.querySelectorAll('.dr-tabs button')].find(x => x.textContent === 'Listings').click(); return true; })()`);
+
+    /* almost the same as the latest stored scan: warned, and asked twice */
+    await t.eval(`localStorage.removeItem('__lasting'); localStorage.removeItem('__vgRemote'); true`);
+    await t.reload();
+    await openDrawer(t);
+    await clickButton(t, /^Scan$/);
+    await until(async () => /Scanned: 22 listings/.test(await noticeText(t)), 60000);
+    await clickButton(t, /^Save scan$/);
+    await noteIs(/^Stored for the team\.$/);
+    await clickButton(t, /^Scan again$/);
+    await until(async () => /Scanned: 22 listings/.test(await noticeText(t)), 60000);
+    const before = (await sentNow()).length;
+    await clickButton(t, /^Save scan$/);
+    const warn = await until(async () => /^Almost nothing changed since the scan stored \d+ min ago: nothing changed\. Store it anyway\?/.test(await askText()) ? await askText() : null, 5000);
+    expect(!!warn && /Store anyway/.test(warn) && /Cancel/.test(warn), 'nothing changed since the stored scan: a warning first, Store anyway or Cancel', warn || await askText());
+    await askClick(/^Cancel$/);
+    expect(!!(await noteIs(/^Not stored\.$/)) && !(await askText()) && (await sentNow()).length === before, 'Cancel at the warning stores nothing');
+    await clickButton(t, /^Save scan$/);
+    await until(async () => /Store anyway/.test(await askText()), 5000);
+    await askClick(/^Store anyway$/);
+    const sure = await until(async () => /^Sure\? It adds almost nothing\./.test(await askText()) ? await askText() : null, 3000);
+    expect(!!sure && /Yes, store it/.test(sure), 'then: Sure? It adds almost nothing.', sure || await askText());
+    await askClick(/^Cancel$/);
+    expect(!!(await noteIs(/^Not stored\.$/)) && (await sentNow()).length === before, 'Cancel at the second question stores nothing either');
+    await clickButton(t, /^Save scan$/);
+    await until(async () => /Store anyway/.test(await askText()), 5000);
+    await askClick(/^Store anyway$/);
+    await until(async () => /Yes, store it/.test(await askText()), 3000);
+    await askClick(/^Yes, store it$/);
+    await until(async () => /Replace latest/.test(await askText()), 3000);
+    const latestId = (await remoteNow())[0].dbId;
+    await askClick(/^Replace latest$/);
+    const replaced = await noteIs(/in place of the latest/);
+    vgSent = await sentNow();
+    const rem = await remoteNow();
+    expect(!!replaced && vgSent[vgSent.length - 1].replaceId === latestId && rem.length === 1 && rem[0].dbId !== latestId,
+      'then replace or add: Replace latest sends the latest\'s id, and it is replaced', { replaced, vgSent: vgSent[vgSent.length - 1], rem: rem.map(x => x.dbId) });
+
+    /* stored elsewhere meanwhile */
+    await t.eval(`__marketMoves()`);
+    await clickButton(t, /^Scan again$/);
+    await until(async () => /Scanned: 22 listings/.test(await noticeText(t)), 60000);
+    await t.eval(`localStorage.setItem('__saveAnswer', 'older'); true`);
+    await clickButton(t, /^Save scan$/);
+    await until(async () => /Add as new/.test(await askText()), 5000);
+    await askClick(/^Add as new$/);
+    const olderNote = await noteIs(/^A newer scan was stored meanwhile \(.+, Office PC\)\. Scan again to store a newer one\.$/);
+    expect(!!olderNote, 'older (or stale): a newer scan was stored meanwhile, scan again', olderNote || await noticeText(t));
     await t.eval(`localStorage.removeItem('__lasting'); localStorage.removeItem('__vgRemote'); true`);
 
     console.log('\n== stop, and refresh');
@@ -763,62 +838,96 @@ const tableRows = t => t.eval(`[...${D}.querySelectorAll('.dr-table tr.sec')].ma
     st = await stored(t);
     expect(!!stopped && !!st && st.scan.complete === false && st.scan.listings < 22, 'Stop ends the scan and keeps what was loaded, marked partly read', { notice: await noticeText(t), listings: st && st.scan.listings });
     expect(/partly read/.test(await sub(t)), 'the header says partly read');
-    await sleep(300);
-    expect((await t.eval('(window.__market || []).length')) === 0 && !/Stored|Not stored/.test(await noticeText(t)), 'a stopped scan is not stored for analysis', await noticeText(t));
+    const partial = await buttonState(t, /^Save scan$/);
+    const partialTitle = await t.eval(`[...${D}.querySelectorAll('button')].find(x => x.textContent === 'Save scan').title`);
+    expect(!!partial && partial.disabled && /Only a complete scan is stored/.test(partialTitle), 'a partial scan cannot be stored, and the button says why', partialTitle);
 
-    console.log('\n== market scans: not with viagogo\'s filters on, not with the switch off');
+    console.log('\n== not stored with viagogo\'s filters on, nor signed out of Seat Tracker');
     await t.go(url(1).replace('quantity=0', 'quantity=2'));
     await openDrawer(t);
     await clickButton(t, /^Scan$/);
-    const filtered = await until(async () => /Not stored/.test(await noticeText(t)) ? await noticeText(t) : null, 60000);
-    expect(filtered === 'Scanned: 22 listings in 5 sections. Not stored: viagogo filters are on (quantity=2).' && (await t.eval('(window.__market || []).length')) === 0,
-      'quantity=2 in the address: the scan shows, but is not sent, and the note says why', filtered || await noticeText(t));
-    await t.eval(`localStorage.setItem('__marketOff', '1'); true`);
+    await until(async () => /Scanned: 22 listings/.test(await noticeText(t)), 60000);
+    const filteredTitle = await t.eval(`[...${D}.querySelectorAll('button')].find(x => x.textContent === 'Save scan').title`);
+    expect((await buttonState(t, /^Save scan$/)).disabled && /viagogo filters were on/.test(filteredTitle), 'quantity=2 in the address: the scan shows, but Save scan is off, and says why', filteredTitle);
+    await t.eval(`localStorage.setItem('__signedOut', '1'); true`);
     await t.go(url(1));
     await openDrawer(t);
     await clickButton(t, /^Scan$/);
     await until(async () => /Scanned: 22 listings/.test(await noticeText(t)), 60000);
-    await sleep(400);
-    const offNote = await noticeText(t);
-    expect(offNote === 'Scanned: 22 listings in 5 sections.' && (await t.eval('(window.__market || []).length')) === 0,
-      'this PC\'s switch off: nothing sent, and nothing added to the note', offNote);
-    await t.eval(`localStorage.removeItem('__marketOff'); true`);
+    const outTitle = await t.eval(`[...${D}.querySelectorAll('button')].find(x => x.textContent === 'Save scan').title`);
+    expect((await buttonState(t, /^Save scan$/)).disabled && /Sign in to Seat Tracker/.test(outTitle), 'signed out of Seat Tracker: Save scan is off', outTitle);
+    await t.eval(`localStorage.removeItem('__signedOut'); true`);
 
-    console.log('\n== scanning and saving by themselves');
+    console.log('\n== scanning and storing by themselves, once an hour for the team');
     const scanningNow = async () => /^Scanning/.test(await sub(t));
+    const holds = () => t.eval('window.__holds || []');
     await t.eval(`localStorage.removeItem('__lasting'); localStorage.removeItem('__vgRemote'); localStorage.setItem('__auto', '1'); true`);
     await t.go(url(1).replace('quantity=0', 'quantity=2'));
     await openDrawer(t);
     await sleep(4500);
-    expect(!(await scanningNow()) && !(await stored(t)) && /scans by itself once viagogo's filters are off/.test(await sub(t)),
-      'with a viagogo filter on, nothing starts, and the bar says it will once they are off', await sub(t));
+    expect(!(await scanningNow()) && !(await stored(t)) && /scans by itself once viagogo's filters are off/.test(await sub(t)) && !(await t.eval('window.__gates || []')).length,
+      'with a viagogo filter on, nothing starts and no gate is asked; the bar says it will once they are off', await sub(t));
     /* the filter cleared, as viagogo does it: the address changes, the page stays */
     await t.eval(`(() => { const u = new URL(location.href); u.searchParams.set('quantity', '0'); history.pushState({}, '', u); return true; })()`);
-    expect(!!(await until(scanningNow, 8000)), 'once the filters are off, the scan starts by itself');
-    const autoNote = await until(async () => /Saved, here and in the app/.test(await noticeText(t)) ? await noticeText(t) : null, 60000);
-    expect(autoNote === 'Scanned: 22 listings in 5 sections. Saved, here and in the app. Stored for the team\'s analysis.',
-      'and when it is complete, it is saved by itself and stored for analysis: one line says both', autoNote || await noticeText(t));
+    expect(!!(await until(scanningNow, 8000)) && (await t.eval('window.__gates || []')).join() === '161613516', 'once the filters are off, the team gate is asked and the scan starts by itself');
+    const autoNote = await until(async () => /Stored for the team/.test(await noticeText(t)) ? await noticeText(t) : null, 60000);
+    expect(autoNote === 'Scanned: 22 listings in 5 sections. Stored for the team.', 'when it is complete it is stored by itself, and the note says so', autoNote || await noticeText(t));
     let autoSaved = await savedNow();
-    expect(autoSaved.length === 1 && autoSaved[0].rows === 22 && (await t.eval('(window.__vgSaved || []).length')) === 1 && (await t.eval('(window.__market || []).length')) === 1,
-      'saved with all 22 listings, here and in the app, exactly once', { autoSaved, up: await t.eval('window.__vgSaved || []') });
-    expect((await buttonState(t, /^Saved ✓$/) || {}).disabled === true, 'the bar says Saved');
+    vgSent = await sentNow();
+    expect(autoSaved.length === 1 && autoSaved[0].rows === 22 && vgSent.length === 1 && vgSent[0].auto === true && vgSent[0].summary && vgSent[0].summary.listings > 0,
+      'stored with all 22 listings and a summary, as an automatic save, exactly once', { autoSaved, vgSent });
+    expect((await holds()).map(h => h.until).join() === '', 'then the event is let go for the team (hold released)', await holds());
+    expect((await buttonState(t, /^Stored ✓$/) || {}).disabled === true, 'the bar says Stored');
     await sleep(4000);
-    expect(!(await scanningNow()) && (await savedNow()).length === 1, 'and it is not scanned again on the same page');
+    expect(!(await scanningNow()) && (await savedNow()).length === 1 && (await t.eval('window.__gates.length')) === 1, 'and it is not scanned again on the same page');
 
     await t.reload();
-    const secondNote = await until(async () => /Saved, here and in the app/.test(await noticeText(t)) ? await noticeText(t) : null, 60000);
-    autoSaved = await savedNow();
-    expect(!!secondNote && autoSaved.length === 2 && autoSaved[0].at < autoSaved[1].at, 'a refresh scans and saves again: both kept', autoSaved);
+    const sameNote = await until(async () => /Not stored/.test(await noticeText(t)) ? await noticeText(t) : null, 60000);
+    const held = (await holds()).slice(-1)[0] || {};
+    expect(/^Scanned: 22 listings in 5 sections\. Not stored: nothing changed since the scan stored \d+ min ago\.$/.test(sameNote || '') && (await savedNow()).length === 1,
+      'a refresh scans again; the same list is not stored, and the note says why', sameNote || await noticeText(t));
+    expect(held.until > Date.now() + 55 * 60000 && held.until <= Date.now() + 61 * 60000, 'and this PC holds the event for the hour, so nobody rescans it', held);
 
-    /* a Stop is respected: nothing saved, nothing started again */
+    for (const [g, re, label] of [['recent', /^Not scanned by itself: Ana's PC stored a scan 23 min ago\.$/, 'a scan stored 23 minutes ago by another PC'],
+      ['held', /^Not scanned by itself: another PC checked this event in the last hour\.$/, 'another PC holding the event']]) {
+      await t.eval(`localStorage.setItem('__gate', '${g}'); true`);
+      await t.reload();
+      const why = await until(async () => re.test(await noticeText(t)) ? await noticeText(t) : null, 8000);
+      await sleep(1500);
+      expect(!!why && !(await scanningNow()) && !(await stored(t)), `${label}: no scan, and one quiet note says why`, why || await noticeText(t));
+    }
+
+    /* a Stop releases the event: nothing stored, nothing started again */
+    await t.eval(`localStorage.removeItem('__gate'); true`);
     await t.reload();
-    expect(!!(await until(scanningNow, 10000)), 'every page load starts one');
+    expect(!!(await until(scanningNow, 10000)), 'every page load asks the gate, and starts one when it is open');
+    const holdsBefore = (await holds()).length;
     await clickButton(t, /^Stop$/);
     const stoppedAuto = await until(async () => /Stopped — partly read/.test(await noticeText(t)) ? await noticeText(t) : null, 20000);
     await sleep(4500);
-    const afterStop = await savedNow();
-    expect(!!stoppedAuto && !(await scanningNow()) && afterStop.length === 2 && afterStop[1].at === autoSaved[1].at && !/Saved/.test(await noticeText(t)),
-      'Stop ends it: the partial scan is not saved, and no scan starts again on that page', { stoppedAuto, afterStop });
+    const lastHold = (await holds()).slice(holdsBefore);
+    expect(!!stoppedAuto && !(await scanningNow()) && (await savedNow()).length === 1 && lastHold.length === 1 && lastHold[0].until === null,
+      'Stop ends it: the partial scan is not stored, the event is let go, and no scan starts again on that page', { stoppedAuto, lastHold });
+
+    /* Scan pressed by hand: stored by itself when the gate is open, not when it is closed */
+    await t.eval(`localStorage.setItem('__gate', 'recent'); true`);
+    await t.reload();
+    await openDrawer(t);
+    await until(async () => /Not scanned by itself/.test(await noticeText(t)), 8000);
+    /* as the gate opens for real: the stored scan is more than an hour old */
+    await t.eval(`(() => { const all = JSON.parse(localStorage.getItem('__vgRemote') || '[]').map(x => Object.assign({}, x, { at: x.at - 2 * 3600e3, id: String(x.at - 2 * 3600e3) })); localStorage.setItem('__vgRemote', JSON.stringify(all)); localStorage.removeItem('__gate'); return __marketMoves(); })()`);
+    await clickButton(t, /^Scan$/);
+    const handOpen = await until(async () => /Stored for the team/.test(await noticeText(t)) ? await noticeText(t) : null, 60000);
+    expect(handOpen === 'Scanned: 22 listings in 5 sections. Stored for the team.' && (await savedNow()).length === 2,
+      'a Scan pressed by hand with the gate open counts as the hourly scan: stored by itself', handOpen || await noticeText(t));
+    await t.eval(`localStorage.setItem('__gate', 'held'); __marketMoves()`);
+    await clickButton(t, /^Scan again$/);
+    await until(scanningNow, 10000);
+    await until(async () => !(await scanningNow()), 60000);
+    await sleep(800);
+    expect((await savedNow()).length === 2 && !!(await buttonState(t, /^Save scan$/)) && !(await buttonState(t, /^Save scan$/)).disabled,
+      'with the gate closed it stays on screen, for Save scan', await noticeText(t));
+    await t.eval(`localStorage.removeItem('__gate'); true`);
 
     /* viagogo's bot check has paused this PC: nothing by itself */
     await t.eval(`localStorage.setItem('__blocked', String(Date.now() + 3600000)); true`);
@@ -827,15 +936,17 @@ const tableRows = t => t.eval(`[...${D}.querySelectorAll('.dr-table tr.sec')].ma
     expect(!(await scanningNow()) && !(await stored(t)), 'while viagogo\'s bot check has paused this PC, nothing starts by itself');
     await t.eval(`localStorage.removeItem('__blocked'); localStorage.removeItem('__auto'); true`);
 
-    /* the switch off: Scan and Save scan are buttons again */
+    /* the switch off: Scan is a button again, and nothing is stored by itself */
     await t.reload();
     await openDrawer(t);
     await sleep(4500);
     expect(!(await scanningNow()) && !(await stored(t)) && /then press Scan/.test(await sub(t)), 'with this PC\'s switch off, nothing starts by itself', await sub(t));
+    const gatesBefore = (await t.eval('window.__gates || []')).length;
     await clickButton(t, /^Scan$/);
-    const manualNote = await until(async () => /Stored for the team's analysis/.test(await noticeText(t)) ? await noticeText(t) : null, 60000);
-    expect(manualNote === 'Scanned: 22 listings in 5 sections. Stored for the team\'s analysis.' && (await savedNow()).length === 2 && !(await buttonState(t, /^Saved ✓$/)),
-      'and a scan is not saved until Save scan is pressed', manualNote);
+    await until(async () => /Scanned: 22 listings/.test(await noticeText(t)), 60000);
+    await sleep(800);
+    expect(await noticeText(t) === 'Scanned: 22 listings in 5 sections.' && (await savedNow()).length === 2 && (await t.eval('window.__gates || []')).length === gatesBefore,
+      'and a scan is not stored until Save scan is pressed', await noticeText(t));
     await t.eval(`localStorage.removeItem('__lasting'); localStorage.removeItem('__vgRemote'); true`);
     console.log('\n== your listings, signed out');
     /* the signed-in scan above handed itself on; scan again so it is fresh */
@@ -856,9 +967,6 @@ const tableRows = t => t.eval(`[...${D}.querySelectorAll('.dr-table tr.sec')].ma
     expect(!(await buttonState(t, /^Copy for compare$/)) && !!(await buttonState(t, /^Paste another scan$/)), 'nothing to copy here; a scan can be pasted instead');
     await clickButton(t, /^Scan$/);
     await until(async () => /Scanned: 21 listings/.test(await noticeText(t)), 60000);
-    const outMarket = await until(() => t.eval('(window.__market || [])[0] || null'), 4000);
-    expect(!!outMarket && outMarket.scan.signed_in === false && outMarket.rows.length === 21 && outMarket.rows.every(r => r.listing_id === null && r.owner_id === null && !r.mine),
-      'signed out of viagogo, the scan is stored too, flagged, with no listing IDs and no owners', outMarket && { signedIn: outMarket.scan.signed_in, ids: outMarket.rows.slice(0, 2).map(r => r.listing_id) });
     const sum = await until(() => t.eval(`(() => { const p = ${D}.querySelector('.dr-compare-sum'); return p && p.innerText; })()`), 4000);
     expect(sum === '1 mine · 1 possibly mine · 1 hidden', 'E101 is mine (row B is unique), N102 only possibly (3 look the same), E106 hidden', sum);
     const mineLine = await t.eval(`(() => { const li = ${D}.querySelector('.dr-mine-list li.st-mine'); return li && li.innerText.replace(/\\s+/g, ' '); })()`);

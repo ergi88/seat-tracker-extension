@@ -1,5 +1,11 @@
 # Plan: store viagogo event scans for analysis ("market scans")
 
+**Later decision (2026-12-01, by the owner): replaced by [team-scans.md](team-scans.md).** The
+team-wide listing tables (`vg_market_scans`, `vg_market_listings`), `save_market_scan`,
+`cleanup_market_scans`, `bg/marketscans.js` and the switch `vgMarketStore` are gone: one team store
+(`vg_scans`) holds the stored scans, at most one an hour per event by itself, checked before saving,
+and rolled up into daily records (`vg_scan_days`). Read this plan as history.
+
 Status: **implemented 2026-11-30, not committed, not released.** Steps 0–9 are done and every suite
 passes in both repos. Left for the owner: step 10.3 (run `supabase/schema.sql` in Supabase before any PC
 updates), 10.4 (the manual check on a real event) and 10.5 (commits). Every decision below was made by

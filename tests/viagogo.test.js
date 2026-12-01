@@ -174,7 +174,7 @@ test('pages are found behind a locale (/ww/…), as viagogo writes them since 20
 });
 
 /* viagogo's filters, as the owner turned each one on (2026-11-30) and as the
- * drawer's test page carries its address: a market scan is never stored with one on */
+ * drawer's test page carries its address: no scan is stored with one on */
 test('filters in the address: none on the clean page, each one viagogo puts there', () => {
   const page = 'https://www.viagogo.com/Theater-Tickets/Comedy/Max-Amini-Tickets/E-162655830';
   const keys = q => V.listFilters(new URL(page + q)).map(f => `${f.key}=${f.value}`).join('&');
@@ -193,10 +193,3 @@ test('filters in the address: none on the clean page, each one viagogo puts ther
   assert.deepEqual(V.listFilters('?quantity=3'), [{ key: 'quantity', value: '3' }], 'a bare query string works too');
 });
 
-test('the address kept with a market scan: without the viewer\'s location', () => {
-  assert.equal(V.cleanQuery('?lt=41.3214274&lg=19.8165576&quantity=0&sections=&ticketClasses=&rows='), '?quantity=0&sections=&ticketClasses=&rows=');
-  assert.equal(V.cleanQuery('?quantity=0&listingNotes=165%2C11&lt=1&LG=2'), '?quantity=0&listingNotes=165%2C11', 'the rest exactly as it was, wherever lt and lg are');
-  assert.equal(V.cleanQuery('?lt=1&lg=2'), '');
-  assert.equal(V.cleanQuery(''), '');
-  assert.equal(V.cleanQuery('https://www.viagogo.com/x/E-1?lt=1&quantity=2#top'), '?quantity=2', 'a whole address, hash left out');
-});

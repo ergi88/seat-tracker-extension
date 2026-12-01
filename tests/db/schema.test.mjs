@@ -1,7 +1,8 @@
 /* Database test: runs supabase/schema.sql on a real Postgres (PGlite, in Node)
  * with a stand-in for Supabase's auth schema, then checks who can see and
  * change what — membership, numbering, leases, "alert once", commands handled
- * once, listings kept private, and that the file is safe to run again.
+ * once, listings kept private, the team's viagogo scans and their daily
+ * records, and that the file is safe to run again.
  *
  *   npm install --prefix ~/.cache/seat-tracker-tests @electric-sql/pglite   (once)
  *   node tests/db/schema.test.mjs
@@ -424,31 +425,147 @@ ok((await as(X, 'select * from public.sector_prices')).rows.length === 0, 'a str
 ok(/check/.test(await fails(A, `insert into public.sector_prices (event_key, sector_id, amount) values ('ebileta:2153', '1638', 0)`)), 'a price must be above 0');
 ok(/\|1$/.test((await as(B, 'select public.sync_status() s')).rows[0].s.prices), 'sync status counts the list for everyone');
 
-console.log('\n== viagogo saved scans: every save kept, their owner\'s alone');
-/* a database from before 2026-12-01 still has the newest-two rule: running schema.sql takes it away */
-await db.exec(`create or replace function public.keep_two_vg_scans() returns trigger language plpgsql as $$ begin return null; end $$;
-  create trigger vg_scans_keep_two after insert on public.vg_scans for each row execute function public.keep_two_vg_scans();`);
+console.log('\n== viagogo scans: the team\'s, stored through save_vg_scan, rolled up into daily records');
+/* a database from before 2026-12-01: scans one person's each (own_rows, one
+ * per person and time), the newest-two trigger, and the market tables */
+await db.exec(`
+  drop index if exists public.vg_scans_at;
+  create unique index if not exists vg_scans_one on public.vg_scans (user_id, vg_event_id, scanned_at);
+  drop policy if exists team_read on public.vg_scans;
+  drop policy if exists own_rows on public.vg_scans;
+  create policy own_rows on public.vg_scans for all to authenticated
+    using (public.is_member() and user_id = auth.uid()) with check (public.is_member() and user_id = auth.uid());
+  create or replace function public.keep_two_vg_scans() returns trigger language plpgsql as $$ begin return null; end $$;
+  create trigger vg_scans_keep_two after insert on public.vg_scans for each row execute function public.keep_two_vg_scans();
+  create table if not exists public.vg_market_scans (id bigint primary key);
+  create table if not exists public.vg_market_listings (scan_id bigint references public.vg_market_scans (id));
+  create or replace function public.save_market_scan(p_scan jsonb, p_rows jsonb) returns jsonb language sql as $$ select null::jsonb $$;
+  create or replace function public.cleanup_market_scans() returns void language sql as $$ select $$;
+`);
+const listing = (id, price, qtyMax, cur = 'EUR') => ({ id, k: '9', label: 'E106', row: 'B', price, currency: cur, qtyMin: 1, qtyMax, features: [], mine: false, sold: false });
+const oldScan = (who, ev, at, cur) => db.query(`insert into public.vg_scans (user_id, vg_event_id, event_key, name, scanned_at, signed_in, complete, listings, rows)
+  values ($1, $2, 'ebileta:2153', 'Albania vs Serbia', $3, true, true, 1, $4::jsonb)`, [who, ev, at, JSON.stringify([listing('1', 80, 2, cur)])]);
+await oldScan(A, '161613530', '2026-11-10T10:00:00Z', '');
+await oldScan(A, '161613530', '2026-11-11T10:00:00Z', 'EUR');
+await oldScan(B, '161613530', '2026-11-11T10:00:00Z', 'EUR');   // the same scan, saved by two people
+await oldScan(B, '161613531', '2026-11-12T10:00:00Z', 'USD');
 await db.exec(SCHEMA);
-ok((await db.query(`select count(*)::int n from pg_trigger where tgname = 'vg_scans_keep_two'`)).rows[0].n === 0
-  && (await db.query(`select count(*)::int n from pg_proc where proname = 'keep_two_vg_scans'`)).rows[0].n === 0, 'running schema.sql drops the old newest-two rule');
-const vgScan = (who, at, ev = '161613530') => as(who, `insert into public.vg_scans (vg_event_id, event_key, name, scanned_at, signed_in, listings, rows)
-  values ($1, 'ebileta:2153', 'Albania vs Serbia', $2, true, 1, '[{"id":"1","k":"9","label":"E106","price":80}]')`, [ev, at]);
-await vgScan(A, '2026-11-10T10:00:00Z');
-await vgScan(A, '2026-11-11T10:00:00Z');
-await vgScan(A, '2026-11-12T10:00:00Z');
-await vgScan(A, '2026-11-12T11:00:00Z', '999');
-const kept = (await as(A, `select scanned_at from public.vg_scans where vg_event_id = '161613530' order by scanned_at`)).rows.map(r => new Date(r.scanned_at).toISOString().slice(0, 10));
-ok(kept.join() === '2026-11-10,2026-11-11,2026-11-12', 'a third save keeps all three: nothing is pushed out', kept);
-ok((await as(A, `select count(*)::int n from public.vg_scans`)).rows[0].n === 4, 'three of one event, one of the other');
-await vgScan(B, '2026-11-12T10:00:00Z');
-ok((await as(B, `select count(*)::int n from public.vg_scans`)).rows[0].n === 1, 'a teammate sees only their own');
-ok((await as(A, `select count(*)::int n from public.vg_scans`)).rows[0].n === 4, 'yours are all still there');
-ok(/duplicate key/.test(await fails(A, `insert into public.vg_scans (vg_event_id, scanned_at) values ('161613530', '2026-11-12T10:00:00Z')`)), 'the same scan is saved once');
-ok(/row-level security/.test(await fails(B, `insert into public.vg_scans (user_id, vg_event_id, scanned_at) values ($1, '1', now())`, [A])), 'nobody saves a scan under someone else');
-await as(A, `insert into public.vg_scans (vg_event_id, scanned_at, rows) values ('161613530', now() - interval '200 days', '[]')`);
+const one = async sql => (await db.query(sql)).rows[0];
+ok((await one(`select count(*)::int n from pg_policies where tablename = 'vg_scans' and policyname = 'own_rows'`)).n === 0
+  && (await one(`select count(*)::int n from pg_indexes where indexname = 'vg_scans_one'`)).n === 0,
+  'running schema.sql drops the per-person rule and the per-person index');
+ok((await one(`select count(*)::int n from pg_trigger where tgname = 'vg_scans_keep_two'`)).n === 0
+  && (await one(`select count(*)::int n from pg_proc where proname = 'keep_two_vg_scans'`)).n === 0, 'and the old newest-two rule');
+ok((await one(`select count(*)::int n from public.vg_scans where vg_event_id = '161613530' and scanned_at = '2026-11-11T10:00:00Z'`)).n === 1
+  && (await one(`select count(*)::int n from public.vg_scans`)).n === 3, 'the same scan saved by two people becomes one: one scan per event and time for the team');
+const curs = (await db.query(`select vg_event_id, scanned_at, currency from public.vg_scans order by scanned_at`)).rows.map(r => r.currency);
+ok(curs.join() === ',EUR,USD', 'a scan stored before the currency column gets it from its rows (none when its rows have none)', curs);
+ok((await one(`select to_regclass('public.vg_market_scans') a, to_regclass('public.vg_market_listings') b`)).a === null
+  && (await one(`select count(*)::int n from pg_proc where proname in ('save_market_scan', 'cleanup_market_scans')`)).n === 0,
+  'the market tables and their functions are gone');
+const snap = async () => JSON.stringify((await db.query(`select id, vg_event_id, scanned_at, currency, user_id from public.vg_scans order by id`)).rows);
+const beforeTwice = await snap();
+await db.exec(SCHEMA);
+ok(beforeTwice === await snap(), 'running schema.sql again changes nothing');
+
+ok((await as(B, `select count(*)::int n from public.vg_scans where user_id = $1`, [A])).rows[0].n === 2, 'a teammate reads the scans someone else stored');
+ok((await as(X, 'select * from public.vg_scans')).rows.length === 0, 'a stranger reads none');
+
+const ago = m => new Date(Date.now() - m * 60000).toISOString();
+const vRow = over => JSON.stringify(Object.assign({
+  vg_event_id: '161613600', event_key: 'ebileta:2153', name: 'Albania vs Serbia', start_text: '2026-12-20T20:45:00',
+  scanned_at: ago(120), signed_in: true, complete: true, shown: 2, total: 2, listings: 2, currency: 'EUR',
+  rows: [listing('1', 80, 2), listing('2', 90, 4)], summary: { v: 1, kind: 'in|EUR', listings: 2, tickets: 6 }, saved_by: 'PC 1'
+}, over));
+const saveV = (who, row, replace = null, auto = false) =>
+  as(who, 'select public.save_vg_scan($1::jsonb, $2::bigint, $3::boolean) r', [row, replace, auto]).then(x => x.rows[0].r);
+const errV = (...a) => saveV(...a).then(() => '', e => e.message);
+const idsOf = async ev => (await db.query(`select id from public.vg_scans where vg_event_id = $1 order by scanned_at`, [ev])).rows.map(r => Number(r.id));
+
+const s1 = await saveV(A, vRow());
+const r1 = (await db.query(`select * from public.vg_scans where id = $1`, [s1.id])).rows[0];
+ok(s1.stored === true && r1 && r1.user_id === A && r1.currency === 'EUR' && r1.summary.kind === 'in|EUR' && r1.saved_by === 'PC 1'
+  && r1.event_key === 'ebileta:2153' && r1.complete === true && r1.rows.length === 2, 'a member adds a scan: who stored it, its currency, its summary and rows', { s1, r1 });
+const recentV = await saveV(B, vRow({ scanned_at: ago(80), saved_by: 'PC 2' }), null, true);
+ok(recentV.stored === false && recentV.reason === 'recent' && recentV.by === 'PC 1', 'an automatic save 40 minutes after the newest is not stored, and says who stored that one', recentV);
+const s2 = await saveV(B, vRow({ scanned_at: ago(70), saved_by: 'PC 2' }), null, true);
+ok(s2.stored === true, 'an automatic save 50 minutes after the newest is stored', s2);
+const t3 = ago(60);
+const s3 = await saveV(A, vRow({ scanned_at: t3 }), s2.id);
+ok(s3.stored === true && Number(s3.replaced) === Number(s2.id) && (await idsOf('161613600')).join() === [s1.id, s3.id].join(),
+  'a save that replaces the newest deletes it and adds itself, in one step', { s3, ids: await idsOf('161613600') });
+const staleV = await saveV(A, vRow({ scanned_at: ago(50) }), s1.id);
+ok(staleV.stored === false && staleV.reason === 'stale', 'replacing a scan that is no longer the newest is refused: stale', staleV);
+const staleNone = await saveV(A, vRow({ vg_event_id: '161613601', scanned_at: ago(50) }), s1.id);
+ok(staleNone.stored === false && staleNone.reason === 'stale', 'and so is replacing on an event with no scan stored', staleNone);
+const olderV = await saveV(A, vRow({ scanned_at: ago(100) }));
+ok(olderV.stored === false && olderV.reason === 'older', 'a scan older than the newest stored one is not stored: older', olderV);
+const dupV = await saveV(B, vRow({ scanned_at: t3 }));
+ok(dupV.stored === false && dupV.reason === 'duplicate', 'the same event and time twice is stored once: duplicate', dupV);
+ok(/bad_scan/.test(await errV(A, vRow({ vg_event_id: '161613602', complete: false }))), 'a partial scan is refused');
+ok(/bad_scan/.test(await errV(A, vRow({ vg_event_id: '161613602', rows: [] }))), 'so is one with no listings');
+ok(/bad_scan/.test(await errV(A, vRow({ vg_event_id: '161613602', summary: null }))), 'or no summary');
+ok(/bad_scan/.test(await errV(A, vRow({ vg_event_id: '161613602', scanned_at: ago(25 * 60) }))), 'or a scan more than a day old');
+ok(/bad_scan/.test(await errV(A, vRow({ vg_event_id: '161613602', scanned_at: ago(-15) }))), 'or one 15 minutes in the future');
+ok(/bad_scan/.test(await errV(A, vRow({ vg_event_id: '1234', scanned_at: ago(5) }))), 'or no real event ID');
+ok(/not_member/.test(await errV(X, vRow({ vg_event_id: '161613602', scanned_at: ago(5) }))), 'a stranger cannot store one');
+const unk = await saveV(A, vRow({ vg_event_id: '161613603', event_key: 'ebileta:9999', scanned_at: ago(5) }));
+ok(unk.stored === true && (await one(`select event_key from public.vg_scans where id = ${Number(unk.id)}`)).event_key === null,
+  'an event key that is not tracked is stored as none, never a reason to refuse', unk);
+
+const delV = (who, id) => as(who, 'select public.delete_vg_scan($1::bigint) r', [id]).then(x => x.rows[0].r);
+const notNewest = await delV(B, s1.id);
+ok(notNewest.deleted === false && notNewest.reason === 'not_newest' && (await idsOf('161613600')).includes(Number(s1.id)), 'an older scan cannot be deleted: not_newest', notNewest);
+const delNewest = await delV(B, s3.id);
+ok(delNewest.deleted === true && (await idsOf('161613600')).join() === String(s1.id), 'the newest scan is deleted, by anyone on the team', delNewest);
+ok((await delV(A, 987654321)).reason === 'gone', 'a scan that is not there: gone');
+ok(/not_member/.test(await as(X, 'select public.delete_vg_scan($1::bigint)', [s1.id]).then(() => '', e => e.message)), 'a stranger cannot delete one');
+
+for (const [what, sql] of [
+  ['insert a scan', `insert into public.vg_scans (vg_event_id, scanned_at) values ('161600002', now())`],
+  ['change a scan', `update public.vg_scans set listings = 0`],
+  ['delete a scan', `delete from public.vg_scans`],
+  ['insert a day', `insert into public.vg_scan_days (vg_event_id, day, summary) values ('161600002', '2026-11-01', '{}')`],
+  ['change a day', `update public.vg_scan_days set scans = 0`],
+  ['delete a day', `delete from public.vg_scan_days`]
+]) ok(/permission denied/.test(await fails(A, sql)), `nobody, a member neither, may ${what} straight`);
+
+/* daily records: one UTC day 8 days back is due, 7 days back is not */
+const dayIso = n => new Date(Date.now() - n * 86400000).toISOString().slice(0, 10);
+const D7 = dayIso(7), D8 = dayIso(8), D9 = dayIso(9);
+const putScan = async (at, name) => Number((await db.query(`insert into public.vg_scans (user_id, vg_event_id, event_key, name, start_text, scanned_at, signed_in, complete, listings, currency, rows, summary)
+  values ($1, '161613700', 'ebileta:2153', $2, '2026-12-20T20:45:00', $3, true, true, 1, 'EUR', $4::jsonb, '{"v":1}') returning id`,
+  [A, name, at, JSON.stringify([listing('1', 80, 2)])])).rows[0].id);
+const d8 = [await putScan(`${D8}T00:00:00Z`, 'Old name'), await putScan(`${D8}T12:00:00Z`, 'Old name'), await putScan(`${D8}T23:59:59.999Z`, 'Newest name')];
+const d7 = await putScan(`${D7}T00:00:00Z`, 'Next day');
+const daySum = JSON.stringify({ v: 1, day: D8, main: 'in|EUR', kinds: {} });
+const compactV = (who, day, ids, sum = daySum) =>
+  as(who, 'select public.compact_vg_day($1, $2::date, $3::bigint[], $4::jsonb) r', ['161613700', day, ids, sum]).then(x => x.rows[0].r);
+ok((await compactV(A, D7, [d7])).reason === 'not_due', 'a day that ended less than 168 hours ago is not rolled up: not_due');
+ok((await compactV(A, D9, [])).reason === 'empty', 'a day with no scans: empty');
+ok((await compactV(A, D8, d8.slice(0, 2))).reason === 'changed', 'the ids the PC read miss one of the day\'s scans: changed');
+ok((await compactV(A, D8, d8.concat(d7))).reason === 'changed', 'or hold one more: changed');
+ok(/not_member/.test(await compactV(X, D8, d8).then(() => '', e => e.message)), 'a stranger cannot roll a day up');
+ok(/bad_day/.test(await compactV(A, D8, d8, 'null').then(() => '', e => e.message)), 'a day with no summary is refused');
+const done = await compactV(A, D8, d8.slice().reverse());
+const dayRow = (await db.query(`select * from public.vg_scan_days where vg_event_id = '161613700' and day = $1`, [D8])).rows[0];
+ok(done.done === true && done.scans === 3 && dayRow && dayRow.scans === 3 && dayRow.name === 'Newest name' && dayRow.event_key === 'ebileta:2153'
+  && dayRow.start_text === '2026-12-20T20:45:00' && dayRow.made_by === A && dayRow.summary.main === 'in|EUR',
+  'done: the day\'s record is made, with the name, start and event of its newest scan', { done, dayRow });
+ok((await idsOf('161613700')).join() === String(d7), 'and the day\'s scans are gone; the next day\'s stays');
+const late = await putScan(`${D8}T13:00:00Z`, 'Late');
+const exists = await compactV(A, D8, [late]);
+ok(exists.done === false && exists.reason === 'exists' && (await idsOf('161613700')).includes(late), 'a day that already has its record: exists, and its scans stay', exists);
+await db.query(`delete from public.vg_scans where id = $1`, [late]);
+ok((await as(B, 'select count(*)::int n from public.vg_scan_days')).rows[0].n === 1 && (await as(X, 'select * from public.vg_scan_days')).rows.length === 0,
+  'the team reads the daily records, a stranger does not');
 await as(A, 'select public.cleanup_old()');
-ok((await as(A, `select count(*)::int n from public.vg_scans where scanned_at < now() - interval '199 days'`)).rows[0].n === 1, 'no clean-up: a scan saved 200 days ago stays');
-ok(/\|5$/.test((await as(A, 'select public.sync_status() s')).rows[0].s.vgScans), 'sync status counts your own scans');
+ok((await one(`select count(*)::int n from public.vg_scans where scanned_at < '2026-11-13'`)).n === 3, 'cleanup_old() leaves scans alone: days roll them up');
+
+const vsA = (await as(A, 'select public.sync_status() s')).rows[0].s, vsB = (await as(B, 'select public.sync_status() s')).rows[0].s;
+const teamCount = (await one(`select count(*)::int n from public.vg_scans`)).n;
+ok(vsA.vgScans === vsB.vgScans && vsA.vgScans.endsWith(`|${teamCount}`) && /\|1$/.test(vsA.vgDays),
+  'sync status counts the team\'s scans for everyone, and its daily records', { a: vsA.vgScans, b: vsB.vgScans, days: vsA.vgDays, teamCount });
 
 console.log('\n== viagogo last sales: the repeats the scan saved before core 3.4.1 go');
 /* two nights of one show (one name): the old scan saved each one's sale again every round */
@@ -483,87 +600,6 @@ ok(lastSales.join() === ['-:N207:-:120', '-:N207:-:120', '161613530:N207:1451462
   'each night keeps its sale once, a drifting price once; real sales and rows with no event ID stay', lastSales);
 await db.exec(SCHEMA);
 ok((await db.query('select count(*)::int n from public.vg_last_sales')).rows[0].n === 9, 'running schema.sql again removes nothing more');
-
-console.log('\n== viagogo market scans: every complete drawer scan, the team\'s, written only through save_market_scan');
-const daysAgo = d => new Date(Date.now() - d * 86400000).toISOString();
-const mScan = over => JSON.stringify(Object.assign({
-  vg_event_id: '161613516', event_key: 'ebileta:2153', name: 'Albania vs Belarus - Nations League', venue: 'Air Albania Stadium',
-  start_text: '2026-09-26T20:45:00', event_at_local: '2026-09-26T20:45', scanned_at: '2026-11-30T10:00:00Z', started_at: '2026-11-30T09:58:00Z',
-  duration_ms: 120000, pages: 2, signed_in: true, shown: 3, total: 3, listings: 2, page_query: '?quantity=0&sections=&ticketClasses=&rows=',
-  device_name: 'PC 1', ext_version: '7.13.0', core_version: '3.5.0'
-}, over));
-const mRows = (n = 3, over = {}) => JSON.stringify(Array.from({ length: n }, (_, i) => Object.assign({
-  listing_id: String(900001 + i), position: i + 1, sprite: '1844496', zone: '26127', section: 'E101', row_label: 'B', sector_id: '1601', sector_code: 'E101',
-  price: 16 + i, was_price: i === 0 ? 30 : null, currency: 'USD', discount_text: i === 0 ? '-41%' : '', discount_pct: i === 0 ? 41 : null,
-  qty_min: 1, qty_max: 6, left_count: 6, qty_text: '1 - 6 tickets together', tickets: 6, split: 'range',
-  features: ['Aisle seat', 'Event Organiser'], tags: [], sold: i === 2, mine: i === 1, owner_id: i === 1 ? A : null
-}, over)));
-const saveM = (who, scan, rows) => as(who, 'select public.save_market_scan($1::jsonb, $2::jsonb) r', [scan, rows]).then(x => x.rows[0].r);
-const errM = (who, scan, rows) => saveM(who, scan, rows).then(() => '', e => e.message);
-
-const first = await saveM(A, mScan(), mRows());
-ok(first.stored === true && first.listings === 3 && first.id > 0, 'a member stores a scan: the header and its 3 listings', first);
-const head = (await as(A, 'select * from public.vg_market_scans where id = $1', [first.id])).rows[0];
-ok(head.user_id === A && head.rows_read === 3 && head.listings === 2 && head.signed_in === true && head.event_key === 'ebileta:2153'
-  && head.device_name === 'PC 1' && head.core_version === '3.5.0' && head.page_query === '?quantity=0&sections=&ticketClasses=&rows=',
-  'the header is the scanner\'s (from auth, never the PC), with what it read', head);
-const mrows = (await as(A, 'select * from public.vg_market_listings where scan_id = $1 order by n', [first.id])).rows;
-ok(mrows.length === 3 && mrows.map(r => r.listing_id).join() === '900001,900002,900003' && Number(mrows[0].was_price) === 30 && Number(mrows[0].discount_pct) === 41
-  && mrows[0].discount_text === '-41%' && mrows[0].features.join('|') === 'Aisle seat|Event Organiser' && mrows[0].split === 'range'
-  && mrows[1].owner_id === A && mrows[1].mine === true && mrows[2].sold === true && mrows[0].owner_id === null,
-  'every listing is there in list order, as shown: struck price, badge, features, split, sold, mine and owner', mrows.map(r => [r.n, r.listing_id, r.owner_id, r.sold]));
-ok((await as(B, 'select count(*)::int n from public.vg_market_scans')).rows[0].n === 1 && (await as(B, 'select count(*)::int n from public.vg_market_listings')).rows[0].n === 3,
-  'a teammate reads both tables');
-ok(/not_member/.test(await errM(X, mScan({ vg_event_id: '161600001' }), mRows())), 'a stranger cannot store one');
-ok((await as(X, 'select * from public.vg_market_scans')).rows.length === 0 && (await as(X, 'select * from public.vg_market_listings')).rows.length === 0, 'nor read any');
-for (const [what, sql] of [
-  ['insert a scan', `insert into public.vg_market_scans (vg_event_id, scanned_at, signed_in) values ('161600002', now(), true)`],
-  ['change a scan', `update public.vg_market_scans set listings = 0`],
-  ['delete a scan', `delete from public.vg_market_scans`],
-  ['insert a listing', `insert into public.vg_market_listings (scan_id, n) values (${first.id}, 99)`],
-  ['change a listing', `update public.vg_market_listings set price = 1`],
-  ['delete a listing', `delete from public.vg_market_listings`]
-]) ok(/permission denied/.test(await fails(A, sql)), `nobody, a member neither, may ${what} straight`);
-
-const recent = await saveM(B, mScan({ scanned_at: '2026-11-30T10:10:00Z' }), mRows());
-ok(recent.stored === false && recent.reason === 'recent' && recent.by === A && new Date(recent.at).toISOString() === '2026-11-30T10:00:00.000Z',
-  'the same event, signed in, 10 minutes later by a teammate: not stored, and says who and when', recent);
-const out = await saveM(B, mScan({ scanned_at: '2026-11-30T10:00:00Z', signed_in: false, listings: 3 }), mRows(3, { listing_id: null, owner_id: null, mine: false }));
-ok(out.stored === true, 'a signed-out scan at the same moment is stored: the two kinds are counted apart', out);
-ok((await as(A, `select count(*)::int n from public.vg_market_listings l join public.vg_market_scans s on s.id = l.scan_id where not s.signed_in and l.listing_id is null`)).rows[0].n === 3,
-  'signed out, its rows carry no listing ID');
-const later = mScan({ scanned_at: '2026-11-30T10:16:00Z' });
-ok((await saveM(B, later, mRows())).stored === true, '16 minutes after the first, it is stored');
-ok((await saveM(B, later, mRows())).reason === 'recent', 'the same scan sent twice (a queue retried) is stored once');
-const untracked = await saveM(A, mScan({ vg_event_id: '161699999', event_key: 'ebileta:9999', scanned_at: '2026-11-30T11:00:00Z' }),
-  mRows(1, { owner_id: '44444444-4444-4444-4444-444444444444' }));
-const ut = (await as(A, `select s.event_key, l.owner_id from public.vg_market_scans s join public.vg_market_listings l on l.scan_id = s.id where s.id = $1`, [untracked.id])).rows[0];
-ok(untracked.stored === true && ut.event_key === null && ut.owner_id === null, 'a tracked event or an owner that no longer exists is dropped, never a reason to refuse', ut);
-ok(/bad_scan/.test(await errM(A, mScan({ vg_event_id: '161600003' }), '[]')), 'an empty scan is refused');
-ok(/bad_scan/.test(await errM(A, mScan({ vg_event_id: undefined }), mRows())), 'so is one with no event ID');
-ok(/bad_scan/.test(await errM(A, mScan({ vg_event_id: '161600004', scanned_at: 'after lunch' }), mRows())), 'or a scan time that is not one');
-ok(/bad_scan/.test(await errM(A, mScan({ vg_event_id: '161600005', scanned_at: daysAgo(-1) }), mRows())), 'or one from tomorrow');
-
-/* retention: 90 days after the event; with no date, 365 days after the scan */
-const evAt = d => daysAgo(d).slice(0, 16);
-const gone91 = await saveM(A, mScan({ vg_event_id: '161600011', event_at_local: evAt(91), scanned_at: daysAgo(100) }), mRows());
-const kept89 = await saveM(A, mScan({ vg_event_id: '161600012', event_at_local: evAt(89), scanned_at: daysAgo(400) }), mRows());
-const gone366 = await saveM(A, mScan({ vg_event_id: '161600013', event_at_local: null, start_text: '', scanned_at: daysAgo(366) }), mRows());
-const kept300 = await saveM(A, mScan({ vg_event_id: '161600014', event_at_local: null, start_text: '', scanned_at: daysAgo(300) }), mRows());
-const idsLeft = async () => (await db.query('select id from public.vg_market_scans')).rows.map(r => Number(r.id));
-await as(X, 'select public.cleanup_old()');
-ok((await idsLeft()).includes(gone91.id), 'a stranger\'s clean-up removes nothing');
-await as(A, 'select public.cleanup_old()');
-const after = await idsLeft();
-ok(!after.includes(gone91.id) && !after.includes(gone366.id) && after.includes(kept89.id) && after.includes(kept300.id) && after.includes(first.id),
-  'cleanup_old(), run by a member, removes a scan whose event was 91 days ago and a dateless one 366 days old; keeps one 89 days after its event and a dateless one 300 days old',
-  { after, gone: [gone91.id, gone366.id], kept: [kept89.id, kept300.id] });
-ok((await db.query(`select count(*)::int n from public.vg_market_listings where scan_id in (${Number(gone91.id)}, ${Number(gone366.id)})`)).rows[0].n === 0,
-  'their listing rows go with them');
-const beforeRerun = (await db.query('select (select count(*)::int from public.vg_market_scans) s, (select count(*)::int from public.vg_market_listings) l')).rows[0];
-await db.exec(SCHEMA);
-const afterRerun = (await db.query('select (select count(*)::int from public.vg_market_scans) s, (select count(*)::int from public.vg_market_listings) l')).rows[0];
-ok(beforeRerun.s === afterRerun.s && beforeRerun.l === afterRerun.l && afterRerun.s === 6, 'running schema.sql again keeps them', afterRerun);
 
 console.log('\n== shared tickets: teammates who buy together');
 await as(A, `insert into public.buy_accounts (id, user_id, email) values ('accs', $1, 'shared@example.com')`, [A]);

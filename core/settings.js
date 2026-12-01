@@ -73,12 +73,9 @@
     lastSaleEvents: {},
     /* this PC takes part in that scan (one signed out of viagogo should not) */
     lastSaleScan: true,
-    /* this PC stores complete viagogo event scans for the team's analysis
-     * (the drawer's Scan, sent to Supabase by itself). This PC only. */
-    vgMarketStore: true,
-    /* the event drawer scans a viagogo event page by itself as soon as no
-     * viagogo filter is on, and saves every complete scan by itself (Save
-     * scan: the newest 2 per event). This PC only. */
+    /* the event drawer scans a viagogo event page by itself, at most once an
+     * hour per event for the whole team, and stores the scan for the team
+     * unless it adds almost nothing (docs/plans/team-scans.md). This PC only. */
     vgAutoScan: true,
 
     /* notifications */
@@ -161,7 +158,6 @@
       sweepMin: num(s.sweepMin, 30, 0, 1440),
       lastSaleScanMin: num(s.lastSaleScanMin, 30, 0, 1440),
       lastSaleScan: s.lastSaleScan !== false,
-      vgMarketStore: s.vgMarketStore !== false,
       vgAutoScan: s.vgAutoScan !== false,
       lastSaleEvents: lastSaleEventsOf(s.lastSaleEvents),
       cooldownMin: num(s.cooldownMin, 10, 0, 1440),
@@ -262,7 +258,7 @@
    *   device - this PC only (look and on-site panels)
    *   user   - each person (notifications, topics, defaults for new requests) */
   const TEAM_KEYS = ['autoMin', 'eventCheckMin', 'sweepMin', 'lastSaleScanMin', 'lastSaleEvents', 'fxOverride', 'buyLimits', 'eventBuyLimits'];
-  const DEVICE_KEYS = ['theme', 'sidebarMode', 'panels', 'listSort', 'selectSeats', 'pcNotify', 'lastSaleScan', 'vgMarketStore', 'vgAutoScan'];
+  const DEVICE_KEYS = ['theme', 'sidebarMode', 'panels', 'listSort', 'selectSeats', 'pcNotify', 'lastSaleScan', 'vgAutoScan'];
 
   function scopeOf(key) {
     if (TEAM_KEYS.includes(key)) return 'team';

@@ -387,6 +387,19 @@
    *           currency, qtyMin, qtyMax, features, mine, sold }] }          */
 
   const SAVED_V = 1;
+  function currencyOf(rows) {
+    const n = new Map();
+    for (const r of rows || []) if (r && r.currency) n.set(r.currency, (n.get(r.currency) || 0) + 1);
+    let best = '', most = 0;
+    for (const [c, k] of n) if (k > most) { best = c; most = k; }
+    return best;
+  }
+  /* Display prices differ between viewers (signed in or out, currency): only
+   * scans of one kind are compared, checked or chained. 'in|EUR', 'out|USD' */
+  function kindOf(scan) {
+    const c = scan && scan.currency !== undefined && scan.currency !== null ? scan.currency : currencyOf(scan && scan.rows);
+    return (scan && scan.signedIn ? 'in' : 'out') + '|' + (c || '');
+  }
   const numOrNull = v => (v === null || v === undefined || v === '' ? null : Number(v));
 
   function snapshotOf(store, info, savedAt) {
@@ -410,6 +423,8 @@
       at, savedAt, complete: !!scan.complete,
       /* signed out, viagogo shows no listing ID on any row */
       signedIn: rows.some(r => !r.anon),
+      /* the prices' currency: what most rows say ('' when none) */
+      currency: currencyOf(rows),
       shown: scan.shown === undefined ? null : scan.shown, total: scan.total === undefined ? null : scan.total,
       rows
     };
@@ -537,8 +552,8 @@
   }
 
   /* ---------------- a saved scan, anywhere ---------------------------- *
-   * Saved scans go to Supabase (vg_scans, the newest two per person and
-   * event) so another PC and the app see them. These turn one into a row
+   * Stored scans go to Supabase (vg_scans, the team's) so every PC and the
+   * app see them. These turn one into a row
    * and back, and a saved scan back into a store the views above take. */
 
   const isoOf = ms => new Date(Number(ms) || 0).toISOString();
@@ -552,7 +567,8 @@
       shown: saved.shown === null || saved.shown === undefined ? null : saved.shown,
       total: saved.total === null || saved.total === undefined ? null : saved.total,
       listings: (saved.rows || []).filter(forSale).length,
-      rows: saved.rows || [], saved_by: extra.by || ''
+      currency: saved.currency !== undefined && saved.currency !== null ? saved.currency : currencyOf(saved.rows),
+      rows: saved.rows || [], summary: saved.summary || null, saved_by: extra.by || ''
     };
   }
 
@@ -566,7 +582,9 @@
       shown: r.shown === null || r.shown === undefined ? null : Number(r.shown),
       total: r.total === null || r.total === undefined ? null : Number(r.total),
       listings: Number(r.listings) || 0, by: r.saved_by || '',
-      rows: Array.isArray(r.rows) ? r.rows : null
+      currency: r.currency || (Array.isArray(r.rows) ? currencyOf(r.rows) : ''),
+      rows: Array.isArray(r.rows) ? r.rows : null,
+      ...(r.summary ? { summary: r.summary } : {})
     };
   }
 
@@ -673,111 +691,208 @@
     return store;
   }
 
-  /* ---------------- a market scan, stored for the team's analysis ----- *
-   * Every complete Scan of the drawer goes to Supabase by itself
-   * (save_market_scan: vg_market_scans + vg_market_listings), for charts in
-   * later features. Prices as viagogo showed them to whoever scanned, in their
-   * currency: nothing is converted. Separate from the saved scans above. */
+  /* ---------------- the team's stored scans: summary, skip rule, days -- *
+   * docs/plans/team-scans.md. Each stored scan carries a small summary, with
+   * what changed since the stored scan of its kind before it; a day's scans
+   * become one daily record (vg_scan_days) once the day is 168 hours old,
+   * built from those summaries. Only listings for sale count; a price is per
+   * ticket, as viagogo shows it; a listing's tickets are qtyOf (qtyMax). */
 
-  const intOrNull = v => { const n = numOrNull(v); return Number.isFinite(n) ? Math.round(n) : null; };
-  const amountOrNull = v => { const n = numOrNull(v); return Number.isFinite(n) ? n : null; };
-
-  /* How the card offers its tickets, worked out from what it shows — NEVER
-   * viagogo's own split setting, which a buyer's card does not show:
-   *   single        one ticket
-   *   all_together  "N tickets", and no more left than N
-   *   fixed         "N tickets" with more left: a buyer takes exactly N of them
-   *   range         "1 - 6 tickets together"
-   *   unknown       no quantity read */
-  function splitOf(r) {
-    const max = intOrNull(r && r.qtyMax);
-    if (max === null || max < 1) return 'unknown';
-    if (max === 1) return 'single';
-    const min = intOrNull(r.qtyMin);
-    const left = intOrNull(r.left);
-    const lo = min === null ? max : min;
-    if (lo === max) return left !== null && left > max ? 'fixed' : 'all_together';
-    return lo < max ? 'range' : 'unknown';
+  const r2 = n => Math.round(n * 100) / 100;
+  /* linear between the two nearest, as a spreadsheet's PERCENTILE */
+  function quantile(sorted, p) {
+    if (!sorted.length) return null;
+    const pos = p * (sorted.length - 1), lo = Math.floor(pos), hi = Math.ceil(pos);
+    return r2(sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo));
   }
-
-  /* the tickets a listing has: "Only N left" when shown, else the top of its range */
-  function ticketsOf(r) {
-    const left = intOrNull(r && r.left);
-    return left !== null ? left : intOrNull(r && r.qtyMax);
+  function statsOf(rows) {
+    const p = rows.map(r => r.price).sort((a, b) => a - b);
+    return { min: quantile(p, 0), p25: quantile(p, 0.25), med: quantile(p, 0.5), p75: quantile(p, 0.75), max: quantile(p, 1) };
   }
+  const ticketsIn = rows => rows.reduce((n, r) => n + qtyOf(r), 0);
 
-  /* The event's start as the page's ld+json gives it (venue-local, no zone),
-   * cut to minutes: '2026-09-26T20:45'. A bare date is its midnight; anything
-   * else is null, and a scan with no date is kept 365 days after it was made. */
-  function eventAtLocal(start) {
-    const s = String(start || '').trim();
-    const m = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}))?/.exec(s);
-    if (!m || (!m[4] && s.length !== 10)) return null;
-    const [y, mo, d, h, mi] = [m[1], m[2], m[3], m[4] || '00', m[5] || '00'].map(Number);
-    const days = new Date(Date.UTC(y, mo, 0)).getUTCDate();
-    if (mo < 1 || mo > 12 || d < 1 || d > days || h > 23 || mi > 59) return null;
-    return `${m[1]}-${m[2]}-${m[3]}T${m[4] || '00'}:${m[5] || '00'}`;
-  }
-
-  /* What the drawer sends after a complete Scan: the header and one row per
-   * listing, in viagogo's list order, sold ones too.
-   *   ctx = { query (the page's query without lt/lg), pages, startedAt,
-   *           eventKey (tracked, or null), sectors ({ <section key>: { id, code } },
-   *           matched or remembered only), owners ({ <listing id>: <user id> },
-   *           yours and teammates'), me (your user id: owns the rows marked
-   *           "Your listing") }
-   * Signed out of viagogo no row has a listing ID, so none has an owner.
-   * -> { scan, rows } | null (the scan is not complete, or read nothing) */
-  function marketScanOf(store, info, ctx) {
-    const at = store && store.scan;
-    if (!at || !at.complete) return null;
-    ctx = ctx || {};
-    info = info || {};
-    const owners = ctx.owners || {};
-    const sectors = ctx.sectors || {};
-    const all = [];
-    for (const s of Object.values(store.sections || {})) for (const r of s.rows || []) all.push({ r, key: s.key });
-    if (!all.length) return null;
-    /* viagogo's list order (data-index), whatever section a row went to */
-    const order = all.map((x, i) => ({ x, i })).sort((a, b) => (Number(a.x.r.index) || 0) - (Number(b.x.r.index) || 0) || a.i - b.i);
-    const rows = order.map(({ x }, i) => {
-      const r = x.r;
-      const listingId = !r.anon && r.id ? String(r.id) : null;
-      const sec = sectors[x.key] || null;
-      const owner = listingId ? (owners[listingId] || (r.mine && ctx.me ? ctx.me : null)) : null;
-      return {
-        listing_id: listingId, position: i + 1,
-        sprite: String(r.sprite || ''), zone: String(r.zone || ''), section: String(r.section || ''), row_label: String(r.row || ''),
-        sector_id: sec && sec.id !== undefined && sec.id !== null ? String(sec.id) : null,
-        sector_code: sec && sec.code ? String(sec.code) : null,
-        price: amountOrNull(r.price), was_price: amountOrNull(r.was), currency: String(r.currency || ''),
-        discount_text: String(r.off || ''), discount_pct: amountOrNull(r.offPct),
-        qty_min: intOrNull(r.qtyMin), qty_max: intOrNull(r.qtyMax), left_count: intOrNull(r.left),
-        qty_text: String(r.qtyText || ''), tickets: ticketsOf(r), split: splitOf(r),
-        features: (r.features || []).map(String), tags: (r.tags || []).map(String),
-        sold: !!r.sold, mine: !!r.mine, owner_id: owner || null
+  /* The summary stored with a scan. prev: the latest stored scan of the same
+   * kind, with its rows, or null (then delta is null: what changed before
+   * this scan is unknown).
+   * -> { v, kind, at, listings, tickets, price: { min, p25, med, p75, max },
+   *      sections: { [k]: { label, listings, tickets, min, med, max } },
+   *      delta: null | { from, fromId, gone, less, added, more, up, down, sections } }
+   * gone / less: { listings, tickets, value } (value at the old price);
+   * estimated sold = gone + less (a listing taken down looks the same). */
+  function scanSummary(scan, prev) {
+    const live = ((scan && scan.rows) || []).filter(forSale);
+    const sections = {};
+    for (const r of live) (sections[r.k] = sections[r.k] || { label: r.label || '', rows: [] }).rows.push(r);
+    for (const k of Object.keys(sections)) {
+      const st = statsOf(sections[k].rows);
+      sections[k] = { label: sections[k].label, listings: sections[k].rows.length, tickets: ticketsIn(sections[k].rows), min: st.min, med: st.med, max: st.max };
+    }
+    const kind = kindOf(scan);
+    let delta = null;
+    if (prev && Array.isArray(prev.rows) && kindOf(prev) === kind) {
+      const d = diffScans(prev, scan);
+      const gone = { listings: 0, tickets: 0, value: 0 }, less = { listings: 0, tickets: 0, value: 0 };
+      const added = { listings: 0, tickets: 0 }, more = { listings: 0, tickets: 0 };
+      const secs = {};
+      const sec = k => (secs[k] = secs[k] || { gone: [0, 0, 0], less: [0, 0, 0], added: [0, 0] });
+      for (const c of d.changes) {
+        if (c.kind === 'gone') {
+          const t = qtyOf(c.a), v = c.a.price * t;
+          gone.listings++; gone.tickets += t; gone.value += v;
+          const x = sec(c.k).gone; x[0]++; x[1] += t; x[2] += v;
+        } else if (c.kind === 'new') {
+          const t = qtyOf(c.b);
+          added.listings++; added.tickets += t;
+          const x = sec(c.k).added; x[0]++; x[1] += t;
+        } else if (c.qty) {
+          const move = qtyOf(c.b) - qtyOf(c.a);
+          if (move < 0) {
+            const v = c.a.price * -move;
+            less.listings++; less.tickets += -move; less.value += v;
+            const x = sec(c.k).less; x[0]++; x[1] += -move; x[2] += v;
+          } else if (move > 0) { more.listings++; more.tickets += move; }
+        }
+      }
+      gone.value = r2(gone.value);
+      less.value = r2(less.value);
+      for (const x of Object.values(secs)) { x.gone[2] = r2(x.gone[2]); x.less[2] = r2(x.less[2]); }
+      delta = {
+        from: prev.at, fromId: prev.dbId || null, gone, less, added, more,
+        up: d.totals.up, down: d.totals.down, sections: secs
       };
-    });
-    const started = Number(ctx.startedAt) || 0;
-    const scan = {
-      vg_event_id: String(store.eventId || ''), event_key: ctx.eventKey || null,
-      name: String(info.name || ''), venue: String(info.venue || ''), start_text: String(info.start || ''),
-      event_at_local: eventAtLocal(info.start),
-      scanned_at: isoOf(at.at), started_at: started ? isoOf(started) : null,
-      duration_ms: started ? Math.max(0, Math.round(at.at - started)) : null,
-      pages: intOrNull(ctx.pages),
-      /* signed out, viagogo shows no listing ID on any row (as snapshotOf) */
-      signed_in: all.some(x => !x.r.anon),
-      shown: intOrNull(at.shown), total: intOrNull(at.total),
-      listings: all.filter(x => forSale(x.r)).length,
-      page_query: String(ctx.query || '').slice(0, 2000)
+    }
+    return { v: 1, kind, at: scan.at, listings: live.length, tickets: ticketsIn(live), price: statsOf(live), sections, delta };
+  }
+
+  /* "40 min ago", "3 h ago", "2 days ago" */
+  function agoText(ms) {
+    const m = Math.max(0, Math.round(ms / 60000));
+    if (m < 60) return `${m} min ago`;
+    const h = Math.round(m / 60);
+    if (h < 48) return `${h} h ago`;
+    return `${Math.round(h / 24)} days ago`;
+  }
+
+  /* The skip rule ("Balanced"): is a new scan worth storing, against the
+   * latest stored scan of its kind (with rows)? Always the first of its kind,
+   * and always a day after the last stored, so every day has a point.
+   * Otherwise any of: a section came or went; a section's cheapest moved 3%;
+   * more than 2 listings changed in any way; tickets for sale moved 2%.
+   * Nothing is lost by skipping: the next stored scan's delta is taken
+   * against the latest stored one, so slow drift adds up and is caught.
+   * -> { worth, why, changed, ticketsMove } */
+  const WORTH = { listings: 2, tickets: 0.02, cheapest: 0.03, maxAge: 24 * 3600e3 };
+  const EPS = 1e-9;
+  function worthSaving(prev, scan, now) {
+    if (!prev || !Array.isArray(prev.rows) || kindOf(prev) !== kindOf(scan)) {
+      return { worth: true, why: 'the first of its kind', changed: null, ticketsMove: null };
+    }
+    if (scan.at - prev.at >= WORTH.maxAge) return { worth: true, why: 'a day since the last stored', changed: null, ticketsMove: null };
+    const d = diffScans(prev, scan);
+    const changed = d.changes.length;
+    const from = d.totals.from.tickets, to = d.totals.to.tickets;
+    const ticketsMove = Math.abs(to - from) / Math.max(1, from);
+    const since = ` since the scan stored ${agoText((now || scan.at) - prev.at)}`;
+    const many = n => `${n} ${n === 1 ? 'listing' : 'listings'} changed`;
+    const out = (worth, why) => ({ worth, why, changed, ticketsMove });
+    const came = d.sections.find(x => x.status === 'new' || x.status === 'gone');
+    if (came) return out(true, `section ${came.label} ${came.status === 'new' ? 'came' : 'went'}${since}`);
+    const moved = d.sections.find(x => !x.status && x.a.cheapest > 0 && x.b.cheapest !== null
+      && Math.abs(x.b.cheapest - x.a.cheapest) / x.a.cheapest >= WORTH.cheapest - EPS);
+    if (moved) return out(true, `the cheapest in ${moved.label} moved ${Math.round(Math.abs(moved.b.cheapest - moved.a.cheapest) / moved.a.cheapest * 100)}%${since}`);
+    if (changed > WORTH.listings) return out(true, many(changed) + since);
+    if (ticketsMove >= WORTH.tickets - EPS) return out(true, `tickets for sale moved ${Math.round(ticketsMove * 100)}%${since}`);
+    return out(false, (changed ? many(changed) : 'nothing changed') + since);
+  }
+
+  /* the UTC day of a time: '2026-11-24' */
+  const dayKey = at => new Date(Number(at) || 0).toISOString().slice(0, 10);
+
+  /* One event's scans of one UTC day, oldest first, each with its summary,
+   * as the day's record (vg_scan_days.summary).
+   * -> { v, day, main (the kind with the most scans), kinds: { [kind]: {
+   *      scans, first, last ({ at, listings, tickets, price }), low, high,
+   *      sold: { listings, tickets, value, partial }, added, up, down, gaps,
+   *      sections: { [k]: { label, last: [listings, tickets, min, med], low,
+   *                         sold: [listings, tickets, value], added: [listings, tickets] } },
+   *      points: [[at, listings, tickets, min, med]] } } }
+   * sold sums the day's deltas (gone + less; partial = the less listings);
+   * gaps counts scans with no delta (what changed before them is unknown).
+   * Average price per sold ticket = sold.value / sold.tickets. */
+  function dayOf(scans) {
+    const list = (scans || []).filter(s => s && s.summary).slice().sort((a, b) => a.at - b.at);
+    const kinds = {};
+    for (const s of list) {
+      const sum = s.summary;
+      const kind = sum.kind || kindOf(s);
+      const k = kinds[kind] || (kinds[kind] = {
+        scans: 0, first: null, last: null, low: null, high: null,
+        sold: { listings: 0, tickets: 0, value: 0, partial: 0 }, added: { listings: 0, tickets: 0 }, up: 0, down: 0, gaps: 0,
+        sections: {}, points: []
+      });
+      const at = sum.at !== undefined ? sum.at : s.at;
+      const price = sum.price || {};
+      const point = { at, listings: sum.listings || 0, tickets: sum.tickets || 0, price };
+      k.scans++;
+      if (!k.first) k.first = point;
+      k.last = point;
+      if (price.min !== null && price.min !== undefined) k.low = k.low === null ? price.min : Math.min(k.low, price.min);
+      if (price.max !== null && price.max !== undefined) k.high = k.high === null ? price.max : Math.max(k.high, price.max);
+      k.points.push([at, point.listings, point.tickets, price.min === undefined ? null : price.min, price.med === undefined ? null : price.med]);
+      const sec = (key, label) => (k.sections[key] = k.sections[key] || { label: label || '', last: [0, 0, null, null], low: null, sold: [0, 0, 0], added: [0, 0] });
+      for (const [key, x] of Object.entries(sum.sections || {})) {
+        const t = sec(key, x.label);
+        if (x.label) t.label = x.label;
+        if (x.min !== null && x.min !== undefined) t.low = t.low === null ? x.min : Math.min(t.low, x.min);
+      }
+      const d = sum.delta;
+      if (!d) { k.gaps++; continue; }
+      k.sold.listings += d.gone.listings + d.less.listings;
+      k.sold.tickets += d.gone.tickets + d.less.tickets;
+      k.sold.value += d.gone.value + d.less.value;
+      k.sold.partial += d.less.listings;
+      k.added.listings += d.added.listings;
+      k.added.tickets += d.added.tickets;
+      k.up += d.up || 0;
+      k.down += d.down || 0;
+      for (const [key, x] of Object.entries(d.sections || {})) {
+        const t = sec(key);
+        t.sold[0] += x.gone[0] + x.less[0];
+        t.sold[1] += x.gone[1] + x.less[1];
+        t.sold[2] += x.gone[2] + x.less[2];
+        t.added[0] += x.added[0];
+        t.added[1] += x.added[1];
+      }
+    }
+    for (const k of Object.values(kinds)) {
+      k.sold.value = r2(k.sold.value);
+      for (const t of Object.values(k.sections)) t.sold[2] = r2(t.sold[2]);
+    }
+    /* each section as the kind's last scan of the day had it */
+    for (const s of list) {
+      const kind = s.summary.kind || kindOf(s);
+      for (const t of Object.values(kinds[kind].sections)) t.last = [0, 0, null, null];
+      for (const [key, x] of Object.entries(s.summary.sections || {})) kinds[kind].sections[key].last = [x.listings, x.tickets, x.min, x.med];
+    }
+    let main = '';
+    for (const [kind, k] of Object.entries(kinds)) {
+      if (!main || k.scans > kinds[main].scans || (k.scans === kinds[main].scans && k.last.at > kinds[main].last.at)) main = kind;
+    }
+    return { v: 1, day: list.length ? dayKey(list[0].at) : '', main, kinds };
+  }
+
+  /* a vg_scan_days row, as the app takes it */
+  function dayFromRow(r) {
+    return {
+      eventId: String(r.vg_event_id || ''), day: String(r.day || ''), eventKey: r.event_key || null,
+      name: r.name || '', start: r.start_text || '', scans: Number(r.scans) || 0,
+      summary: r.summary || null, at: Date.parse(r.created_at) || 0
     };
-    return { scan, rows };
   }
 
   SK.market = {
-    splitOf, ticketsOf, eventAtLocal, marketScanOf,
     scanToRow, scanFromRow, mergeSaved, storeOf,
+    kindOf, scanSummary, worthSaving, WORTH, agoText, dayKey, dayOf, dayFromRow,
     keyOf, emptyStore, rowsOfSection, putSection, putAll, rememberOwn, rankOf, summarize, sectionsView, totals, axis, isInstant, onlyInstant, fitsQty, qtyWords, byPrice,
     COMPARE_TTL, fingerprintOf, compareFrom, compareLive, packCompare, unpackCompare, compareMine, compareStanding, confirmKey, matchSignedOut, placeOf,
     snapshotOf, diffScans, compareScans

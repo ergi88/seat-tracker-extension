@@ -94,6 +94,27 @@
   color: var(--bad);
 }
 
+/* Save scan by hand, asking (replace or add; almost nothing changed, twice) */
+.dr-ask {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin: 0 14px 6px;
+  padding: 6px 9px;
+  border-radius: 6px;
+  font-size: 12px;
+  background: var(--okbg);
+  color: var(--ok);
+}
+.dr-ask > span { flex: 1 1 260px; }
+.dr-ask.warn {
+  background: var(--lowbg);
+  color: var(--low);
+}
+.dr-older { margin: 6px 0 0; font-size: 11.5px; color: var(--muted); }
+
 .dr-body {
   flex: 1;
   min-height: 0;

@@ -131,10 +131,10 @@ Everyone signs in with their own account. What that changes:
 | event numbers `[1]`, `[2]` | your ntfy and shortcuts topics | on-site panels and badges |
 | auto-check intervals | your defaults for new requests | the PC's name |
 | viagogo sell prices per section, exchange rates | your viagogo listings, payouts and profits | |
-| viagogo's "just sold" sales (last sales) | your viagogo sales and their profit | storing viagogo event scans (on/off) |
+| viagogo's "just sold" sales (last sales) | your viagogo sales and their profit | |
 | the price list per sector, buy limits per site and event | your buying accounts, purchases, their tickets and PDFs, your deposits | |
-| the update link | your saved viagogo event scans | scanning and saving viagogo event pages by themselves (on/off) |
-| viagogo event scans stored for analysis | | |
+| the update link | | scanning and storing viagogo event pages by themselves (on/off) |
+| stored viagogo event scans (`vg_scans`) and their daily records (`vg_scan_days`) | | |
 
 **Requests are judged one by one, never added up.** If you want 5 seats in E105 and someone else
 wants 6 there, each is evaluated against the same scan on its own — never as 11.
@@ -406,25 +406,38 @@ off.
 It waits about 0.6–0.9 s between clicks and gives up after 20 minutes. The only thing it ever does on
 viagogo is pressing **Show more** — no page reloads, no section changes.
 
-**By itself.** With **Settings → On-site panels → Scan and save viagogo event pages by themselves** on
-(per PC, on by default), nobody has to press anything:
+**By itself, once an hour for the team.** With **Settings → On-site panels → Scan and store viagogo
+event pages by themselves (once an hour for the team)** on (per PC, on by default) and the PC signed in
+to Seat Tracker, nobody has to press anything — and an event is scanned by itself **at most once an hour
+for the whole team**, whoever and whatever PC opens it:
 
-- **Scan** is pressed by the drawer as soon as **no viagogo filter is on** (quantity, a section, rows,
-  estimated fees, instant delivery, features), the list is on the page, the tab is in view and the
-  address has stayed the same for a moment (so a list viagogo is still swapping is never read). Land
-  on an event with a filter on and clear it: the scan starts then. The bar says *it scans by itself
-  once viagogo's filters are off* until it can.
-- **Once per page load and event.** A refresh or another event starts over; an event whose whole list
-  this tab read in the last 30 minutes is not read again. **Stop** is respected: that page is not
-  scanned again by itself.
-- **Every complete scan is saved by itself**, as **Save scan** does (yours started by hand too), and
-  stored for the team's analysis. One note says both: *Scanned: 22 listings in 5 sections. Saved, here
-  and in the app. Stored for the team's analysis.* A stopped scan, one cut off at 20 minutes, or one
-  made with filters on is not saved by itself. Every save is kept (until further notice), so an event
-  you open often collects one saved scan per visit.
+- **The gate.** When the event is opened, the drawer asks the service worker (`bg/scandays.js`)
+  whether it may scan. No, when a scan of the event was **stored in the last 60 minutes**, or a PC
+  **holds** the event: one is scanning it now, or one found nothing new there in the last hour (the
+  team lease `vgscan:<event>`). Then one quiet note says why (*Not scanned by itself: Ana's PC stored a
+  scan 23 min ago.*, *…another PC checked this event in the last hour.*, *…sign in to Seat Tracker.*).
+  Yes: this PC takes the lease for 25 minutes (a scan stops at 20) and scans. Offline, no scan.
+- **Scan** starts as soon as **no viagogo filter is on** (quantity, a section, rows, estimated fees,
+  instant delivery, features), the list is on the page, the tab is in view and the address has stayed
+  the same for a moment. Land on an event with a filter on and clear it: it starts then. The bar says
+  *it scans by itself once viagogo's filters are off* until it can.
+- **Checked before it is stored.** A complete scan is compared with the latest stored scan **of its
+  kind** (signed in or out of viagogo, and the currency: viagogo shows every viewer its own prices).
+  It is **stored** for the team (*Stored for the team.*) and the event is let go, unless **almost
+  nothing changed**: then nothing is stored, and this PC holds the event until an hour after the scan
+  so nobody rescans it (*Not stored: almost nothing changed (1 listing) since the scan stored 40 min
+  ago.*). Almost nothing means all of: 2 listings or fewer changed in any way, tickets for sale moved
+  less than 2%, no section's cheapest moved 3% or more, no section came or went. A scan is always
+  stored when the latest of its kind is a day old, so every day has a point. Nothing is lost by
+  skipping: the next stored scan's changes are taken against the latest stored one.
+- **Once per page load and event.** A tab left open does not scan again; a refresh or another event
+  starts over; an event whose whole list this tab read in the last 30 minutes is not read again.
+  **Stop**, a partial scan or an error lets the event go.
+- **A Scan pressed by hand** while the gate is open counts as the hourly scan, and is checked and
+  stored the same way; otherwise it stays on screen, for **Save scan**.
 - **Not while viagogo's bot check has paused this PC** (see [viagogo last sales](#viagogo-last-sales)).
 
-Off, **Scan** and **Save scan** are buttons you press, as before.
+Off, **Scan** is a button you press and **Save scan** is how a scan is stored.
 
 **What it shows**
 
@@ -475,15 +488,27 @@ by stand: N, E, S, V and W by the code's first letter, and **Corners** (N106, N2
 E202, E210, E109, E211, S201, S101, S202), which belong to no other stand. Several can be on at once.
 They filter By section, By price and Changes.
 
-**Save scan and Changes.** **Save scan** keeps the scan on screen (with this PC's switch on, every
-complete scan is saved by itself: see *By itself* above). **Every save is kept**, until further
-notice (since 2026-12-01; before, only the newest 2 were): nothing is pushed out and nothing is
-cleaned up after a while. Signed in, a save goes to Supabase too, so the app shows it and every PC
-you use gets it the next time it opens the event.
+**Save scan and Changes.** Stored scans are **the team's** (`vg_scans`): every PC and the app see
+them, with which PC stored each. **Save scan** stores the scan on screen by hand: only a complete scan
+(not stopped, no viagogo filter on, something in it), signed in to Seat Tracker; otherwise it is off
+and says why. It is checked against the latest stored scan of its kind first:
 
-The **Changes** tab lists every scan of the event, newest first (the newest 12, or **Show all**),
-each with a box. **Tick two or more** to compare them; by default the newest two are ticked (or the
-scan on screen, not saved yet, and the newest saved one), and **Newest two** goes back to that.
+- **Almost the same** (as above): *Almost nothing changed since the scan stored 40 min ago: 1 listing
+  changed. Store it anyway?* — **Store anyway** / **Cancel**, then *Sure? It adds almost nothing.* —
+  **Yes, store it** / **Cancel**.
+- **With a scan stored:** *Replace the latest stored scan (Tue 14:05, Ana's PC) or add this one as a
+  new scan?* — **Replace latest** / **Add as new** / **Cancel**. With none, it is just added.
+- *A newer scan was stored meanwhile (…). Scan again to store a newer one.* when another PC stored one
+  first; *Already stored.* when it is there.
+
+Each stored scan carries a small summary: listings, tickets and prices for sale, per section, and what
+changed since the stored scan of its kind before it (listings gone, tickets fewer, new ones, prices
+that moved). The daily records are built from these.
+
+The **Changes** tab lists the team's stored scans of the **last 7 days**, newest first (the newest 12,
+or **Show all**), each with its time and PC and a box. **Tick two or more** to compare them; by
+default the newest two are ticked (or the scan on screen, not stored, and the newest stored one), and
+**Newest two** goes back to that.
 
 - **Two ticked:** listing by listing, the older against the newer: new listings, removed ones (sold
   or taken off), prices that went down or up, and listings whose ticket count changed, per section
@@ -500,45 +525,20 @@ looks the same (section, row, features) in the scan just before, and marked "mat
 signed-in scan and a signed-out one cannot be compared on price, because viagogo shows every viewer
 its own prices; the tab warns when that is the case.
 
-So that an event saved on every visit stays light, this PC keeps the listings of only its newest 2
-saved scans (and of any not sent up yet); Supabase lists the rest without their listings, and the
-listings of an older scan are fetched when you tick it (signed in to Seat Tracker only).
+This PC keeps the list and the listings of the newest 2 stored scans; the listings of an older scan
+are fetched when you tick it. **×** is on the **newest** stored scan only and deletes it for the whole
+team, after asking (an undo); there is no Reset. A scan deleted or rolled up elsewhere disappears from
+this PC the next time its drawer opens the event.
 
-In the list, **×** deletes one saved scan and **Reset saved scans** deletes them all, on this PC and
-in the app. A scan deleted in the app, or on another PC, disappears from this PC the next time its
-drawer opens the event. A scan saved while signed out or offline stays on the PC and is sent up later.
-
-**Stored for analysis.** Every *complete* Scan ("Show more" pressed to the end: not stopped, not cut
-off at the 20-minute limit) is also stored in Supabase by itself, with no click, for the team's later
-charts: prices over time, discounts, how deep each section is, how tickets are split, the team against
-the market. Nothing shows them yet. The scan's note says what happened, in one more sentence: *Stored
-for the team's analysis.*, *Not stored: Ana stored this event 4 min ago.*, *Stored on this PC; it goes
-up at the next sync.*
-
-- **Which scans.** Every viagogo event, tracked or not. Signed out of viagogo too, flagged as such:
-  those rows have no listing IDs, no "Your listing", and other prices. **Not** while viagogo's filters
-  are on (quantity, a section, rows, estimated fees, instant delivery, features…): the scan still
-  shows, and the note says which filter stopped it (*Not stored: viagogo filters are on (quantity=2).*).
-- **How often.** At most one per event every 15 minutes for the whole team, judged on the scans' own
-  times; signed-in and signed-out scans are counted apart. The second one in that time is not stored,
-  and the note says who stored the first.
-- **What.** The event (viagogo ID, name, start, venue, the tracked event), how the scan went ("Showing
-  X of Y", "Show more" presses, how long it took, the page's address without your location `lt`/`lg`),
-  and who scanned, on which PC and version. Then every listing in viagogo's list order, sold ones too:
-  section, row, map sprite and zone, the matched ticket-site sector, the price and the struck-through
-  price **as viagogo showed them to you, in their currency** (two viewers see different prices; nothing
-  is converted), the "-41%" badge, the quantity as shown ("1 - 6 tickets together", "Only 6 left"),
-  features and tags, the listing ID, and whose listing it was at that moment (yours or a teammate's).
-  The **split** (single, all together, fixed, range, unknown) is worked out from what the card shows:
-  viagogo's own split setting is not on a buyer's card. **Seats are not stored**; for the team's own
-  listings a chart finds them through the listing's tickets.
-- **Kept** until 90 days after the event, or 365 days after the scan when the page gave no date.
-- **Offline, or signed out of Seat Tracker:** it waits on this PC (the newest 20) and goes up at the
-  next sync. It counts as whoever is signed in when it goes up.
-- **The switch:** **Settings → On-site panels → Store complete viagogo event scans for the team's
-  analysis**, per PC, on by default.
-- **Separate from Save scan:** nothing here touches saved scans or the Changes tab. Saved scans stay
-  yours; these are the whole team's.
+**Daily records.** Once a UTC day is more than 7 days (168 hours) old, a PC holding the `vgdays` lease
+(on the clean-up timer) turns each event's day into **one daily record** (`vg_scan_days`) and deletes
+that day's scans. A record keeps, per kind of viewer: the day's first and last listings, tickets and
+prices (cheapest, quartiles, median, dearest), the cheapest and dearest price seen, listings and
+tickets added, per-section figures, a point per scan, and **estimated sales**: listings gone and
+tickets fewer between stored scans, with what they were listed at, so an average price per sold
+ticket. *Estimated*: viagogo does not say why a listing went, so one taken down counts too, and a
+small listing that came and went between two stored scans is never seen. A day nobody opened the
+event has no record. The app shows them per event; charts of the last 30 days come later.
 
 **Your listings as a buyer sees them.** Signed in, **Copy for compare** copies your listings from the
 scan. Open the same event signed out (an incognito window) and **Paste from clipboard**, then **Scan**:
@@ -676,9 +676,9 @@ collapse it to a tab on the edge; it remembers open/closed per site.
 | viagogo | my listings | one Seat Tracker line in every listing card (request, status, profit in lek, win rate, what teammates ask for the same sector, **Delete request**) and the sidebar list with totals; **Add as request** for cards that are not requests yet. See [viagogo, prices and profit](#viagogo-prices-and-profit). |
 
 **Settings → On-site panels** switches the sidebar per site and page, and the badges per site, with a
-master switch for everything. All on by default. It also holds this PC's **Scan and save viagogo event
-pages by themselves** and **Store complete viagogo event scans for the team's analysis** (both on by
-default; see [The viagogo event drawer](#the-viagogo-event-drawer))
+master switch for everything. All on by default. It also holds this PC's **Scan and store viagogo
+event pages by themselves (once an hour for the team)** (on by default; see [The viagogo event
+drawer](#the-viagogo-event-drawer))
 and **Let Seat Tracker select seats on eBileta** (off by default; see [Holding seats](#holding-seats)).
 
 ---
@@ -814,10 +814,10 @@ the popup and the sidebar all work unchanged. The contract is documented at the 
 
 | Command | What it checks |
 |---|---|
-| `node --test tests/*.test.js` | also: ticket statuses (each stage from its fact, when an event is over, badges, a status set by hand holding until the facts move, a reservation reserved and then sold once confirmed, a ticket come, when an event is from its title or your listings), the alerts about your tickets (none 7 days and 2 days before, worse when listed or sold, counted and frozen lots, a reservation unconfirmed after 48 hours, a sold ticket still on another listing, never from a guess, and what each says), the checkout drawer's tickets (one per seat, waiting for its PDF), sales, last sales and their scan, face values, the update link, removed eBileta sectors, saved-scan rows, saved scans listed without their rows and merged with the copy that has them, three or more saved scans as a timeline (each listing followed by ID, or by look signed out) · viagogo market: your pinned listings kept out of other sections, ranks with ties, verdicts, sold listings, sections without a map id, event page addresses · market scans stored for analysis: the split worked out from the card, tickets, the event's start, owners and sectors, signed out, only complete scans, viagogo's filters in the address, the address without the viewer's location, both drawer switches, and the service worker's answers (stored, recent, queued, refused), its queue of 20 and the sync tick that empties it · seat rules: the status table from the original spec (both row-ordering modes), aisles, backwards seat numbers, rotated rows, price filters · viagogo: dates as each site writes them, matching a listing to its event and sector, remembered pairings · money: prices as the sites write them, eBileta's price block, rates per day, buy price per site, the profit example above · eBileta Kosovo: its own site next to eBileta, its sector list (from real markup), seat pages with euro prices |
-| `node tests/db/schema.test.mjs` | `supabase/schema.sql` on a real Postgres: runs twice without losing data, members only, numbering, leases, "alert once", commands handled once (an alert about your tickets kept sent for 60 days, a command for 2), listings, sales, accounts, purchases and saved scans private to their owner, every saved scan kept (the old newest-two rule dropped by running schema.sql again, no clean-up), market scans (read by the team, written only through `save_market_scan`, one per event per 15 minutes per kind, refused when empty or without an event, kept 90 days after the event or 365 after a dateless scan), team prices without payouts, tickets (frozen lots set once, a ticket number once per person, a status set by hand only from the known ones and always with what it was set over, a ticket coming as a PDF or a mobile transfer and counting as come once its PDF is in, reservations (their owner's alone, joined to their sale when it is read and is the only one, left for you to pick otherwise, gone without a trace when cancelled), one active listing per market, no more unsold tickets than a listing lists, links and PDFs their owner's alone, a private bucket with a folder each), cascades |
+| `node --test tests/*.test.js` | also: ticket statuses (each stage from its fact, when an event is over, badges, a status set by hand holding until the facts move, a reservation reserved and then sold once confirmed, a ticket come, when an event is from its title or your listings), the alerts about your tickets (none 7 days and 2 days before, worse when listed or sold, counted and frozen lots, a reservation unconfirmed after 48 hours, a sold ticket still on another listing, never from a guess, and what each says), the checkout drawer's tickets (one per seat, waiting for its PDF), sales, last sales and their scan, face values, the update link, removed eBileta sectors, stored-scan rows, stored scans listed without their rows and merged with the copy that has them, three or more stored scans as a timeline (each listing followed by ID, or by look signed out) · viagogo market: your pinned listings kept out of other sections, ranks with ties, verdicts, sold listings, sections without a map id, event page addresses, viagogo's filters in the address · the team's stored scans (`tests/scandays.test.js` and `market.test.js`): a scan's kind and currency, its summary (stats, gone / fewer / new / more and their value, per section), the skip rule on both sides of each line (2 vs 3 listings, 1.9% vs 2% tickets, 2.9% vs 3% cheapest, a section come or gone, a day old, another kind), a day's record (first and last, low and high, sold from the deltas, gaps, two kinds), the UTC day; the gate (signed out, recent, a lease held, this PC's too, a claim lost, go), holds, and the roll-up (the 168-hour cutoff, grouping, a full page, summaries worked out for old scans, changed and exists skipped, 30 days a run) · seat rules: the status table from the original spec (both row-ordering modes), aisles, backwards seat numbers, rotated rows, price filters · viagogo: dates as each site writes them, matching a listing to its event and sector, remembered pairings · money: prices as the sites write them, eBileta's price block, rates per day, buy price per site, the profit example above · eBileta Kosovo: its own site next to eBileta, its sector list (from real markup), seat pages with euro prices |
+| `node tests/db/schema.test.mjs` | `supabase/schema.sql` on a real Postgres: runs twice without losing data, members only, numbering, leases, "alert once", commands handled once (an alert about your tickets kept sent for 60 days, a command for 2), listings, sales, accounts and purchases private to their owner, the team's stored viagogo scans (the old per-person rule, index and newest-two trigger dropped, duplicates collapsed, the currency filled from the rows, the market tables gone; read by the team, written only through `save_vg_scan`: add, automatic `recent`, replace the newest, `stale`, `older`, `duplicate`, the `bad_scan` cases; `delete_vg_scan` the newest only; `compact_vg_day`: not due, empty, changed, done with the newest scan's name, exists; `sync_status` counting the team's), team prices without payouts, tickets (frozen lots set once, a ticket number once per person, a status set by hand only from the known ones and always with what it was set over, a ticket coming as a PDF or a mobile transfer and counting as come once its PDF is in, reservations (their owner's alone, joined to their sale when it is read and is the only one, left for you to pick otherwise, gone without a trace when cancelled), one active listing per market, no more unsold tickets than a listing lists, links and PDFs their owner's alone, a private bucket with a folder each), cascades |
 | `node tests/browser/ebileta-ks.mjs` | eBileta Kosovo's event page built from its real markup: the sidebar on `listaEventiPub.do`, Track this event as idSM 1215 with its 14 sectors, pills and map badges (`L2|2`), the sidebar's sector search, a sector opening on `eu.ebileta.al` |
-| `node tests/browser/viagogo-event.mjs` | the event drawer on a stand-in event page built from real viagogo markup: Scan off while a section is picked, one scan pressing "Show more" to the end with no reloads, every listing sorted into its section, ranks, gaps, verdicts, eBileta seats, profit, graphs, the table's search box, By price and its filters, stands, scanning and saving by themselves (not with a filter on, starting once it is cleared, saved once with the market store in one note, once per page load, a refresh saving again with the newest 2 kept, Stop respected and the partial scan not saved, nothing while the bot check has paused the PC or with the switch off), a complete scan stored for analysis (every row, the badge and struck price, owners, split, no `lt`/`lg`; not when stopped, filtered or switched off; signed out flagged), Save scan (every save kept, here and in the app; this PC keeping the listings of the newest 2), Changes (every scan with a box; two ticked listing by listing; three ticked as a timeline, the oldest's listings fetched once from Supabase; unticking back to two), deleting and Reset, a scan deleted in the app dropped here, the Last sales tab, Stop, and a refresh clearing the scan on screen |
+| `node tests/browser/viagogo-event.mjs` | the event drawer on a stand-in event page built from real viagogo markup: Scan off while a section is picked, one scan pressing "Show more" to the end with no reloads, every listing sorted into its section, ranks, gaps, verdicts, eBileta seats, profit, graphs, the table's search box, By price and its filters, stands, scanning and storing by themselves (not with a filter on, the team gate asked once it is cleared, stored with its summary and the event let go, not scanned again on that page, a refresh with nothing new not stored and the event held for the hour, a gate closed by a recent scan or another PC with one quiet note, Stop letting the event go, a Scan pressed by hand stored only when the gate is open, nothing while the bot check has paused the PC or with the switch off), Save scan (stored at once when nothing is stored yet, with the tracked event and a summary; replace the latest or add; the warning and the second question when almost nothing changed, Cancel at each; a newer scan stored meanwhile; off for a partial or filtered scan and signed out; this PC keeping the listings of the newest 2), Changes (every stored scan with a box and its PC; two ticked listing by listing; three ticked as a timeline, the oldest's listings fetched once from Supabase; unticking back to two; no Reset), × on the newest only (asking first, refused when another PC stored a newer one), a scan gone from Supabase dropped here, the Last sales tab, Stop, and a refresh clearing the scan on screen |
 | `node --test tests/preview.test.js` | reading a stadium before tracking it: it goes through the same adapter, refuses on an event that is already tracked, skips the sold-out sectors, writes nothing at all to Supabase, and the map's three badges say wanted / free-but-unasked / nothing, with silence for a sector nobody has read |
 | `node --test tests/pcnotify.test.js` | desktop alerts per PC: a fresh PC is silent for every kind and says why, "follow mine" reproduces the old behaviour exactly, "its own" overrides the account in both directions, per-PC quiet hours still let "tickets available now" through, and both places a notification can appear ask the same question |
 | `node --test tests/act.test.js` | the write boundary: only the two named files may act on a ticket site (a third one appearing fails the test), holding seats is off by default and per PC, and the acting file has no fetch, no submit and no way to run without a real click |
@@ -848,8 +848,8 @@ core/
   viagogo.js               reading viagogo listings, matching them to an event and sector
   profit.js                money: prices as sites write them, rates, buy price, profit, win rate
   market.js                a scanned viagogo event: sections, ranks, gaps, verdicts, graph axes,
-                           saved scans, what changed between two, three or more as a timeline,
-                           a market scan for analysis
+                           stored scans, what changed between two, three or more as a timeline,
+                           each stored scan's summary, the skip rule, a day's record
   team.js                  what the team lists per section, and who else is in it
   sales.js                 viagogo sales: reading getSales, buy price, profit per sale and in total
   lastsales.js             viagogo's "just sold" toast: reading it, same-sale rule, price text, the scan plan
@@ -875,7 +875,7 @@ bg/
   importer.js              export / import (new + the 3 old formats)
   fx.js                    the daily exchange rates to lek
   lastsalescan.js          the last-sales scan: one request at a time, leases, bot-check pauses
-  marketscans.js           complete drawer scans to Supabase for analysis, with a queue on this PC
+  scandays.js              the team's stored scans: the once-an-hour gate, holds, daily records
 ui/
   app.css                  the shared look (light + dark)
   components.js            request cards, add form, sector card, help drawer
@@ -896,7 +896,7 @@ icons/
 supabase/
   schema.sql               the shared database: tables, access rules, leases, numbering, listings,
                            sales, last sales, accounts, purchases, tickets and the listings they are
-                           on, the tickets' PDF bucket, the price list, saved scans, market scans
+                           on, the tickets' PDF bucket, the price list, stored scans and their daily records
   team.example.sql         who is on the team; copy to team.sql (not in git) with the real emails
 tests/
   *.test.js                unit tests (node --test)

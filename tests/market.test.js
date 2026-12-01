@@ -465,110 +465,160 @@ test('the timeline signed out: listings followed by how they look, and the warni
 
 /* ---------------- market scans, stored for the team's analysis -------- */
 
-test('the split is worked out from what the card shows', () => {
-  assert.equal(M.splitOf({ qtyMin: 1, qtyMax: 6, left: 6 }), 'range', '"1 - 6 tickets together"');
-  assert.equal(M.splitOf({ qtyMin: 4, qtyMax: 4, left: null }), 'all_together', '"4 tickets", nothing more left');
-  assert.equal(M.splitOf({ qtyMin: 4, qtyMax: 4, left: 4 }), 'all_together', '"4 tickets", "Only 4 left"');
-  assert.equal(M.splitOf({ qtyMin: 4, qtyMax: 4, left: 6 }), 'fixed', '"4 tickets" with "Only 6 left": a buyer takes exactly 4');
-  assert.equal(M.splitOf({ qtyMin: 1, qtyMax: 1 }), 'single');
-  assert.equal(M.splitOf({ qtyMin: null, qtyMax: null }), 'unknown', 'no quantity read');
-  assert.equal(M.splitOf({}), 'unknown');
-  assert.equal(M.splitOf({ qtyMax: 3 }), 'all_together', 'a top with no bottom is "N tickets"');
+/* ---------------- team scans: kind, summary, worth saving, daily records */
+const sn = (rows, at, extra) => Object.assign(M.snapshotOf(storeOf(rows, at), { name: 'Albania v Serbia' }, at), extra);
+const H = 3600e3;
+const B0 = Date.UTC(2026, 10, 20, 12);
+const cur = (c, extra) => Object.assign({ currency: c }, extra);
+
+test('a scan\'s currency is its rows\' most common one; its kind is signed in or out with that currency', () => {
+  const s = sn([row('1', '10', 'E101', 20, false, q(1, 2)), row('2', '10', 'E101', 20, false, cur('EUR', q(1, 2))), row('3', '11', 'N102', 30, false, cur('EUR', q(2, 2)))], 1000);
+  assert.equal(s.currency, 'EUR');
+  assert.equal(M.kindOf(s), 'in|EUR');
+  assert.equal(M.kindOf(sn([row('x0', '10', 'E101', 20, false, { anon: true })], 1000)), 'out|USD');
+  assert.equal(M.snapshotOf(storeOf([], 1000), {}, 1000).currency, '', 'no rows: no currency');
+  assert.equal(M.kindOf({ signedIn: false, currency: '' }), 'out|');
+  assert.equal(M.kindOf({ signedIn: true, rows: [{ currency: 'GBP' }] }), 'in|GBP', 'a scan kept from before the currency: its rows say');
+  const back = M.scanFromRow(JSON.parse(JSON.stringify(M.scanToRow(Object.assign({}, s, { summary: { v: 1 } })))));
+  assert.equal(back.currency, 'EUR', 'to Supabase and back');
+  assert.deepEqual(back.summary, { v: 1 }, 'with its summary');
+  assert.equal('summary' in M.scanFromRow({ scanned_at: new Date(1000).toISOString() }), false, 'a row listed without its summary has none');
 });
 
-test('tickets: "Only N left" first, else the top of the range', () => {
-  assert.equal(M.ticketsOf({ qtyMin: 1, qtyMax: 6, left: 3 }), 3);
-  assert.equal(M.ticketsOf({ qtyMin: 1, qtyMax: 6, left: null }), 6);
-  assert.equal(M.ticketsOf({}), null);
+/* one event, an hour apart: one listing sold out (1), one sold 2 of 6 (3),
+ * one dearer (4), one cheaper with 2 more tickets (5), one new (6), one sold row (7) */
+const BEFORE = () => [row('1', '10', 'E101', 20, false, q(1, 4)), row('2', '10', 'E101', 25, false, q(2, 2)), row('3', '11', 'N102', 40, false, q(1, 6)),
+  row('4', '11', 'N102', 50, false, q(2, 2)), row('5', '12', 'S202', 60, false, q(2, 2))];
+const AFTER = () => [row('2', '10', 'E101', 25, false, q(2, 2)), row('3', '11', 'N102', 40, false, q(1, 4)), row('4', '11', 'N102', 55, false, q(2, 2)),
+  row('5', '12', 'S202', 58, false, q(2, 4)), row('6', '10', 'E101', 22, false, q(1, 3)), row('7', '10', 'E101', 30, false, { sold: true, qtyMin: 2, qtyMax: 2 })];
+
+test('scanSummary: listings, tickets and prices for sale, per section too', () => {
+  const s = M.scanSummary(sn(AFTER(), B0 + H), null);
+  assert.equal(s.v, 1);
+  assert.equal(s.kind, 'in|USD');
+  assert.equal(s.at, B0 + H);
+  assert.equal(s.listings, 5, 'the sold row is not for sale');
+  assert.equal(s.tickets, 15);
+  assert.deepEqual(s.price, { min: 22, p25: 25, med: 40, p75: 55, max: 58 });
+  assert.deepEqual(s.sections['10'], { label: 'E101', listings: 2, tickets: 5, min: 22, med: 23.5, max: 25 });
+  assert.deepEqual(s.sections['11'], { label: 'N102', listings: 2, tickets: 6, min: 40, med: 47.5, max: 55 });
+  assert.deepEqual(s.sections['12'], { label: 'S202', listings: 1, tickets: 4, min: 58, med: 58, max: 58 });
+  assert.equal(s.delta, null, 'no stored scan to compare with');
 });
 
-test('the event\'s start, cut to minutes, venue-local', () => {
-  assert.equal(M.eventAtLocal('2026-09-26T20:45:00'), '2026-09-26T20:45');
-  assert.equal(M.eventAtLocal('2026-09-26T20:45:00+02:00'), '2026-09-26T20:45', 'a zone is dropped: the time is the venue\'s');
-  assert.equal(M.eventAtLocal('2026-09-26'), '2026-09-26T00:00', 'a bare date is its midnight');
-  assert.equal(M.eventAtLocal(''), null, 'no start: no date, kept 365 days after the scan');
-  assert.equal(M.eventAtLocal('Sat 26 Sep 2026'), null);
-  assert.equal(M.eventAtLocal('2026-02-30T20:00'), null, 'not a day');
+test('scanSummary: what changed since the stored scan before it, gone and fewer tickets at the old price', () => {
+  const prev = sn(BEFORE(), B0, { dbId: '41' });
+  const d = M.scanSummary(sn(AFTER(), B0 + H), prev).delta;
+  assert.equal(d.from, B0);
+  assert.equal(d.fromId, '41');
+  assert.deepEqual(d.gone, { listings: 1, tickets: 4, value: 80 }, 'listing 1: 4 tickets at 20');
+  assert.deepEqual(d.less, { listings: 1, tickets: 2, value: 80 }, 'listing 3: 6 -> 4 at 40');
+  assert.deepEqual(d.added, { listings: 1, tickets: 3 });
+  assert.deepEqual(d.more, { listings: 1, tickets: 2 });
+  assert.equal(d.up, 1);
+  assert.equal(d.down, 1);
+  assert.deepEqual(d.sections, { 10: { gone: [1, 4, 80], less: [0, 0, 0], added: [1, 3] }, 11: { gone: [0, 0, 0], less: [1, 2, 80], added: [0, 0] } },
+    'only sections where something went or came');
+  assert.equal(M.scanSummary(sn(AFTER(), B0 + H), sn(BEFORE().map(r => Object.assign(r, { anon: true, id: 'x' + r.id })), B0)).delta, null,
+    'a stored scan of another kind (signed out) is no base');
+  assert.equal(M.scanSummary(sn(AFTER(), B0 + H), Object.assign(sn(BEFORE(), B0), { rows: null })).delta, null, 'nor one without its rows');
 });
 
-/* a complete scan of E-161613516, signed in: yours, a teammate's, a stranger's sold one, one with no quantity */
-function marketStore(over) {
-  const store = M.emptyStore('161613516');
-  const rows = [
-    row('900002', '1844496', 'E101', 16, false, { index: 2, qtyMin: 4, qtyMax: 4, left: 6, sold: true, features: ['Aisle seat'], qtyText: '4 tickets' }),
-    row('13981313702', '1844496', 'E101', 18, true, { index: 0, qtyMin: 1, qtyMax: 6, left: 6, was: 30, off: '-41%', offPct: 41, qtyText: '1 - 6 tickets together', features: ['Aisle seat', 'Event Organiser'], tags: ['Great view'] }),
-    row('900040', '1844533', 'S202', 16, false, { index: 1, zone: '26130', qtyMin: 2, qtyMax: 2 }),
-    row('900050', '1844530', 'E210', 20, false, { index: 3, qtyMin: null, qtyMax: null })
-  ].map(r => Object.assign(r, over || {}));
-  M.putAll(store, rows, true, Date.parse('2026-11-30T10:02:00Z'), { shown: 4, total: 4 });
-  return store;
-}
-const INFO = { name: 'Albania vs Belarus - Nations League', start: '2026-09-26T20:45:00', venue: 'Air Albania Stadium' };
-const CTX = {
-  query: '?quantity=0&sections=', pages: 1, startedAt: Date.parse('2026-11-30T10:00:00Z'), eventKey: 'ebileta:2153',
-  sectors: { 1844496: { id: '1601', code: 'E101' } }, owners: { 900040: 'u2' }, me: 'me'
-};
+/* 50 listings of 20 tickets in one section, 100 to 149 */
+const WIDE = () => Array.from({ length: 50 }, (_, i) => row(String(i + 1), '10', 'E101', 100 + i, false, q(20, 20)));
+const edit = (rows, id, over) => rows.map(r => (r.id === id ? Object.assign({}, r, over) : r));
 
-test('a complete scan: the header and every row, in viagogo\'s list order', () => {
-  const p = M.marketScanOf(marketStore(), INFO, CTX);
-  assert.deepEqual(p.scan, {
-    vg_event_id: '161613516', event_key: 'ebileta:2153', name: INFO.name, venue: INFO.venue, start_text: INFO.start,
-    event_at_local: '2026-09-26T20:45', scanned_at: '2026-11-30T10:02:00.000Z', started_at: '2026-11-30T10:00:00.000Z',
-    duration_ms: 120000, pages: 1, signed_in: true, shown: 4, total: 4, listings: 3, page_query: '?quantity=0&sections='
-  });
-  assert.deepEqual(p.rows.map(r => [r.position, r.listing_id]), [[1, '13981313702'], [2, '900040'], [3, '900002'], [4, '900050']], 'by data-index, whatever the section');
-  const [mine, mate, sold, none] = p.rows;
-  assert.deepEqual(mine, {
-    listing_id: '13981313702', position: 1, sprite: '1844496', zone: '26127', section: 'E101', row_label: '',
-    sector_id: '1601', sector_code: 'E101', price: 18, was_price: 30, currency: 'USD', discount_text: '-41%', discount_pct: 41,
-    qty_min: 1, qty_max: 6, left_count: 6, qty_text: '1 - 6 tickets together', tickets: 6, split: 'range',
-    features: ['Aisle seat', 'Event Organiser'], tags: ['Great view'], sold: false, mine: true, owner_id: 'me'
-  }, 'yours: marked "Your listing", so owned by you');
-  assert.equal(mate.owner_id, 'u2', 'a teammate\'s, by its listing ID');
-  assert.equal(mate.sector_id, null, 'S202 matched no sector: none');
-  assert.equal(sold.sold, true, 'a sold row is kept…');
-  assert.equal(sold.split, 'fixed');
-  assert.equal(sold.tickets, 6);
-  assert.equal(sold.owner_id, null, 'nobody on the team');
-  assert.equal(p.scan.listings, 3, '…but not counted as for sale');
-  assert.equal(none.split, 'unknown');
-  assert.equal(none.tickets, null);
+test('worthSaving: listings changed, 2 is almost the same, 3 is worth it', () => {
+  const prev = sn(WIDE(), B0);
+  const two = edit(edit(WIDE(), '49', { price: 160 }), '50', { price: 170 });
+  const w2 = M.worthSaving(prev, sn(two, B0 + H), B0 + H);
+  assert.equal(w2.worth, false);
+  assert.equal(w2.changed, 2);
+  assert.equal(w2.why, '2 listings changed since the scan stored 1 h ago');
+  assert.equal(M.worthSaving(prev, sn(edit(two, '48', { price: 150 }), B0 + H), B0 + H).worth, true);
+  const w0 = M.worthSaving(prev, sn(WIDE(), B0 + 40 * 60e3), B0 + 40 * 60e3);
+  assert.equal(w0.worth, false);
+  assert.equal(w0.why, 'nothing changed since the scan stored 40 min ago');
+  assert.equal(M.worthSaving(prev, sn(edit(WIDE(), '50', { price: 151 }), B0 + H), B0 + H).why, '1 listing changed since the scan stored 1 h ago');
 });
 
-test('owners only from the IDs given and the rows marked yours', () => {
-  const p = M.marketScanOf(marketStore(), INFO, Object.assign({}, CTX, { owners: {}, me: null }));
-  assert.ok(p.rows.every(r => r.owner_id === null), 'nobody given, and no "me": no owner anywhere');
-  const q = M.marketScanOf(marketStore(), INFO, Object.assign({}, CTX, { owners: { 13981313702: 'u3', 900002: 'u2' } }));
-  assert.equal(q.rows[0].owner_id, 'u3', 'an owner given by ID wins');
-  assert.equal(q.rows[2].owner_id, 'u2');
+test('worthSaving: tickets for sale, 1.9% is almost the same, 2% is worth it', () => {
+  const prev = sn(WIDE(), B0);
+  const w = M.worthSaving(prev, sn(edit(WIDE(), '50', q(39, 39)), B0 + H), B0 + H);
+  assert.equal(w.worth, false, '1000 -> 1019 tickets');
+  assert.ok(Math.abs(w.ticketsMove - 0.019) < 1e-9);
+  assert.equal(M.worthSaving(prev, sn(edit(WIDE(), '50', q(40, 40)), B0 + H), B0 + H).worth, true, '1000 -> 1020');
+  assert.equal(M.worthSaving(prev, sn(edit(WIDE(), '50', q(0, B0)), B0 + H), B0 + H).worth, true, 'and down: 1000 -> 980');
 });
 
-test('sectors come only from the ones given', () => {
-  const p = M.marketScanOf(marketStore(), INFO, Object.assign({}, CTX, { sectors: {}, eventKey: null }));
-  assert.ok(p.rows.every(r => r.sector_id === null && r.sector_code === null));
-  assert.equal(p.scan.event_key, null, 'an untracked event');
+test('worthSaving: a section\'s cheapest, 2.9% is almost the same, 3% is worth it', () => {
+  const prev = sn(WIDE(), B0);
+  assert.equal(M.worthSaving(prev, sn(edit(WIDE(), '1', { price: 97.1 }), B0 + H), B0 + H).worth, false);
+  assert.equal(M.worthSaving(prev, sn(edit(WIDE(), '1', { price: 97 }), B0 + H), B0 + H).worth, true);
 });
 
-test('signed out of viagogo: no listing IDs, no owners, flagged', () => {
-  const store = marketStore();
-  for (const s of Object.values(store.sections)) for (const r of s.rows) Object.assign(r, { id: 'x' + r.index, anon: true, mine: false });
-  const p = M.marketScanOf(store, INFO, CTX);
-  assert.equal(p.scan.signed_in, false);
-  assert.ok(p.rows.every(r => r.listing_id === null && r.owner_id === null), 'the x<n> stand-ins are never stored');
-  assert.equal(p.rows.length, 4);
+test('worthSaving: a section coming or going is worth it', () => {
+  const prev = sn(WIDE(), B0);
+  assert.equal(M.worthSaving(prev, sn(WIDE().concat([row('99', '11', 'N102', 300, false, q(2, 2))]), B0 + H), B0 + H).worth, true, 'a section came');
+  const withN = sn(WIDE().concat([row('99', '11', 'N102', 300, false, q(2, 2))]), B0);
+  assert.equal(M.worthSaving(withN, sn(WIDE(), B0 + H), B0 + H).worth, true, 'a section went');
 });
 
-test('only a complete scan, with something read, is a market scan', () => {
-  const store = marketStore();
-  store.scan.complete = false;
-  assert.equal(M.marketScanOf(store, INFO, CTX), null, 'stopped, or cut off at the safety limit');
-  assert.equal(M.marketScanOf(M.emptyStore('1'), INFO, CTX), null, 'nothing scanned');
-  const empty = M.emptyStore('1');
-  M.putAll(empty, [], true, Date.now(), null);
-  assert.equal(M.marketScanOf(empty, INFO, CTX), null, 'a complete scan with no listing');
-  const bare = M.marketScanOf(marketStore(), { name: '', start: '', venue: '' }, {});
-  assert.equal(bare.scan.event_at_local, null);
-  assert.equal(bare.scan.started_at, null);
-  assert.equal(bare.scan.duration_ms, null);
-  assert.equal(bare.scan.page_query, '');
+test('worthSaving: always the first of its kind, and a day after the last stored', () => {
+  const prev = sn(WIDE(), B0);
+  assert.equal(M.worthSaving(null, sn(WIDE(), B0 + H), B0 + H).worth, true);
+  assert.equal(M.worthSaving(null, sn(WIDE(), B0 + H), B0 + H).why, 'the first of its kind');
+  const out = sn(WIDE().map(r => Object.assign({}, r, { anon: true, id: 'x' + r.id })), B0);
+  assert.equal(M.worthSaving(out, sn(WIDE(), B0 + H), B0 + H).worth, true, 'the stored one was signed out');
+  assert.equal(M.worthSaving(prev, sn(WIDE(), B0 + 24 * H - 1), B0 + 24 * H - 1).worth, false);
+  const day = M.worthSaving(prev, sn(WIDE(), B0 + 24 * H), B0 + 24 * H);
+  assert.equal(day.worth, true);
+  assert.equal(day.why, 'a day since the last stored');
+});
+
+test('dayKey is the UTC day', () => {
+  assert.equal(M.dayKey(Date.UTC(2026, 10, 24)), '2026-11-24', 'UTC midnight starts the day');
+  assert.equal(M.dayKey(Date.UTC(2026, 10, 24) - 1), '2026-11-23', 'a millisecond before is the day before');
+});
+
+test('dayOf: a day\'s scans as one record, per kind, sold summed from the deltas', () => {
+  const T0 = Date.UTC(2026, 10, 24, 9);
+  /* rows C: listing 2 gone (2 at 25), listing 6 down to 1 ticket (2 at 22) */
+  const C = AFTER().filter(r => r.id !== '2').map(r => (r.id === '6' ? Object.assign({}, r, q(1, 1)) : r));
+  const s1 = sn(BEFORE(), T0), s2 = sn(AFTER(), T0 + 2 * H), s3 = sn(C, T0 + 5 * H);
+  s1.summary = M.scanSummary(s1, null);
+  s2.summary = M.scanSummary(s2, s1);
+  s3.summary = M.scanSummary(s3, s2);
+  const o1 = sn(BEFORE().map(r => Object.assign({}, r, { anon: true, id: 'x' + r.id })), T0 + 3 * H);
+  o1.summary = M.scanSummary(o1, null);
+  const d = M.dayOf([s1, s2, o1, s3]);
+  assert.equal(d.v, 1);
+  assert.equal(d.day, '2026-11-24');
+  assert.equal(d.main, 'in|USD', 'the kind with the most scans that day');
+  assert.deepEqual(Object.keys(d.kinds).sort(), ['in|USD', 'out|USD']);
+  const k = d.kinds['in|USD'];
+  assert.equal(k.scans, 3);
+  assert.deepEqual(k.first, { at: T0, listings: 5, tickets: 16, price: s1.summary.price });
+  assert.deepEqual(k.last, { at: T0 + 5 * H, listings: 4, tickets: 11, price: s3.summary.price });
+  assert.equal(k.low, 20);
+  assert.equal(k.high, 60);
+  assert.deepEqual(k.sold, { listings: 4, tickets: 10, value: 254, partial: 2 });
+  assert.deepEqual(k.added, { listings: 1, tickets: 3 });
+  assert.equal(k.up, 1);
+  assert.equal(k.down, 1);
+  assert.equal(k.gaps, 1, 'the first scan had nothing to compare with');
+  assert.deepEqual(k.sections['10'], { label: 'E101', last: [1, 1, 22, 22], low: 20, sold: [3, 8, 174], added: [1, 3] });
+  assert.deepEqual(k.sections['11'], { label: 'N102', last: [2, 6, 40, 47.5], low: 40, sold: [1, 2, 80], added: [0, 0] });
+  assert.deepEqual(k.points, [[T0, 5, 16, 20, 40], [T0 + 2 * H, 5, 15, 22, 40], [T0 + 5 * H, 4, 11, 22, 47.5]]);
+  assert.equal(d.kinds['out|USD'].scans, 1);
+  assert.equal(d.kinds['out|USD'].gaps, 1);
+  assert.deepEqual(d.kinds['out|USD'].sold, { listings: 0, tickets: 0, value: 0, partial: 0 });
+});
+
+test('dayFromRow: a vg_scan_days row as the app takes it', () => {
+  const r = { vg_event_id: '161613516', day: '2026-11-24', event_key: 'ebileta:2153', name: 'Albania v Serbia', start_text: '2026-12-20', scans: 7,
+    summary: { v: 1, main: 'in|USD' }, created_at: '2026-12-02T03:00:00Z' };
+  assert.deepEqual(M.dayFromRow(r), { eventId: '161613516', day: '2026-11-24', eventKey: 'ebileta:2153', name: 'Albania v Serbia', start: '2026-12-20',
+    scans: 7, summary: { v: 1, main: 'in|USD' }, at: Date.parse('2026-12-02T03:00:00Z') });
+  assert.equal(M.dayFromRow({ vg_event_id: '1', day: '2026-11-24', summary: {} }).eventKey, null);
 });
