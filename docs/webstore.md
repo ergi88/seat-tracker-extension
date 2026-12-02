@@ -1,0 +1,130 @@
+# Seat Tracker in the Chrome Web Store
+
+What to fill in on the [Developer Dashboard](https://chrome.google.com/webstore/devconsole), tab by
+tab, and what to do for each release. Everything here can be pasted as it is.
+
+## Before the first upload
+
+- On the dashboard's **Account** page: confirm the contact email (the Store won't publish without it).
+  Google also requires 2-step verification on the developer account.
+- `./release.sh` → `seat-tracker.zip`. Upload it with **New item**. The item ID shown after the upload
+  is Seat Tracker's ID for good; its Store page is `https://chromewebstore.google.com/detail/<ID>`.
+
+## Package
+
+Built by `./release.sh`: only what the extension runs, `manifest.json` at the root. Each upload needs a
+higher `"version"` in `manifest.json` than the last one.
+
+## Store listing
+
+**Name / summary** come from `manifest.json` (summary: *Read-only seat tracker for eBileta, eFinity
+and Posttick: client requests, blocks of adjacent seats, desktop and phone alerts.*).
+
+**Description:**
+
+> Seat Tracker is a private tool for a small ticket-resale team. Team members need an account from the
+> team to use it.
+>
+> • Tracks client requests (N seats together in a sector) against the live seat maps of eBileta
+> (Albania and Kosovo), eFinity and Posttick, and alerts the moment a request can, or can no longer,
+> be filled.
+> • Finds blocks of adjacent seats and shows them on the site's own map.
+> • Reads your own viagogo listings and sales to show profit per sale, warns before the same ticket is
+> sold twice, and compares prices on viagogo event pages.
+> • Shares scans across the team: one computer scans, everyone's requests are checked from that scan.
+> • Desktop notifications, plus phone notifications through ntfy.
+>
+> Seat Tracker only reads the sites. It never logs in, pays or submits anything for you. The one
+> exception is off by default: on eBileta it can put the seats you click into the site's own cart, and
+> you finish the purchase yourself.
+
+**Category:** Productivity › Workflow & Planning. **Language:** English.
+
+**Graphics:**
+- Store icon: `icons/128.png` (128 × 128).
+- Screenshots: at least one, 1280 × 800 or 640 × 400, PNG or JPEG. Use made-up data, never real client
+  names or prices. The browser tests draw the popup with made-up data
+  (`node tests/browser/popup.mjs`, pictures in `%TEMP%\seat-tracker-shots`); place one on a 1280 × 800
+  canvas.
+- Small promo tile, 440 × 280, if the dashboard asks for it.
+
+## Privacy practices
+
+**Single purpose:**
+
+> Helps a ticket-resale team fill its clients' seat requests: it tracks seat availability on eBileta,
+> eFinity and Posttick, reads the team member's own viagogo listings and sales, and alerts the team on
+> desktop and phone.
+
+**Permission justifications:**
+
+| Permission | Justification |
+|---|---|
+| `storage` | Keeps the sign-in session, the user's settings and a local copy of the team's data between syncs. |
+| `unlimitedStorage` | Seat scans of large venues and stored viagogo event scans go beyond the default 10 MB. |
+| `alarms` | Syncs with the team's database every 30 seconds and re-checks tracked events on a schedule the user sets. |
+| `notifications` | Desktop alerts when a client request can or can no longer be filled, and the double-sale alarm. |
+| `offscreen` | Plays the double-sale alarm sound (a service worker cannot play audio). Reason: AUDIO_PLAYBACK. |
+| `al.ebileta.al`, `eu.ebileta.al` | Reads seat availability of tracked eBileta events and shows the sidebar on their pages. |
+| `efinity.rs`, `findloyalty-api.oblaci.rs` | Reads eFinity's seat map and its seat-availability API. |
+| `posttick.com`, `*.seatsio.net` | Reads Posttick event pages and the seats.io seat charts they use. |
+| `www.viagogo.com`, `sell.viagogo.com` | Reads the user's own listings and sales and public event listings, to compare prices and show profit. |
+| `mqnukcyvjvifvgunhtpf.supabase.co` | The team's own database and sign-in. |
+| `ntfy.sh` | Sends phone notifications and receives the user's phone commands. |
+| `open.er-api.com` | Daily exchange rates, to show prices in lek. |
+
+**Remote code:** No. Every script is in the package; the extension only exchanges data (JSON) with the
+services above.
+
+**Data usage** (tick these):
+
+- Personally identifiable information: **yes** (names and emails of team members and of the buying
+  accounts they enter, birthdays of buying accounts).
+- Authentication information: **yes** (email and password, sent only to the team's sign-in service).
+- Financial and payment information: **yes** (purchase prices, sale payouts, deposits).
+- Personal communications: **yes** (messages between teammates, phone commands).
+- Website content: **yes** (seat maps, the user's own viagogo listings and sales).
+- Health, location, web history, user activity: **no**.
+
+Then tick the three statements: not sold to third parties, not used for purposes unrelated to the
+single purpose, not used for creditworthiness or lending.
+
+**Privacy policy URL:** `https://github.com/ergi88/seat-tracker-extension/blob/main/PRIVACY.md`
+(PRIVACY.md must be committed and pushed first).
+
+## Distribution
+
+**Visibility:**
+- **Unlisted** (suggested): not in search; anyone with the link can install it, and only team members
+  can sign in.
+- **Private**: only the Google accounts you list as testers can install it. Each teammate must be
+  signed in to Chrome with that account.
+- Public: not needed for a team tool.
+
+**Regions:** all, or only the countries the team works from.
+
+## Test instructions (for the reviewer)
+
+Seat Tracker does nothing until someone signs in, and reviewers reject what they can't test. Give them
+an account:
+
+1. In Supabase: **Authentication → Users → Add user** (e.g. a `review@…` address, auto-confirm), and
+   add it to `supabase/team.sql`, then run that file.
+2. Paste into **Test instructions**: the email and password, then:
+   > Sign in from the toolbar popup. Open any event on https://al.ebileta.al (Events list →
+   > an event with a seat map) and press "Track this event" in the Seat Tracker sidebar, then add a
+   > request in the popup. The popup shows whether seats are free. viagogo features need a viagogo
+   > seller account and are read-only.
+
+That account sees the team's shared data (events, scans, the price list), but not anyone's listings,
+sales, accounts or purchases. Every new version is reviewed again, so keep it. To lock it out between
+reviews instead: `delete from public.members where email = 'review@…';` (running `team.sql` again
+never removes anyone), and run `team.sql` again before the next upload.
+
+## Every release
+
+1. If the database changed: run `supabase/schema.sql` in Supabase first.
+2. Raise `"version"` in `manifest.json`.
+3. `./release.sh`, then **Package → Upload new package** → **Submit for review**.
+4. Once it is published: popup → **Updates → Update now** on your PC, then **Require** it if every PC
+   must run it (see the README, *Updating to a new version*).

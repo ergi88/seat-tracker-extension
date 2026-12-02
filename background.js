@@ -273,16 +273,52 @@ async function doTick() {
   }
 }
 
-/* a newer Seat Tracker shared in the popup's Updates section: tell this PC
- * at once, then again once a day until it runs that version. A click opens the link.
- * Every shared update is required (core/update.js): the note says from when. */
+/* ---------------- a newer Seat Tracker from the Chrome Web Store ----------------
+ * Chrome downloads a new version by itself (within hours, or at once when
+ * asked by checkStore), then fires onUpdateAvailable and installs it only
+ * once this worker goes quiet. With a sync every 30 s it may never be quiet,
+ * so it restarts itself at the start of the next sync instead, between two
+ * ticks, when nothing is half done. Update now restarts at once. */
+let updateReady = '';                 // the version Chrome has downloaded
+let restartWhenReady = false;         // Update now was pressed: restart as soon as it is in
+let storeCheckAt = 0;
+const STORE_CHECK_MS = 10 * 60000;    // Chrome refuses checks that come too often
+
+chrome.runtime.onUpdateAvailable.addListener(details => {
+  updateReady = (details && details.version) || 'new';
+  if (restartWhenReady) chrome.runtime.reload();
+});
+
+const fromStore = () => SK.update.fromStore(chrome.runtime.getManifest());
+
+/* ask the Store for a newer Seat Tracker now -> { status, version }
+ * status: update_available | no_update | throttled | waiting (asked a moment
+ * ago) | unpacked (loaded from a folder: Chrome can't update it) | failed */
+async function checkStore(force) {
+  if (!fromStore()) return { status: 'unpacked', version: '' };
+  if (updateReady) return { status: 'update_available', version: updateReady };
+  if (!force && Date.now() - storeCheckAt < STORE_CHECK_MS) return { status: 'waiting', version: '' };
+  storeCheckAt = Date.now();
+  try {
+    const r = await chrome.runtime.requestUpdateCheck();
+    return { status: (r && r.status) || 'no_update', version: (r && r.version) || '' };
+  } catch (e) {
+    return { status: 'failed', version: '', error: String(e.message || e) };
+  }
+}
+
+/* a newer version required in the popup's Updates section (core/update.js):
+ * a copy from the Store fetches it by itself (and restarts at the next sync).
+ * A copy loaded unpacked never can: it is told once a day to install
+ * Seat Tracker from the Store; a click opens the Store page. */
 async function remindUpdate() {
   const m = await model();
   const u = SK.update.pending((m.team || {}).update, SK.update.installed());
   if (!u) return;
+  if ((await checkStore()).status !== 'unpacked') return;
   const from = SK.update.requiredFrom(u);
-  await Notify.local(`Seat Tracker ${u.version} is ready`,
-    `${u.note ? u.note + '\n' : ''}This PC runs ${SK.update.installed()}. It is required: ${from > Date.now() ? `from ${SK.util.fmtClock(from)}` : 'now'}, this PC does nothing for the team until it runs ${u.version}. Click to download, then unzip it over the old Seat Tracker folder and press Reload in the popup → Updates.`,
+  await Notify.local(`Seat Tracker ${u.version} is required`,
+    `${u.note ? u.note + '\n' : ''}This copy (${SK.update.installed()}) was loaded unpacked, so Chrome can't update it. ${from > Date.now() ? `From ${SK.util.fmtClock(from)}` : 'Now'} it does nothing for the team. Click to install Seat Tracker from the Chrome Web Store, sign in there, then remove this copy at chrome://extensions.`,
     `update:${u.version}:${u.at}`, 24 * 3600000, { click: u.url });
 }
 
@@ -300,10 +336,16 @@ async function noteUpdateRequired(e) {
     since: (was && was.version === String(u.version || '') && was.since) || Date.now()
   };
   await setMeta({ updateRequired: info, sync: null });
+  /* a copy from the Store fetches it now; it restarts at the next sync */
+  const store = await checkStore();
   if (!was || was.version !== info.version) {
+    const unpacked = store.status === 'unpacked';
     await Notify.local('Seat Tracker needs an update',
-      `The team requires Seat Tracker ${info.version || 'a newer version'}; this PC runs ${info.have}. Until it is updated, this PC does nothing for the team.${info.url ? ' Click to download.' : ''}`,
-      `update-required:${info.version}`, 24 * 3600000, info.url ? { click: info.url } : undefined);
+      `The team requires Seat Tracker ${info.version || 'a newer version'}; this PC runs ${info.have}. Until it is updated, this PC does nothing for the team. ` +
+      (unpacked ? `This copy was loaded unpacked: ${info.url ? 'click to install' : 'install'} Seat Tracker from the Chrome Web Store and remove this copy.`
+        : 'Seat Tracker is fetching it from the Chrome Web Store and restarts by itself. Click if it has not within a few minutes.'),
+      `update-required:${info.version}`, 24 * 3600000,
+      unpacked ? (info.url ? { click: info.url } : undefined) : { click: chrome.runtime.getURL('popup/popup.html?page=1') });
   }
 }
 
@@ -447,6 +489,8 @@ chrome.alarms.onAlarm.addListener(alarm => {
   if (alarm.name.startsWith(AUTO_PREFIX)) run = () => autoCheckEvent(alarm.name.slice(AUTO_PREFIX.length));
   else if (alarm.name.startsWith(SWEEP_PREFIX)) run = () => sweepEvent(alarm.name.slice(SWEEP_PREFIX.length));
   else run = { [ALARM.sync]: tick, [ALARM.events]: eventListCheck, [ALARM.digest]: dailySummaries, [LastSaleScan.ALARM]: LastSaleScan.tick }[alarm.name];
+  /* a newer version is downloaded: restart into it now, between two syncs */
+  if (alarm.name === ALARM.sync && updateReady) { chrome.runtime.reload(); return; }
   /* stopped by a required update: only the sync runs, to notice the update */
   if (run) Promise.resolve().then(async () => {
     if (alarm.name !== ALARM.sync && await blockedByUpdate()) return;
@@ -550,15 +594,18 @@ async function dropCompare(eventId) {
   return true;
 }
 
-/* the shared update link and how this PC compares with it */
+/* the required version and how this PC compares with it */
 function updateState(m) {
   const latest = (m.team || {}).update || null;
   const installed = SK.update.installed();
-  /* every shared update is required from requiredFrom; `blocked` = the database refuses this PC now */
+  const store = fromStore();
+  /* a required version counts from requiredFrom; `blocked` = the database refuses this PC now */
   const b = m.meta && m.meta.updateRequired;
   return {
     installed, latest, pending: !!SK.update.pending(latest, installed),
-    requiredFrom: SK.update.requiredFrom(latest), blocked: b && b.have === installed ? b : null
+    fromStore: store, ready: updateReady,
+    storeUrl: SK.update.storeUrl(store ? chrome.runtime.id : '') || (latest && latest.url) || '',
+    requiredFrom: SK.update.requiredFrom(latest), blocked: b && b.have === installed ? Object.assign({}, b, { fromStore: store }) : null
   };
 }
 
@@ -954,10 +1001,16 @@ async function ownRequest(id) {
 const HANDLERS = {
   state: msg => buildState(msg),
 
-  /* the popup's Updates section: share a new version's link with every PC, or take it back */
+  /* the popup's Updates section: require the version this PC runs on every PC,
+   * or take it back. Only from a copy installed from the Chrome Web Store: then
+   * the Store has that version, so no PC is stopped by one it can't get. */
   async shareUpdate(msg) {
     const m = await me();
-    const update = SK.update.clean(msg, (m.profiles[m.meId] || {}).displayName || (m.me && m.me.email) || '');
+    if (!fromStore()) throw new Error('Only a PC that runs Seat Tracker from the Chrome Web Store can require a version (so the Store is known to have it). This copy was loaded unpacked.');
+    const now = (m.team || {}).update;
+    if (SK.update.pending(now, SK.update.installed())) throw new Error(`${now.version} is already required and this PC runs ${SK.update.installed()}: press Update now first.`);
+    const update = SK.update.clean({ version: SK.update.installed(), url: SK.update.storeUrl(chrome.runtime.id), note: msg && msg.note },
+      (m.profiles[m.meId] || {}).displayName || (m.me && m.me.email) || '');
     await Remote.saveTeam(Object.assign({}, m.team || {}, { update }));
     return update;
   },
@@ -968,7 +1021,13 @@ const HANDLERS = {
     await Remote.saveTeam(team);
     return true;
   },
-  reloadExtension: () => { setTimeout(() => chrome.runtime.reload(), 200); return true; },
+  /* Update now: fetch a newer version from the Store and restart into it */
+  async updateNow() {
+    if (updateReady) { setTimeout(() => chrome.runtime.reload(), 200); return { status: 'restarting', version: updateReady }; }
+    const r = await checkStore(true);
+    if (r.status === 'update_available') restartWhenReady = true;
+    return r;
+  },
 
   async signIn(msg) {
     const user = await Supa.signIn(msg.email, msg.password);
@@ -1245,7 +1304,7 @@ const HANDLERS = {
 };
 
 /* stopped by a required update: only what the Update required screen needs still answers */
-const WHILE_OUTDATED = new Set(['state', 'syncNow', 'reloadExtension', 'openPage', 'signIn', 'signOut', 'testDesktop']);
+const WHILE_OUTDATED = new Set(['state', 'syncNow', 'updateNow', 'openPage', 'signIn', 'signOut', 'testDesktop']);
 
 /* one message from the popup or a page, answered by its handler */
 async function answer(msg, sender) {

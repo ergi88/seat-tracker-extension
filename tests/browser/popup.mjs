@@ -19,6 +19,7 @@ const EXT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const SHOTS = path.join(os.tmpdir(), 'seat-tracker-shots');
 fs.mkdirSync(SHOTS, { recursive: true });
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+const STORE = 'https://chromewebstore.google.com/detail/abcdefghijklmnopabcdefghijklmnop';
 
 function findChrome() {
   if (process.env.CHROME) return process.env.CHROME;
@@ -437,13 +438,14 @@ const READ = `window.__t = {
     await sleep(200);
     console.log('  screenshot:', await t.shot('popup-last-sales.png'));
 
-    /* Updates: a newer version shared by a teammate, two PCs, and sharing one */
+    /* Updates: a newer version required by a teammate, two PCs, Update now, and requiring one */
     await t.eval(`(() => {
       window.confirm = () => true;
       const base = window.__state;
       window.__state = () => { const st = base(); st.lastSaleScan.blockedUntil = 0; st.lastSaleScan.block = null;
-        st.update = { installed: '3.0.0', pending: true, requiredFrom: Date.now() - 3000000, blocked: null,
-          latest: { version: '3.1.0', url: 'https://drive.google.com/file/d/abc/view', note: 'fixes the viagogo listings', at: Date.now() - 3600000, by: 'Aldo' } };
+        st.update = { installed: '3.0.0', pending: true, fromStore: true, ready: '', storeUrl: ${JSON.stringify(STORE)},
+          requiredFrom: Date.now() - 3000000, blocked: null,
+          latest: { version: '3.1.0', url: ${JSON.stringify(STORE)}, note: 'fixes the viagogo listings', at: Date.now() - 3600000, by: 'Aldo' } };
         st.devices = [{ id: 'pc1', name: 'Office', owner: 'Sam Rivers', lastSeen: Date.now(), online: true, thisPc: true, version: '3.0.0' },
           { id: 'pc2', name: 'Laptop', owner: 'Aldo', lastSeen: Date.now() - 3 * 3600000, online: false, thisPc: false, version: '3.1.0' }];
         return st; };
@@ -454,59 +456,96 @@ const READ = `window.__t = {
     /* any answer re-reads the state: the mute menu's 30 min does */
     await t.eval(`(() => { [...document.querySelectorAll('#muteMenu button')].find(b => b.textContent === '30 min').click(); return true; })()`);
     const bar = await until(() => t.eval(`(() => { const b = document.getElementById('updateBar'); return b && !b.hidden ? b.textContent : null; })()`), 3000);
-    expect(!!bar && /Seat Tracker 3\.1\.0 is ready \(this PC has 3\.0\.0\)/.test(bar), 'the bar at the top says a newer version is shared', bar);
+    expect(!!bar && /Seat Tracker 3\.1\.0 is required \(this PC has 3\.0\.0\)/.test(bar) && /Update now/.test(bar),
+      'the bar at the top says a newer version is required, with Update now', bar);
     const upSum = await t.eval(`document.getElementById('updateSum').textContent`);
-    expect(upSum === '· 3.1.0 ready', 'so does the Updates heading', upSum);
+    expect(upSum === '· 3.1.0 required', 'so does the Updates heading', upSum);
     const upText = await t.eval(`document.getElementById('update').textContent`);
-    expect(/This PC: Seat Tracker 3\.0\.0\./.test(upText) && /Shared: 3\.1\.0 by Aldo/.test(upText) && /fixes the viagogo listings/.test(upText)
-      && /Unzip it and copy its files over your old Seat Tracker folder/.test(upText),
-      'the section: this PC, what is shared, by whom, the note and the steps', upText.slice(0, 400));
+    expect(/This PC: Seat Tracker 3\.0\.0, from the Chrome Web Store\./.test(upText) && /Required: 3\.1\.0 by Aldo/.test(upText)
+      && /fixes the viagogo listings/.test(upText) && /fetches it from the Chrome Web Store by itself and restarts/.test(upText)
+      && !/unzip|download the zip|over your old Seat Tracker folder/i.test(upText),
+      'the section: this PC, what is required, by whom, the note and the steps (no zip to download)', upText.slice(0, 500));
     const pcs = await t.eval(`[...document.querySelectorAll('.up-pc')].map(r => r.className + ' | ' + r.textContent)`);
     expect(pcs.length === 2 && /old/.test(pcs[0]) && /3\.0\.0 · stopped until updated/.test(pcs[0]) && !/old/.test(pcs[1].split('|')[0]),
       'each PC with its version; the one behind is marked, stopped since the update is required', pcs);
-    expect(/Required: since .*a PC on an older version does nothing for the team until it installs it/.test(upText)
-      && /Every version shared here is required: 10 minutes after you send it/.test(upText),
-      'every shared update is required, and the section says from when', upText);
-    await t.eval(`(() => { [...document.querySelectorAll('#updateBar button')].find(b => b.textContent === 'Download').click(); return true; })()`);
-    const dl = await until(() => t.eval(`window.__opened.find(u => /drive\.google\.com/.test(u)) || null`), 2000);
-    expect(!!dl, 'Download opens the shared link', dl);
-    await t.eval(`(() => {
-      const box = document.getElementById('update');
-      const [ver, url, note] = box.querySelectorAll('.up-form input');
-      ver.value = '3.2.0'; ver.dispatchEvent(new Event('input'));
-      url.value = 'https://x.test/st-3.2.0.zip'; url.dispatchEvent(new Event('input'));
-      note.value = 'faster scans'; note.dispatchEvent(new Event('input'));
-      [...box.querySelectorAll('button')].find(b => b.textContent === 'Send to every PC').click();
-      return true; })()`);
-    const shared = await until(() => t.eval(`(window.__log || []).find(x => x.type === 'shareUpdate') || null`), 3000);
-    expect(!!shared && shared.version === '3.2.0' && shared.url === 'https://x.test/st-3.2.0.zip' && shared.note === 'faster scans',
-      'Send to every PC shares the version, link and note', shared);
-    await t.eval(`(() => { [...document.querySelectorAll('#update button')].find(b => b.textContent === 'Take the link back').click(); return true; })()`);
-    const cleared = await until(() => t.eval(`(window.__log || []).some(x => x.type === 'clearUpdate') || null`), 3000);
-    expect(!!cleared, 'the link can be taken back');
+    expect(/Counts: since .*a PC on an older version does nothing for the team until it installs it/.test(upText)
+      && /Update this PC to 3\.1\.0 first\./.test(upText) && !/Require 3\.0\.0/.test(upText),
+      'the section says from when it counts, and a PC behind cannot require its own older version', upText);
+    await t.eval(`(() => { [...document.querySelectorAll('#updateBar button')].find(b => b.textContent === 'Update now').click(); return true; })()`);
+    const upAsked = await until(() => t.eval(`(window.__log || []).some(x => x.type === 'updateNow') || null`), 3000);
+    expect(!!upAsked, 'Update now asks the service worker to fetch it from the Store');
+    await t.eval(`(() => { [...document.querySelectorAll('#update button')].find(b => b.textContent === 'Open the Store page').click(); return true; })()`);
+    const storePage = await until(() => t.eval(`window.__opened.find(u => u.startsWith(${JSON.stringify(STORE)})) || null`), 2000);
+    expect(!!storePage, 'Open the Store page opens Seat Tracker in the Chrome Web Store', storePage);
     await t.eval(`(() => { for (const x of document.querySelectorAll('#listings, #viewswitch')) x.hidden = true; document.getElementById('updateBox').scrollIntoView(); return true; })()`);
     await sleep(200);
     console.log('  screenshot:', await t.shot('popup-updates.png'));
+
+    /* an up-to-date copy from the Store requires its own version; an unpacked one cannot */
+    await t.eval(`(() => {
+      const base = window.__state;
+      window.__pending = base;
+      window.__state = () => { const st = base(); st.update = Object.assign({}, st.update, { installed: '3.2.0', pending: false }); return st; };
+      document.getElementById('muteBtn').click();
+      [...document.querySelectorAll('#muteMenu button')].find(b => b.textContent === '30 min').click();
+      return true; })()`);
+    const req1 = await until(() => t.eval(`(() => { const b = [...document.querySelectorAll('#update button')].find(b => b.textContent === 'Require 3.2.0 on every PC'); return b ? true : null; })()`), 3000);
+    expect(!!req1, 'an up-to-date Store copy offers Require 3.2.0 on every PC');
+    await t.eval(`(() => {
+      const box = document.getElementById('update');
+      const note = box.querySelector('.up-form input');
+      note.value = 'faster scans'; note.dispatchEvent(new Event('input'));
+      [...box.querySelectorAll('button')].find(b => b.textContent === 'Require 3.2.0 on every PC').click();
+      return true; })()`);
+    const shared = await until(() => t.eval(`(window.__log || []).find(x => x.type === 'shareUpdate') || null`), 3000);
+    expect(!!shared && shared.note === 'faster scans' && !shared.version && !shared.url,
+      'Require sends only the note: the version and link are this copy\'s own', shared);
+    await t.eval(`(() => { [...document.querySelectorAll('#update button')].find(b => b.textContent === 'Take it back').click(); return true; })()`);
+    const cleared = await until(() => t.eval(`(window.__log || []).some(x => x.type === 'clearUpdate') || null`), 3000);
+    expect(!!cleared, 'the required version can be taken back');
+    await t.eval(`(() => {
+      const base = window.__pending;
+      window.__state = () => { const st = base(); st.update = Object.assign({}, st.update, { installed: '3.2.0', pending: false, fromStore: false }); return st; };
+      document.getElementById('muteBtn').click();
+      [...document.querySelectorAll('#muteMenu button')].find(b => b.textContent === '30 min').click();
+      return true; })()`);
+    const unp = await until(() => t.eval(`(() => { const x = document.getElementById('update').textContent; return /loaded unpacked/.test(x) ? x : null; })()`), 3000);
+    const unpButtons = await t.eval(`[...document.querySelectorAll('#update button')].map(b => b.textContent)`);
+    expect(!!unp && /Only a PC that runs Seat Tracker from the Chrome Web Store can require a version/.test(unp)
+      && !unpButtons.some(b => /^(Update now|Require )/.test(b)), 'an unpacked copy can neither update itself nor require a version', unpButtons);
+    await t.eval(`(() => { window.__state = window.__pending; return true; })()`);
 
     /* A REQUIRED UPDATE: the database refuses this PC, so the popup shows only how to update */
     await t.eval(`(() => {
       const base = window.__state;
       window.__unblocked = base;
       window.__state = () => { const st = base();
-        st.update = Object.assign({}, st.update, { blocked: { version: '3.1.0', url: 'https://x.test/st-3.1.0.zip', note: 'fixes the viagogo listings', have: '3.0.0', since: Date.now() } });
+        st.update = Object.assign({}, st.update, { blocked: { version: '3.1.0', url: ${JSON.stringify(STORE)}, note: 'fixes the viagogo listings', have: '3.0.0', since: Date.now(), fromStore: true } });
         return st; };
       document.getElementById('muteBtn').click();
       [...document.querySelectorAll('#muteMenu button')].find(b => b.textContent === '30 min').click();
       return true; })()`);
     const req = await until(() => t.eval(`(() => { const b = document.querySelector('#blocked .upreq'); return b ? b.textContent : null; })()`), 3000);
     expect(!!req && /Update required/.test(req) && /requires Seat Tracker 3\.1\.0; this PC runs 3\.0\.0/.test(req) && /does nothing for the team/.test(req)
-      && /Reload Seat Tracker/.test(req) && /Check again/.test(req), 'blocked: the Update required card, with the versions and what to do', req);
+      && /Update now/.test(req) && /Check again/.test(req) && !/zip|Reload Seat Tracker/i.test(req),
+      'blocked: the Update required card, with the versions and Update now', req);
     const hiddenMain = await t.eval(`document.getElementById('main').hidden && document.getElementById('scanBtn').hidden`);
     expect(hiddenMain === true, 'and nothing else: the panel and the scan button are gone');
-    await t.eval(`(() => { [...document.querySelectorAll('#blocked button')].find(b => /^Download/.test(b.textContent)).click(); return true; })()`);
-    const dl2 = await until(() => t.eval(`window.__opened.find(u => /st-3\.1\.0\.zip/.test(u)) || null`), 2000);
-    expect(!!dl2, 'Download opens the link to the required version', dl2);
     console.log('  screenshot:', await t.shot('popup-update-required.png'));
+    await t.eval(`(() => {
+      const base = window.__unblocked;
+      window.__state = () => { const st = base();
+        st.update = Object.assign({}, st.update, { blocked: { version: '3.1.0', url: ${JSON.stringify(STORE)}, note: '', have: '3.0.0', since: Date.now(), fromStore: false } });
+        return st; };
+      document.getElementById('muteBtn').click();
+      [...document.querySelectorAll('#muteMenu button')].find(b => b.textContent === '30 min').click();
+      return true; })()`);
+    const req2 = await until(() => t.eval(`(() => { const b = document.querySelector('#blocked .upreq'); return b && /loaded unpacked/.test(b.textContent) ? b.textContent : null; })()`), 3000);
+    expect(!!req2 && !/Update now/.test(req2) && /remove this old copy at chrome:\/\/extensions/.test(req2),
+      'blocked and loaded unpacked: install the Store copy, then remove this one', req2);
+    await t.eval(`(() => { [...document.querySelectorAll('#blocked button')].find(b => b.textContent === 'Open the Store page').click(); return true; })()`);
+    const dl2 = await until(() => t.eval(`window.__opened.filter(u => /chromewebstore\.google\.com/.test(u)).length >= 2 || null`), 2000);
+    expect(!!dl2, 'Open the Store page opens Seat Tracker in the Chrome Web Store');
     await t.eval(`(() => {
       window.__state = window.__unblocked;
       document.getElementById('muteBtn').click();

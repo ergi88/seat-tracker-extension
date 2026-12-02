@@ -384,7 +384,7 @@
       const why = [q ? `nothing matches "${search.trim()}"` : '', statusFilter === 'all' ? '' : `none are ${statusFilter}`].filter(Boolean);
       box.append(ui.el('p', 'empty', why.length
         ? `Of your ${st.listings.length} listings, ${why.join(' and ')}.`
-        : `None of your ${st.listings.length} listings could be grouped — reload the extension at chrome://extensions, then reopen this.`));
+        : `None of your ${st.listings.length} listings could be grouped — turn Seat Tracker off and on at chrome://extensions (or restart Chrome), then reopen this.`));
     }
 
   }
@@ -938,11 +938,12 @@
   }
 
   /* ---------------- updates ---------------------------------------- *
-   * One member shares the link to a new Seat Tracker zip here; every signed-in
-   * PC gets it with the next sync, shows the bar at the top and a desktop
-   * notification (again once a day) until it runs that version. Each PC's
-   * version is listed, so you can see who has not updated yet. */
-  const upDraft = { version: '', url: '', note: '' };
+   * Seat Tracker comes from the Chrome Web Store, and Chrome keeps it up to
+   * date. A member whose PC runs a new version from the Store can require it
+   * here; every signed-in PC gets that with the next sync, fetches it from the
+   * Store by itself and restarts (a copy loaded unpacked is told to install the
+   * Store one). Each PC's version is listed, so you can see who is behind. */
+  const upDraft = { note: '' };
 
   function openUpdates() {
     const d = $('updateBox');
@@ -956,8 +957,8 @@
     bar.textContent = '';
     bar.hidden = !(ctx.state && ctx.state.auth.signedIn && u && u.pending);
     if (bar.hidden) return;
-    bar.append(ui.el('span', 'txt', `Seat Tracker ${u.latest.version} is ready (this PC has ${u.installed})`), ui.el('span', 'spacer'),
-      ui.button('Download', 'mini primary', () => chrome.tabs.create({ url: u.latest.url }), u.latest.url),
+    bar.append(ui.el('span', 'txt', `Seat Tracker ${u.latest.version} is required (this PC has ${u.installed})`), ui.el('span', 'spacer'),
+      u.fromStore ? ui.updateNowButton(ctx) : ui.button('Open the Store page', 'mini primary', () => chrome.tabs.create({ url: u.latest.url }), u.latest.url),
       ui.button('How', 'mini', openUpdates, 'The steps, in Updates below'));
   }
 
@@ -966,46 +967,46 @@
     const u = st.update || { installed: '?', latest: null, pending: false };
     const box = $('update');
     box.textContent = '';
-    $('updateSum').textContent = u.pending ? `· ${u.latest.version} ready` : `· ${u.installed}${u.latest ? ', up to date' : ''}`;
+    $('updateSum').textContent = u.pending ? `· ${u.latest.version} required` : `· ${u.installed}${u.latest ? ', up to date' : ''}`;
 
-    /* what is shared, and what to do with it */
+    /* this PC, what is required, and what to do */
     const card = ui.el('div', 'ls-card' + (u.pending ? ' warn' : ''));
     const line = (label, text) => {
       const p = ui.el('p', 'ls-line');
       p.append(ui.el('b', null, label), document.createTextNode(' ' + text));
       card.append(p);
     };
-    line('This PC:', `Seat Tracker ${u.installed}.`);
+    line('This PC:', `Seat Tracker ${u.installed}, ${u.fromStore ? 'from the Chrome Web Store' : 'loaded unpacked (Chrome can\'t update this copy)'}.`
+      + (u.ready ? ` ${u.ready} is downloaded: it restarts into it within a minute.` : ''));
     if (u.latest) {
-      line('Shared:', `${u.latest.version}${u.latest.by ? ` by ${u.latest.by}` : ''}, ${U.fmtAt(u.latest.at)} (${U.ago(u.latest.at)})${u.pending ? '' : ' — this PC has it'}.`);
-      if (u.requiredFrom) line('Required:', `${u.requiredFrom > Date.now() ? `from ${U.fmtAt(u.requiredFrom)} (${U.until(u.requiredFrom)})` : `since ${U.fmtAt(u.requiredFrom)}`}: a PC on an older version does nothing for the team until it installs it.`);
+      line('Required:', `${u.latest.version}${u.latest.by ? ` by ${u.latest.by}` : ''}, ${U.fmtAt(u.latest.at)} (${U.ago(u.latest.at)})${u.pending ? '' : ' — this PC has it'}.`);
+      if (u.requiredFrom) line('Counts:', `${u.requiredFrom > Date.now() ? `from ${U.fmtAt(u.requiredFrom)} (${U.until(u.requiredFrom)})` : `since ${U.fmtAt(u.requiredFrom)}`}: a PC on an older version does nothing for the team until it installs it.`);
       if (u.latest.note) line('Note:', u.latest.note);
-      const row = ui.el('div', 'row');
-      row.append(ui.button(u.pending ? 'Download' : 'Open the link', 'mini' + (u.pending ? ' primary' : ''), () => chrome.tabs.create({ url: u.latest.url }), u.latest.url),
-        ui.button('Copy link', 'mini', async function () {
-          try { await navigator.clipboard.writeText(u.latest.url); this.textContent = 'Copied'; } catch (e) { ctx.notice('Copy failed: ' + e.message, true); }
-        }, 'For someone not signed in to Seat Tracker'));
-      card.append(row);
     } else {
-      line('Shared:', 'no update link yet.');
+      line('Required:', 'no version yet.');
     }
+    const row = ui.el('div', 'row');
+    if (u.fromStore) row.append(ui.updateNowButton(ctx, 'mini' + (u.pending ? ' primary' : '')));
+    if (u.storeUrl) {
+      row.append(ui.button('Open the Store page', 'mini' + (!u.fromStore && u.pending ? ' primary' : ''), () => chrome.tabs.create({ url: u.storeUrl }), u.storeUrl),
+        ui.button('Copy link', 'mini', async function () {
+          try { await navigator.clipboard.writeText(u.storeUrl); this.textContent = 'Copied'; } catch (e) { ctx.notice('Copy failed: ' + e.message, true); }
+        }, 'Seat Tracker\'s page in the Chrome Web Store, to install it on another PC'));
+    }
+    if (row.childNodes.length) card.append(row);
     box.append(card);
 
     if (u.pending) {
       const steps = ui.el('ol', 'up-steps');
-      for (const t of ['Download the zip (button above).',
-        'Unzip it and copy its files over your old Seat Tracker folder — the same folder, so Chrome keeps your sign-in and settings.',
-        'Press Reload Seat Tracker below (or the ↻ on chrome://extensions).']) steps.append(ui.el('li', null, t));
+      const said = u.fromStore
+        ? ['Seat Tracker fetches it from the Chrome Web Store by itself and restarts. Update now does it at once.',
+          'Nothing yet? A version just published can take a few minutes to reach every PC: try Update now again a little later.']
+        : ['This copy was loaded unpacked, so Chrome can\'t update it.',
+          'Install Seat Tracker from the Chrome Web Store (Open the Store page) and sign in there.',
+          'Then remove this copy at chrome://extensions.'];
+      for (const t of said) steps.append(ui.el('li', null, t));
       box.append(steps);
     }
-    const tools = ui.el('div', 'row');
-    tools.append(ui.button('Reload Seat Tracker', 'mini', async function () {
-      this.disabled = true;
-      await ui.send('reloadExtension').catch(() => {});
-      window.close();
-    }, 'Restart the extension from its folder, after the new files are in it'),
-    ui.button('chrome://extensions', 'mini', () => chrome.tabs.create({ url: 'chrome://extensions/' }), 'Chrome\'s extensions page'));
-    box.append(tools);
 
     /* every PC and the version it last said it runs */
     const pcs = (st.devices || []).filter(d => Date.now() - d.lastSeen < 30 * 86400000);
@@ -1026,41 +1027,43 @@
       box.append(list);
     }
 
-    /* share a new one */
+    /* require this PC's version on every PC */
     box.append(ui.el('div', 'set-sep'));
-    box.append(ui.el('div', 'set-title', 'Share a new version'));
-    box.append(ui.el('p', 'note', 'Every version shared here is required: 10 minutes after you send it, a PC on an older version stops (nothing it does counts) until it installs it. Taking the link back lifts that.'));
-    if (!upDraft.version) upDraft.version = u.installed;
-    const form = ui.el('div', 'form up-form');
-    const ver = ui.textInput(upDraft.version, null, '3.1.0');
-    ver.addEventListener('input', () => { upDraft.version = ver.value; });
-    const url = ui.textInput(upDraft.url, null, 'https://drive.google.com/…');
-    url.addEventListener('input', () => { upDraft.url = url.value; });
-    const note = ui.textInput(upDraft.note, null, 'e.g. fixes the viagogo listings');
-    note.addEventListener('input', () => { upDraft.note = note.value; });
-    form.append(ui.labelled('Version', ver), ui.labelled('Link to the zip', url, 'wide'), ui.labelled('Note (optional)', note, 'wide'));
-    box.append(form);
-    const send = ui.button('Send to every PC', 'primary', () => ui.busy(send, async () => {
-      const r = await ui.send('shareUpdate', { version: upDraft.version, url: upDraft.url, note: upDraft.note });
-      upDraft.url = ''; upDraft.note = ''; upDraft.version = '';
-      ctx.notice(`Shared ${r.version}: every signed-in PC gets it within a minute.`);
-      refresh(true);
-    }, ctx));
-    const row = ui.el('div', 'row');
-    row.append(send);
+    box.append(ui.el('div', 'set-title', 'Require a version'));
+    box.append(ui.el('p', 'note', 'Makes every PC run the version this PC runs, or newer. PCs from the Chrome Web Store fetch it by themselves within minutes. 10 minutes after you press it, a PC still on an older version stops (nothing it does counts) until it is updated. Taking it back lifts that.'));
+    const canRequire = u.fromStore && !u.pending && !(u.latest && SK.update.compare(u.latest.version, u.installed) >= 0);
+    const acts = ui.el('div', 'row');
+    if (canRequire) {
+      const form = ui.el('div', 'form up-form');
+      const note = ui.textInput(upDraft.note, null, 'e.g. fixes the viagogo listings');
+      note.addEventListener('input', () => { upDraft.note = note.value; });
+      form.append(ui.labelled('Note (optional)', note, 'wide'));
+      box.append(form);
+      const send = ui.button(`Require ${u.installed} on every PC`, 'primary', () => ui.busy(send, async () => {
+        const r = await ui.send('shareUpdate', { note: upDraft.note });
+        upDraft.note = '';
+        ctx.notice(`${r.version} is required: every signed-in PC gets it within a minute.`);
+        refresh(true);
+      }, ctx));
+      acts.append(send);
+    } else {
+      box.append(ui.el('p', 'note', !u.fromStore
+        ? 'Only a PC that runs Seat Tracker from the Chrome Web Store can require a version: that is how Seat Tracker knows the Store has it.'
+        : u.pending ? `Update this PC to ${u.latest.version} first.` : `${u.installed} is already required. Once the Store gives this PC a newer version, you can require that one.`));
+    }
     if (u.latest) {
-      const back = ui.button('Take the link back', 'mini', () => {
-        if (!confirm(`Remove the shared link to ${u.latest.version}? PCs stop being reminded.`)) return;
+      const back = ui.button('Take it back', 'mini', () => {
+        if (!confirm(`Stop requiring ${u.latest.version}? PCs on older versions work again.`)) return;
         ui.busy(back, async () => {
           await ui.send('clearUpdate');
-          ctx.notice('The update link is removed.');
+          ctx.notice(`${u.latest.version} is no longer required.`);
           refresh(true);
         }, ctx);
       });
-      row.append(back);
+      acts.append(back);
     }
-    box.append(row);
-    box.append(ui.el('p', 'note', 'Before zipping, raise "version" in manifest.json (e.g. 3.0.0 → 3.1.0): a PC is only told when the shared number is higher than its own. Zip the Seat Tracker folder, upload it where a link can download it (Google Drive with "anyone with the link", WeTransfer, Dropbox), paste the link here. Only the team\'s signed-in PCs see it; Copy link for anyone else.'));
+    if (acts.childNodes.length) box.append(acts);
+    box.append(ui.el('p', 'note', 'A new version: raise "version" in manifest.json, run release.sh and upload seat-tracker.zip in the Chrome Web Store dashboard. Once the Store has published it and this PC runs it (Update now), require it here.'));
   }
 
   function renderSettings() {

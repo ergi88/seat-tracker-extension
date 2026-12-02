@@ -6,7 +6,7 @@ update the PCs, deploy the app, the check on a real event, the commits). Written
 decision in it was made by the owner of the product on 2026-12-01. Don't reopen them when building;
 ask only if something is very unsettling.
 
-It replaces parts of [market-scans.md](market-scans.md): the team-wide listing tables
+It replaces parts of the earlier market-scans plan (removed 2026-12-03): the team-wide listing tables
 (`vg_market_scans`, `vg_market_listings`), the newest-2 rule (already gone), and Save scan by itself
 after every complete scan.
 
@@ -638,7 +638,8 @@ button classes where possible.
   - the On-site panels paragraph;
   - the Tests and Files lines: `bg/scandays.js` and `tests/scandays.test.js` in, and
     `bg/marketscans.js` and `tests/marketscans.test.js` out.
-- **`docs/plans/market-scans.md`:** a "Later decision" note at the top pointing here.
+- **`docs/plans/market-scans.md`:** a "Later decision" note at the top pointing here (the file was
+  removed on 2026-12-03, once this plan had replaced it).
 
 ## 10. Tests
 

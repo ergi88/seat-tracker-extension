@@ -26,19 +26,20 @@ create table if not exists public.members (
 );
 
 -- ------------------------------------------------------- required updates
--- Every update shared in the popup's Updates section (team_settings.data.update
--- = { version, url, note, at, by }) is required 10 minutes after it is shared
--- (the team's rule, 2026-12-02). From then on an older Seat Tracker extension
--- is refused everything: is_member() says no, so its scans, alerts and saves
--- no longer count, and sync_status() (the first thing it asks every 30 s)
--- answers with an error telling it to update. The 10 minutes let every PC
--- online, old ones too, fetch the link first.
+-- A version required in the popup's Updates section (team_settings.data.update
+-- = { version, url, note, at, by }; url = Seat Tracker's page in the Chrome Web
+-- Store, since 2026-12-03) counts 10 minutes after it is required (the team's
+-- rule, 2026-12-02). From then on an older Seat Tracker extension is refused
+-- everything: is_member() says no, so its scans, alerts and saves no longer
+-- count, and sync_status() (the first thing it asks every 30 s) answers with
+-- an error telling it to update. The 10 minutes let every PC online fetch the
+-- new version from the Store first.
 -- A PC says what it runs in the X-Client-Info header of every request:
 -- "seat-tracker-extension/7.13.3". Versions before 7.13.3 say nothing, so they
 -- count as older only than an update at 7.13.3 or after. The phone app
 -- ("supabase-js/…") and anything not asking through the data API (SQL editor,
 -- scheduled clean-up, file storage without headers) are never refused.
--- Stuck (an update nobody can install)? Take the link back in Updates from an
+-- Stuck (a version nobody can install)? Take it back in Updates from an
 -- up-to-date PC, or run: update public.team_settings set data = data - 'update';
 -- Keep the 10 minutes, 7.13.3 and the prefix as core/update.js has them.
 
@@ -114,7 +115,7 @@ begin
   if not public.client_outdated() then return u; end if;
   v := public.client_version();
   raise exception using
-    message = format('Seat Tracker on this PC (%s) is out of date: the team requires %s or newer. Download it: %s — unzip it over the Seat Tracker folder, then press Reload Seat Tracker in the popup (Updates). Until then this PC does nothing for the team.',
+    message = format('Seat Tracker on this PC (%s) is out of date: the team requires %s or newer. Get it from the Chrome Web Store: %s — install it from there and sign in, then remove this old copy at chrome://extensions. Until then this PC does nothing for the team.',
       case when coalesce(v, '') = '' then 'an older version' else v end, u ->> 'version', u ->> 'url'),
     hint = 'update_required',
     detail = u::text;

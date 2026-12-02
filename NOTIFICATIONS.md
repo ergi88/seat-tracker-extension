@@ -530,8 +530,8 @@ Desktop only, about the PC itself (never sent to a phone):
 
 | Notice | When | Click |
 |---|---|---|
-| **Seat Tracker X is ready** | a newer version is shared in Updates; again once a day until this PC runs it. Says from when it is required (10 minutes after it was shared). | downloads the zip |
-| **Seat Tracker needs an update** | the required update's 10 minutes are over and the database refuses this PC: from now on it does nothing for the team. Once per required version. | downloads the zip |
+| **Seat Tracker X is required** | a newer version is required in Updates and this copy was **loaded unpacked**, so Chrome can't update it; again once a day until it is replaced. Says from when it counts (10 minutes after it was required). A copy from the Chrome Web Store gets no notice: it fetches the version and restarts by itself. | opens Seat Tracker in the Chrome Web Store |
+| **Seat Tracker needs an update** | the required version's 10 minutes are over and the database refuses this PC: from now on it does nothing for the team. Once per required version. A copy from the Store is already fetching it. | Store copy: opens the popup (**Update now**). Unpacked copy: opens the Store page |
 | **Seat Tracker: connection lost** / **back online** | syncing has failed for a minute / works again. A PC from before 7.13.3 also shows *connection lost* when it is stopped by a required update (its popup says why). | — |
 
 ## What never notifies

@@ -790,7 +790,7 @@ const extV = v => `seat-tracker-extension/${v}`;
 const APP = 'supabase-js/2.117.3; runtime=web';          // what the phone app's supabase-js says
 const teamBefore = (await db.query('select data from public.team_settings where id = 1')).rows[0].data;
 const shareUpdate = (version, minsAgo) => db.query(`update public.team_settings set data = jsonb_set(data, '{update}', $1::jsonb) where id = 1`,
-  [JSON.stringify({ version, url: 'https://example.com/seat-tracker.zip', note: '', at: Date.now() - minsAgo * 60000, by: 'Ergi' })]);
+  [JSON.stringify({ version, url: 'https://chromewebstore.google.com/detail/abcdefghijklmnopabcdefghijklmnop', note: '', at: Date.now() - minsAgo * 60000, by: 'Ergi' })]);
 const isMember = async client => (await asClient(A, client, 'select public.is_member() m')).rows[0].m;
 const eventsSeen = async client => (await asClient(A, client, 'select count(*)::int n from public.events')).rows[0].n;
 
@@ -809,8 +809,9 @@ ok(await eventsSeen(OLD) === 0 && await eventsSeen(extV('7.13.3')) > 0, 'an outd
 const write = await failsAs(A, OLD, `insert into public.events (key, site, site_id) values ('efinity:1', 'efinity', '1')`);
 ok(write && /row-level security/.test(write.message), 'and it cannot write', write && write.message);
 const told = await failsAs(A, extV('7.13.2'), 'select public.sync_status() s');
-ok(told && /\(7\.13\.2\) is out of date: the team requires 7\.13\.3 or newer/.test(told.message) && /seat-tracker\.zip/.test(told.message),
-  'its sync status tells it to update, with the link', told && told.message);
+ok(told && /\(7\.13\.2\) is out of date: the team requires 7\.13\.3 or newer/.test(told.message)
+  && /Get it from the Chrome Web Store: https:\/\/chromewebstore\.google\.com\/detail\//.test(told.message),
+  'its sync status tells it to update, with the Store link', told && told.message);
 const oldTold = await failsAs(A, OLD, 'select public.sync_status() s');
 ok(oldTold && /an older version/.test(oldTold.message) && oldTold.hint === 'update_required' && JSON.parse(oldTold.detail).version === '7.13.3',
   'hint update_required, and the update as JSON in the detail', oldTold && { message: oldTold.message, hint: oldTold.hint, detail: oldTold.detail });

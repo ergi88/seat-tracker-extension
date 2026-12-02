@@ -1,6 +1,9 @@
 # real emails of the team: see supabase/team.example.sql
 supabase/team.sql
-# release zips and Mac clutter
+# the Chrome Web Store zip (release.sh) and Mac clutter
 *.zip
 .DS_Store
 node_modules/
+# local tool state, never part of the extension
+.omc/
+graphify-out/20*/

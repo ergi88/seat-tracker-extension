@@ -1705,6 +1705,26 @@
     return u && u.blocked ? u.blocked : null;
   }
 
+  /* Update now: Chrome fetches the newer version from the Web Store and
+   * Seat Tracker restarts into it (background.js updateNow). What each answer means: */
+  const UPDATE_SAID = {
+    restarting: 'Updating: Seat Tracker restarts in a moment.',
+    update_available: 'Downloading the new version: Seat Tracker restarts by itself as soon as it is in.',
+    no_update: 'The Chrome Web Store has no newer version for this PC yet. A version just published can take a while to reach every PC; Chrome installs it by itself.',
+    throttled: 'Chrome checked a moment ago. Try again in a few minutes, or leave it: Chrome installs it by itself.',
+    waiting: 'Chrome checked a moment ago. Try again in a few minutes, or leave it: Chrome installs it by itself.',
+    unpacked: 'This copy was loaded unpacked, so Chrome can\'t update it: install Seat Tracker from the Chrome Web Store, sign in there, and remove this copy at chrome://extensions.',
+    failed: 'Chrome could not reach the Web Store. Try again in a few minutes.'
+  };
+  function updateNowButton(ctx, cls) {
+    const b = button('Update now', cls || 'mini primary', () => busy(b, async () => {
+      const r = await send('updateNow');
+      const status = (r && r.status) || 'no_update';
+      if (ctx && ctx.notice) ctx.notice(UPDATE_SAID[status] || UPDATE_SAID.no_update, status === 'unpacked' || status === 'failed');
+    }, ctx), 'Fetch the newer version from the Chrome Web Store and restart into it');
+    return b;
+  }
+
   /* the Update required card: on its own in the popup, instead of the panel in a sidebar */
   function updateRequiredCard(info, ctx) {
     if (!info) return null;
@@ -1714,22 +1734,23 @@
       el('p', null, `The team requires Seat Tracker ${info.version || 'a newer version'}; this PC runs ${info.have}. Until it is updated, this PC does nothing for the team: no scans, no alerts, nothing saved.`));
     if (info.note) box.append(el('p', 'upreq-note', info.note));
     const steps = el('ol', 'upreq-steps');
-    for (const t of [info.url ? 'Download the zip (Download below).' : 'Get the new zip from whoever shared it.',
-      'Unzip it and copy its files over your old Seat Tracker folder (the same folder, so Chrome keeps your sign-in).',
-      'Press Reload Seat Tracker below.']) steps.append(el('li', null, t));
+    const said = info.fromStore === false
+      ? ['This copy was loaded unpacked, so Chrome can\'t update it.',
+        'Install Seat Tracker from the Chrome Web Store (Open the Store page below) and sign in there.',
+        'Then remove this old copy at chrome://extensions.']
+      : ['Seat Tracker fetches it from the Chrome Web Store by itself and restarts. Press Update now to do it at once.',
+        'Nothing yet? A version just published can take a few minutes to reach every PC: press Update now again a little later.'];
+    for (const t of said) steps.append(el('li', null, t));
     box.append(steps);
     const acts = el('div', 'row-acts');
     /* the popup opens a tab; a page's sidebar has no chrome.tabs */
     const open = url => (root.chrome && root.chrome.tabs && root.chrome.tabs.create ? root.chrome.tabs.create({ url }) : window.open(url, '_blank', 'noopener'));
-    if (info.url) acts.append(button(`Download ${info.version}`, 'mini primary', () => open(info.url), info.url));
-    acts.append(button('Reload Seat Tracker', 'mini', async function () {
-      this.disabled = true;
-      await send('reloadExtension').catch(() => {});
-    }, 'Restart the extension from its folder, after the new files are in it'));
+    if (info.fromStore !== false) acts.append(updateNowButton(ctx));
+    if (info.url) acts.append(button('Open the Store page', info.fromStore === false ? 'mini primary' : 'mini', () => open(info.url), info.url));
     const again = button('Check again', 'mini', () => busy(again, async () => {
       await send('syncNow');
       if (ctx && ctx.refresh) await ctx.refresh(true);
-    }, ctx), 'Ask the server again (after the link was taken back, for one)');
+    }, ctx), 'Ask the server again (after the required version was taken back, for one)');
     acts.append(again);
     box.append(acts);
     return box;
@@ -1737,7 +1758,7 @@
 
   SK.ui = {
     alive, requestMatches, searchInput, matchSectors, connectionNote, retrySync, recentError, profitChip, moneyBox, calculator, priceCalculator, teamLine, messageBox,
-    updateRequiredOf, updateRequiredCard,
+    updateRequiredOf, updateRequiredCard, updateNowButton,
     el, send, applyTheme, typingIn, statusClass, eventOf, siteOf, sectorIn,
     button, dot, labelled, checkbox, numberInput, textInput, segmented, busy,
     helpButton, openHelp, priceChips, fieldBox, sectorPicker, requestCard, requestList, addForm, sectorCard, sectorLabel, sectorHintText,

@@ -26,10 +26,12 @@ same scan — see [The team](#the-team).
 
 ## Install
 
-1. Open `chrome://extensions` and turn on **Developer mode**.
-2. **Load unpacked** → pick this `seat-tracker` folder.
-3. Pin it to the toolbar.
-4. **Sign in** with your team email and password. Until you do, the popup shows only the sign-in card
+Seat Tracker comes from the **Chrome Web Store**.
+
+1. Open the Seat Tracker link the team shares (anyone signed in can copy it: popup → **Updates** →
+   **Copy link**), and press **Add to Chrome**.
+2. Pin it to the toolbar.
+3. **Sign in** with your team email and password. Until you do, the popup shows only the sign-in card
    and the toolbar icon shows **!**.
 
 Repeat on every PC. The same person may be signed in on several PCs at once.
@@ -38,46 +40,73 @@ Repeat on every PC. The same person may be signed in on several PCs at once.
 Old ones can be taken off: **×** on one, or **Remove N not seen for 30 days**. This PC and PCs online
 now always stay. A PC taken off that is still in use simply comes back the next time it runs.
 
+### Moving from the unpacked copy to the Store one
+
+Chrome sees the Store copy as a **new extension**, so on each PC that ran Seat Tracker from a folder:
+
+1. Install it from the Store and sign in, as above. Everything the team shares, and your requests,
+   alerts, topics and settings, come back from Supabase by themselves.
+2. Set this PC's own settings again: the PC name, theme, sidebar and panels, list order, **Let Seat
+   Tracker select seats**, its desktop notifications, the last-sales scan switch and **Scan and store
+   by themselves** (Settings → On-site panels).
+3. Remove the old copy at `chrome://extensions` (**Remove**). Keeping both means every alert twice.
+4. Settings → Account: take the old copy's PC off the list (×) once it is gone.
+
 ### Updating to a new version
 
-The popup's **Updates** section tells every signed-in PC when a newer Seat Tracker is out:
+Chrome updates a copy from the Store **by itself**, within a few hours of a new version being
+published. To make every PC run a version sooner, and stop the ones that don't:
 
-1. Whoever makes the zip puts its link in **Updates → Send to every PC**, with the version number and
-   an optional note. Every signed-in PC sees it within a minute: a bar at the top of the popup with
-   **Download** and **How**.
-2. On each PC: download the zip and unzip it **over the same Seat Tracker folder**. Chrome knows the
-   extension by its folder; a new folder means a new extension, signed out, with no settings.
-3. **Reload Seat Tracker** (in Updates) or ↻ on `chrome://extensions`.
+1. On a PC that already runs that version from the Store (press **Update now** in **Updates** if it
+   doesn't yet), open **Updates → Require a version**, add an optional note and press **Require X on
+   every PC**. Only a copy from the Store can do this, and only for the version it runs, so the Store
+   is known to have it.
+2. Every signed-in PC sees it within a minute. A copy from the Store asks Chrome for the new version
+   at once and **restarts into it by itself** (at the start of its next sync, so nothing is cut off
+   half done). The popup's bar and **Update now** are there if it hasn't yet.
+3. A copy loaded unpacked can't be updated by Chrome: it is told, once a day, to install Seat Tracker
+   from the Store (**Open the Store page**).
 
-A PC is told only when the shared version is higher than the `"version"` in its `manifest.json`, so
-**raise that number for every release**. Updates also lists every PC with the version it runs
-("not updated" when it is behind, "stopped until updated" once the update is required). **Copy link**
-is for someone who is not signed in; **Take the link back** removes it.
+**Updates** also lists every PC with the version it runs ("not updated" when it is behind, "stopped
+until updated" once the required version counts). **Copy link** gives Seat Tracker's Store page, for
+someone who doesn't have it yet; **Take it back** stops requiring the version.
 
-**Every shared update is required.** 10 minutes after it is sent (time for every PC online to fetch
-the link), a PC on an older version is refused by the database: nothing it does counts any more (no
-scans, no alerts, no double-sale alarm, no phone commands, nothing saved) until it runs the new
-version. Each PC says which version it runs on every request, so this works on PCs that were never
-told about it:
+**Every required version counts after 10 minutes** (time for every PC online to fetch it), and a PC on
+an older version is then refused by the database: nothing it does counts any more (no scans, no
+alerts, no double-sale alarm, no phone commands, nothing saved) until it runs the new version. Each PC
+says which version it runs on every request, so this works on PCs that were never told about it:
 
 - **From 7.13.3 on**, the PC shows an **Update required** screen in the popup and in every sidebar
-  (the version needed, this one, **Download**, **Reload Seat Tracker**, **Check again**), a red `UPD`
-  badge, and one desktop notification. After the update and a reload, it carries on by itself.
+  (the version needed, this one, **Update now** or **Open the Store page**, **Check again**), a red
+  `UPD` badge, and one desktop notification. Once it runs the new version, it carries on by itself.
 - **Older PCs** (7.13.2 and before) don't know about it. Their popup shows *Syncing failed* with the
   database's own words: *Seat Tracker on this PC (an older version) is out of date: the team requires
-  7.13.3 or newer. Download it: <link>…* After two failed syncs they also show a "connection lost"
-  notification, which really means this. Their update bar shows the link if they were online when it
-  was shared.
+  7.14.0 or newer. Get it from the Chrome Web Store: <link>…* After two failed syncs they also show a
+  "connection lost" notification, which really means this.
 
-The phone app is never stopped. If a shared version can't be installed, **Take the link back** from a
-PC that is up to date, or run `update public.team_settings set data = data - 'update';` in Supabase.
+The phone app is never stopped. If a required version can't be installed, **Take it back** from a PC
+that is up to date, or run `update public.team_settings set data = data - 'update';` in Supabase.
 
-**Releasing, in order:** run `schema.sql`, build and publish the zip, install it on your own PC, then
-share it in Updates. Until a version of 7.13.3 or later is shared, PCs from before 7.13.3 are never
-stopped (they can't say which version they run).
+### Releasing a new version
 
-After a release that changes the database, run `supabase/schema.sql` again (see below) before the
-PCs update **and before the app is published**. Running it twice is harmless.
+1. If the release changes the database: run `supabase/schema.sql` in Supabase first (see below),
+   **before** the PCs update and before the app is published. Running it twice is harmless.
+2. Raise `"version"` in `manifest.json` (the Store refuses a version it already has). If a shared
+   `core/` file changed, raise `version` in `core/config.js` too and run `npm run sync-core` in the
+   app.
+3. `./release.sh` (Git Bash on Windows). It checks the package and builds `seat-tracker.zip` with only
+   what the extension runs, `manifest.json` at its root.
+4. [Chrome Web Store Developer Dashboard](https://chrome.google.com/webstore/devconsole) → Seat
+   Tracker → **Package → Upload new package** → `seat-tracker.zip` → **Submit for review**. Review
+   usually takes from a few hours to a few days.
+5. Once it is published: **Update now** on your PC, then **Require** it if every PC must have it.
+
+What the Store listing needs (description, permission reasons, privacy answers) is in
+[docs/webstore.md](docs/webstore.md); the privacy policy is [PRIVACY.md](PRIVACY.md).
+
+**Developing:** `chrome://extensions` → **Developer mode** → **Load unpacked** → this folder. That
+copy is a separate extension from the Store one (its own sign-in and PC), Chrome never updates it,
+and it can't require a version. Turn the Store copy off while you test, or every alert comes twice.
 
 ### Preparing the shared database (once, for the whole team)
 
@@ -129,17 +158,6 @@ market), more unsold tickets on an active listing than it lists, a ticket on som
 frozen one (unless it is shared with you), and a sale that is not yours or a partner's. Rerun
 `schema.sql` in Supabase **before the app with tickets is published** (the app says so until then).
 
-### Moving over from the three old extensions
-
-1. In each old extension's popup: **Export JSON**.
-2. In Seat Tracker: **Backup → Import JSON**, once per file. Requests are added, never replaced; the
-   three old formats are recognised automatically. Your phone and shortcuts topics are copied over if
-   Seat Tracker's are still empty. Everything you import becomes **your** requests, so each person
-   imports their own files while signed in as themselves.
-3. Old requests get **new numbers** (each old extension had its own #1), so update any saved phone links.
-4. Keep the old extensions running for a day and compare the numbers. Then switch them off —
-   otherwise you get every alert twice.
-
 ---
 
 ## The team
@@ -155,7 +173,7 @@ Everyone signs in with their own account. What that changes:
 | viagogo sell prices per section, exchange rates | your viagogo listings, payouts and profits | |
 | viagogo's "just sold" sales (last sales) | your viagogo sales and their profit | |
 | the price list per sector, buy limits per site and event | your buying accounts, purchases, their tickets and PDFs, your deposits | |
-| the update link | | scanning and storing viagogo event pages by themselves (on/off) |
+| the required version (Updates) | | scanning and storing viagogo event pages by themselves (on/off) |
 | stored viagogo event scans (`vg_scans`) and their daily records (`vg_scan_days`) | | |
 
 **Requests are judged one by one, never added up.** If you want 5 seats in E105 and someone else
@@ -289,8 +307,8 @@ own timer.
   PC's switch, the last and next request, the bot-check log, and every event with its last and next
   turn and **Get now**. See [viagogo last sales](#viagogo-last-sales).
 - **Team** — every section the team is listed in, your price next to theirs, and **Tell the team**.
-- **Updates** — the shared link to a new version, and which PCs have it. See
-  [Updating to a new version](#updating-to-a-new-version).
+- **Updates** — this PC's version, **Update now**, the version every PC must run (**Require**), and
+  which PCs have it. See [Updating to a new version](#updating-to-a-new-version).
 - **Settings** — Appearance, On-site panels, Scanning, Money, Notifications. Each group has a **?**.
 - **Phone** — ntfy topic with Test, shortcuts topic, your `get` link, and a box to try any command.
 - **Account** — your display name, this PC's name, the other signed-in PCs with their last-seen
@@ -859,7 +877,7 @@ the popup and the sidebar all work unchanged. The contract is documented at the 
 
 | Command | What it checks |
 |---|---|
-| `node --test tests/*.test.js` | also: ticket statuses (each stage from its fact, when an event is over, badges, a status set by hand holding until the facts move, a reservation reserved and then sold once confirmed, a ticket come, when an event is from its title or your listings), the alerts about your tickets (none 7 days and 2 days before, worse when listed or sold, counted and frozen lots, a reservation unconfirmed after 48 hours, a sold ticket still on another listing, never from a guess, and what each says), the checkout drawer's tickets (one per seat, waiting for its PDF), sales, last sales and their scan, face values, the update link, removed eBileta sectors, stored-scan rows, stored scans listed without their rows and merged with the copy that has them, three or more stored scans as a timeline (each listing followed by ID, or by look signed out) · viagogo market: your pinned listings kept out of other sections, ranks with ties, verdicts, sold listings, sections without a map id, event page addresses, viagogo's filters in the address · the team's stored scans (`tests/scandays.test.js` and `market.test.js`): a scan's kind and currency, its summary (stats, gone / fewer / new / more and their value, per section), the skip rule on both sides of each line (2 vs 3 listings, 1.9% vs 2% tickets, 2.9% vs 3% cheapest, a section come or gone, a day old, another kind), a day's record (first and last, low and high, sold from the deltas, gaps, two kinds), the UTC day; the gate (signed out, recent, a lease held, this PC's too, a claim lost, go), holds, and the roll-up (the 168-hour cutoff, grouping, a full page, summaries worked out for old scans, changed and exists skipped, 30 days a run) · seat rules: the status table from the original spec (both row-ordering modes), aisles, backwards seat numbers, rotated rows, price filters · viagogo: dates as each site writes them, matching a listing to its event and sector, remembered pairings · money: prices as the sites write them, eBileta's price block, rates per day, buy price per site, the profit example above · eBileta Kosovo: its own site next to eBileta, its sector list (from real markup), seat pages with euro prices |
+| `node --test tests/*.test.js` | also: ticket statuses (each stage from its fact, when an event is over, badges, a status set by hand holding until the facts move, a reservation reserved and then sold once confirmed, a ticket come, when an event is from its title or your listings), the alerts about your tickets (none 7 days and 2 days before, worse when listed or sold, counted and frozen lots, a reservation unconfirmed after 48 hours, a sold ticket still on another listing, never from a guess, and what each says), the checkout drawer's tickets (one per seat, waiting for its PDF), sales, last sales and their scan, face values, the required version (from a Store copy only, its own version, Update now, the restart into a downloaded version), removed eBileta sectors, stored-scan rows, stored scans listed without their rows and merged with the copy that has them, three or more stored scans as a timeline (each listing followed by ID, or by look signed out) · viagogo market: your pinned listings kept out of other sections, ranks with ties, verdicts, sold listings, sections without a map id, event page addresses, viagogo's filters in the address · the team's stored scans (`tests/scandays.test.js` and `market.test.js`): a scan's kind and currency, its summary (stats, gone / fewer / new / more and their value, per section), the skip rule on both sides of each line (2 vs 3 listings, 1.9% vs 2% tickets, 2.9% vs 3% cheapest, a section come or gone, a day old, another kind), a day's record (first and last, low and high, sold from the deltas, gaps, two kinds), the UTC day; the gate (signed out, recent, a lease held, this PC's too, a claim lost, go), holds, and the roll-up (the 168-hour cutoff, grouping, a full page, summaries worked out for old scans, changed and exists skipped, 30 days a run) · seat rules: the status table from the original spec (both row-ordering modes), aisles, backwards seat numbers, rotated rows, price filters · viagogo: dates as each site writes them, matching a listing to its event and sector, remembered pairings · money: prices as the sites write them, eBileta's price block, rates per day, buy price per site, the profit example above · eBileta Kosovo: its own site next to eBileta, its sector list (from real markup), seat pages with euro prices |
 | `node tests/db/schema.test.mjs` | `supabase/schema.sql` on a real Postgres: runs twice without losing data, members only, numbering, leases, "alert once", commands handled once (an alert about your tickets kept sent for 60 days, a command for 2), listings, sales, accounts and purchases private to their owner, the team's stored viagogo scans (the old per-person rule, index and newest-two trigger dropped, duplicates collapsed, the currency filled from the rows, the market tables gone; read by the team, written only through `save_vg_scan`: add, automatic `recent`, replace the newest, `stale`, `older`, `duplicate`, the `bad_scan` cases; `delete_vg_scan` the newest only; `compact_vg_day`: not due, empty, changed, done with the newest scan's name, exists; `sync_status` counting the team's), team prices without payouts, tickets (frozen lots set once, a ticket number once per person, a status set by hand only from the known ones and always with what it was set over, a ticket coming as a PDF or a mobile transfer and counting as come once its PDF is in, reservations (their owner's alone, joined to their sale when it is read and is the only one, left for you to pick otherwise, gone without a trace when cancelled), one active listing per market, no more unsold tickets than a listing lists, links and PDFs their owner's alone, a private bucket with a folder each), cascades |
 | `node tests/browser/ebileta-ks.mjs` | eBileta Kosovo's event page built from its real markup: the sidebar on `listaEventiPub.do`, Track this event as idSM 1215 with its 14 sectors, pills and map badges (`L2|2`), the sidebar's sector search, a sector opening on `eu.ebileta.al` |
 | `node tests/browser/viagogo-event.mjs` | the event drawer on a stand-in event page built from real viagogo markup: Scan off while a section is picked, one scan pressing "Show more" to the end with no reloads, every listing sorted into its section, ranks, gaps, verdicts, eBileta seats, profit, graphs, the table's search box, By price and its filters, stands, scanning and storing by themselves (not with a filter on, the team gate asked once it is cleared, stored with its summary and the event let go, not scanned again on that page, a refresh with nothing new not stored and the event held for the hour, a gate closed by a recent scan or another PC with one quiet note, Stop letting the event go, a Scan pressed by hand stored only when the gate is open, nothing while the bot check has paused the PC or with the switch off), Save scan (stored at once when nothing is stored yet, with the tracked event and a summary; replace the latest or add; the warning and the second question when almost nothing changed, Cancel at each; a newer scan stored meanwhile; off for a partial or filtered scan and signed out; this PC keeping the listings of the newest 2), Changes (every stored scan with a box and its PC; two ticked listing by listing; three ticked as a timeline, the oldest's listings fetched once from Supabase; unticking back to two; no Reset), × on the newest only (asking first, refused when another PC stored a newer one), a scan gone from Supabase dropped here, the Last sales tab, Stop, and a refresh clearing the scan on screen |
@@ -882,7 +900,13 @@ The browser test uses Chrome for Testing from Playwright's cache, or `CHROME=/pa
 
 ```
 manifest.json
-background.js              service worker entry: messages, alarms, toolbar badge, UI state
+background.js              service worker entry: messages, alarms, toolbar badge, UI state,
+                           updates from the Chrome Web Store
+release.sh                 builds seat-tracker.zip for the Chrome Web Store (checks it first)
+PRIVACY.md                 the privacy policy the Store listing links to
+docs/
+  webstore.md              the Store listing: texts, permission reasons, privacy answers, review notes
+  plans/team-scans.md      the plan the team's stored scans were built from
 core/
   config.js                the Supabase project URL, the publishable key, the version
   util.js                  helpers
@@ -904,7 +928,7 @@ core/
                            left unconfirmed, a sold ticket still listed, a shared one sold (and
                            what each says); what teammates share with you, merged in
   face.js                  face values handed from a ticket site to the viagogo drawer
-  update.js                the shared update link and version compare
+  update.js                the required version, the Chrome Web Store page, version compare
 sites/
   ebileta.js  efinity.js  posttick.js   (ebileta.js registers eBileta and eBileta Kosovo)
 bg/

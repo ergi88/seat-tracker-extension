@@ -149,7 +149,7 @@
 
     notifications: {
       title: 'Notifications',
-      intro: 'NOTIFICATIONS.md in the extension folder describes every case with examples.',
+      intro: 'NOTIFICATIONS.md in Seat Tracker\'s project on GitHub (github.com/ergi88/seat-tracker-extension) describes every case with examples.',
       items: [
         { name: 'The grid', text: 'Each kind of notification has its own Desktop and Phone switch. Phone needs a ntfy topic (Phone section).' },
         { name: 'Tickets available now', text: 'A request that was not fillable (SPLIT, SHORT) became OK or LOW. Top priority on the phone.' },
@@ -183,7 +183,7 @@
         { name: 'ntfy topic', text: 'Where YOUR alerts and command answers arrive; each person has their own. Anyone who knows the name can read it, so make it long and hard to guess. Test sends a message right away.' },
         { name: 'shortcuts topic', text: 'Where your phone sends commands (the iPhone Shortcut posts here). Whichever PC is online reads it every 30 seconds, runs the command as you, and answers on your ntfy topic. Anyone who knows it can change your requests — keep it secret and different from your ntfy topic. Empty turns commands off.' },
         { name: 'The get link', text: 'Open it on your phone to get every open request back as a push. Add it to your home screen.' },
-        { name: 'Try a command', text: 'Runs a command here, shows the answer and also sends it to your phone. COMMANDS.md lists every command.' },
+        { name: 'Try a command', text: 'Runs a command here, shows the answer and also sends it to your phone. COMMANDS.md in Seat Tracker\'s project on GitHub lists every command.' },
         { name: 'Links', text: 'In a command link spaces become +, names with spaces use _, and never use & or #.' },
         { name: 'ntfy server', def: 'https://ntfy.sh', text: 'Only change this if you run your own ntfy server.' }
       ]

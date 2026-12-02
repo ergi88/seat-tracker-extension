@@ -629,9 +629,8 @@
   }
 
   /* ---------------- viagogo's filters, from the page's address --------
-   * As the owner checked them on 2026-11-30 (docs/plans/market-scans.md,
-   * step 0): ?quantity=2, a section picked (sections, ticketClasses), rows,
-   * estimatedFees=true (prices with fees: other numbers), instantDelivery=true
+   * As the owner checked them on 2026-11-30: ?quantity=2, a section
+   * picked (sections, ticketClasses), rows, estimatedFees=true (prices with fees: other numbers), instantDelivery=true
    * and listingNotes=<feature ids>; seats, seatTypes and listingQty from the
    * capture of 2026-09-17. The clean page is quantity=0 with the rest empty.
    * lt and lg are the viewer's location: never kept anywhere. */

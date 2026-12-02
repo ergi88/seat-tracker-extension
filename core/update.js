@@ -1,18 +1,23 @@
 /* ------------------------------------------------------------------
- * Seat Tracker - shared update link
+ * Seat Tracker - the required version
  *
- * One member puts the link to a new Seat Tracker zip in the popup's Updates
- * section, with its version number. It is kept in team_settings.data.update,
- * which every signed-in PC already syncs, so each PC sees it within a minute
- * and compares it with the version it runs (manifest.json's "version").
+ * Seat Tracker comes from the Chrome Web Store (since 2026-12-03), and
+ * Chrome keeps it up to date. To make every PC run a version, a member
+ * whose PC already runs it from the Store presses Require in the popup's
+ * Updates section. It is kept in team_settings.data.update, which every
+ * signed-in PC already syncs:
  *
- *   update = { version: '3.1.0', url: 'https://…', note: '', at: ms, by: 'Ergi' }
+ *   update = { version: '7.14.0', url: <the Store page>, note: '', at: ms, by: 'Ergi' }
  *
- * Every update shared there is REQUIRED (the team's rule, 2026-12-02): from
- * REQUIRED_AFTER_MS after it is shared, the database refuses every Seat
+ * Only a Store copy can require its own version, so the Store is known to
+ * have it. A PC that sees a newer required version asks Chrome to fetch it
+ * from the Store at once instead of within hours (background.js checkStore).
+ *
+ * Every required version is REQUIRED (the team's rule, 2026-12-02): from
+ * REQUIRED_AFTER_MS after it is required, the database refuses every Seat
  * Tracker older than it (supabase/schema.sql client_outdated), so an
  * outdated PC's work no longer counts and it does nothing until it is
- * updated. The wait lets every PC online, old ones too, fetch the link first.
+ * updated. The wait lets every PC online fetch it first.
  * A PC says which version it runs on every database request (clientInfo);
  * versions before IDENTIFIED say nothing, so they count as older only than
  * an update at IDENTIFIED or after. Pure: copied to the phone app.
@@ -43,12 +48,24 @@
     return 0;
   }
 
-  /* the shared update, only if it is newer than what runs here */
+  /* the required version, only if it is newer than what runs here */
   function pending(update, have) {
     return update && update.url && update.version && compare(update.version, have) > 0 ? update : null;
   }
 
-  /* what the form sent, checked: a version Chrome accepts and an http(s) link */
+  /* ---------------- the Chrome Web Store ---------------------------- */
+
+  const STORE_PAGE = 'https://chromewebstore.google.com/detail/';
+
+  /* Did this copy come from the Store? Chrome adds update_url to the manifest
+   * of every copy installed from there; one loaded unpacked has none, and
+   * Chrome can never update it. */
+  const fromStore = manifest => !!(manifest && manifest.update_url);
+
+  /* the Store page of the extension with this id (an id is 32 letters a-p) */
+  const storeUrl = id => (/^[a-p]{32}$/.test(String(id || '')) ? STORE_PAGE + id : '');
+
+  /* what Require sends, checked: a version Chrome accepts and an http(s) link */
   function clean(input, by, now) {
     const version = String((input && input.version) || '').trim().replace(/^v/i, '');
     const url = String((input && input.url) || '').trim();
@@ -56,7 +73,7 @@
     if (!VERSION_RE.test(version)) throw new Error('The version must be numbers with dots, like 3.1.0 (the "version" in manifest.json).');
     let u;
     try { u = new URL(url); } catch (e) { u = null; }
-    if (!u || !/^https?:$/.test(u.protocol)) throw new Error('The link must start with https:// (Google Drive, WeTransfer, Dropbox, GitHub…).');
+    if (!u || !/^https?:$/.test(u.protocol)) throw new Error('The link must start with https:// (Seat Tracker\'s page in the Chrome Web Store).');
     return { version, url: u.href, note, at: now || Date.now(), by: String(by || '') };
   }
 
@@ -70,13 +87,13 @@
   /* what every database request says about this copy (X-Client-Info) */
   const clientInfo = version => CLIENT_PREFIX + String(version || installed());
 
-  /* when the shared update starts to be required -> ms | 0 (none shared) */
+  /* when the required version starts to count -> ms | 0 (none required) */
   function requiredFrom(update) {
     if (!update || !VERSION_RE.test(String(update.version || '')) || !update.url) return 0;
     return (Number(update.at) || 0) + REQUIRED_AFTER_MS;
   }
 
-  /* Is a PC running `version` stopped by the shared `update` at `now`?
+  /* Is a PC running `version` stopped by the required `update` at `now`?
    * version '' = unknown (it ran a Seat Tracker from before IDENTIFIED). */
   function blocks(update, version, now) {
     const from = requiredFrom(update);
@@ -86,7 +103,7 @@
   }
 
   SK.update = {
-    VERSION_RE, installed, compare, pending, clean,
+    VERSION_RE, installed, compare, pending, clean, STORE_PAGE, fromStore, storeUrl,
     REQUIRED_AFTER_MS, IDENTIFIED, CLIENT_PREFIX, clientInfo, requiredFrom, blocks
   };
   if (typeof module === 'object' && module.exports) module.exports = SK;
