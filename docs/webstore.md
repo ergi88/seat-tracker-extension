@@ -42,10 +42,10 @@ and Posttick: client requests, blocks of adjacent seats, desktop and phone alert
 
 **Graphics:**
 - Store icon: `icons/128.png` (128 × 128).
-- Screenshots: at least one, 1280 × 800 or 640 × 400, PNG or JPEG. Use made-up data, never real client
-  names or prices. The browser tests draw the popup with made-up data
-  (`node tests/browser/popup.mjs`, pictures in `%TEMP%\seat-tracker-shots`); place one on a 1280 × 800
-  canvas.
+- Screenshots: at least one, 1280 × 800 or 640 × 400, PNG or JPEG. `docs/store/screenshot-1.png` is
+  ready (1280 × 800: the popup's Events and Listings with the browser tests' made-up team and data).
+  Use made-up data only, never real client names or prices: the browser tests draw the popup that way
+  (`node tests/browser/popup.mjs`, pictures in `%TEMP%\seat-tracker-shots`).
 - Small promo tile, 440 × 280, if the dashboard asks for it.
 
 ## Privacy practices
@@ -65,13 +65,17 @@ and Posttick: client requests, blocks of adjacent seats, desktop and phone alert
 | `alarms` | Syncs with the team's database every 30 seconds and re-checks tracked events on a schedule the user sets. |
 | `notifications` | Desktop alerts when a client request can or can no longer be filled, and the double-sale alarm. |
 | `offscreen` | Plays the double-sale alarm sound (a service worker cannot play audio). Reason: AUDIO_PLAYBACK. |
-| `al.ebileta.al`, `eu.ebileta.al` | Reads seat availability of tracked eBileta events and shows the sidebar on their pages. |
-| `efinity.rs`, `findloyalty-api.oblaci.rs` | Reads eFinity's seat map and its seat-availability API. |
-| `posttick.com`, `*.seatsio.net` | Reads Posttick event pages and the seats.io seat charts they use. |
-| `www.viagogo.com`, `sell.viagogo.com` | Reads the user's own listings and sales and public event listings, to compare prices and show profit. |
-| `mqnukcyvjvifvgunhtpf.supabase.co` | The team's own database and sign-in. |
-| `ntfy.sh` | Sends phone notifications and receives the user's phone commands. |
-| `open.er-api.com` | Daily exchange rates, to show prices in lek. |
+
+**Host permission justification** (the dashboard has one box for all of them):
+
+> Seat Tracker only works on the sites it tracks: al.ebileta.al and eu.ebileta.al (eBileta seat maps,
+> and its sidebar on event pages), efinity.rs and findloyalty-api.oblaci.rs (eFinity's seat map and its
+> seat-availability API), posttick.com and *.seatsio.net (Posttick event pages and the seats.io seat
+> charts they use), www.viagogo.com, sell.viagogo.com and my.viagogo.com (the user's own listings and
+> sales, and public event listings for price comparison). It also connects to
+> mqnukcyvjvifvgunhtpf.supabase.co (the team's own database and sign-in), ntfy.sh (phone notifications
+> and phone commands) and open.er-api.com (daily exchange rates, to show prices in lek). It runs on no
+> other site.
 
 **Remote code:** No. Every script is in the package; the extension only exchanges data (JSON) with the
 services above.
