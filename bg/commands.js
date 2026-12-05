@@ -251,7 +251,11 @@ const Commands = (() => {
           const open = openRequests(m, k, c.uid).length;
           const every = autoMinutesOf(ev, m.team);
           const where = ev.site ? (SK.site(ev.site) || {}).label || ev.site : SK.events.kindLabel(ev.kind);
-          return `${eventTag(m, k)}${ev.date ? ' · ' + ev.date : ''} · ${where}${open ? ` · ${U.plural(open, 'request')} · auto ${every ? every + ' min' : 'off'}` : ''}${archived.has(k) ? ' · archived' : ''}`;
+          /* what you have on there (Features per event): your boxes ticked */
+          const row = SK.features.rowOf(m.features || {}, c.uid, k);
+          const ticked = row ? SK.features.FEATURES.filter(f => row.features[f.key]).map(f => f.label) : [];
+          return `${eventTag(m, k)}${ev.date ? ' · ' + ev.date : ''} · ${where}${open ? ` · ${U.plural(open, 'request')} · auto ${every ? every + ' min' : 'off'}` : ''}${archived.has(k) ? ' · archived' : ''}`
+            + (ticked.length ? `\nFeatures: ${ticked.join(', ')}` : '');
         });
       for (const site of SK.siteList()) {
         const cat = m.catalog[site.id] || {};

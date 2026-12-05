@@ -18,6 +18,11 @@
     { key: 'newEvent', title: 'New event', label: 'New event on a site', priority: 4, tags: ['calendar'], desktop: true, phone: true },
     { key: 'sectorsOpen', title: 'Sectors on sale', label: 'A sector with no seats now has some', priority: 5, tags: ['unlock'], desktop: true, phone: true },
     { key: 'teamNote', title: 'Message from the team', label: 'Message from a teammate', priority: 4, tags: ['speech_balloon'], desktop: true, phone: true },
+    /* from the events where you ticked them (Features…, core/features.js) */
+    { key: 'lastSale', title: 'Last sale on viagogo', label: 'A ticket sold on viagogo, on an event you ticked', priority: 3, tags: ['moneybag'], desktop: true, phone: true },
+    { key: 'vgSales', title: 'Estimated sales', label: 'Tickets gone between two stored viagogo scans', priority: 4, tags: ['chart_with_downwards_trend'], desktop: true, phone: true },
+    { key: 'vgPrice', title: 'Cheapest moved', label: 'A section\'s cheapest viagogo price moved', priority: 3, tags: ['chart_with_upwards_trend'], desktop: true, phone: true },
+    { key: 'vgStale', title: 'Not scanned lately', label: 'A viagogo event you ticked has no stored scan for 3 h', priority: 2, tags: ['hourglass'], desktop: true, phone: true },
     /* about the tickets you bought (core/ticketalerts.js): yours alone */
     { key: 'noTickets', title: 'No tickets yet', label: 'Tickets not here yet, 7 and 2 days before the event', priority: 4, tags: ['tickets'], desktop: true, phone: true },
     { key: 'reservedLong', title: 'Reservation not confirmed', label: 'A reservation not confirmed after 48 hours', priority: 4, tags: ['hourglass'], desktop: true, phone: true },

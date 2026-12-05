@@ -29,7 +29,8 @@ const LOCAL_DEFAULTS = {
   throttle: {},
   pushLog: [],         // [{ at, type, who, ok, reason }] — why the last phone pushes did or did not arrive
   ticketAlertsSent: {}, // "<userId>:<alert key>" -> when this PC claimed it (bg/alerts.js tickets, sharedSold): asked about once
-  vitalSeen: {}        // "<userId>:takeoff:<ticket>:<listing>" -> when this PC first saw it at risk (bg/alerts.js vital): one Inbox row per incident
+  vitalSeen: {},       // "<userId>:takeoff:<ticket>:<listing>" -> when this PC first saw it at risk (bg/alerts.js vital): one Inbox row per incident
+  featureAlertsSent: {} // "once:stale:<userId>:<vg id>:<at>" -> when this PC claimed it (bg/alerts.js staleViagogo): asked about once
 
 };
 
@@ -80,6 +81,8 @@ const EMPTY_MIRROR = {
   heldSales: {},       // saleId -> their sale of them (+ named, bankedAll)
   sectorPrices: {},    // eventKey -> sectorId -> { amount, currency } — the team's price list, typed in the app
   lastSales: {},       // id -> a sale viagogo's "just sold" toast showed on a sell page (the team's)
+  /* features per event (2026-12-05, core/features.js): each one's ticks, read by the team */
+  features: {},        // '<userId>|<eventKey>' -> { userId, eventKey, features: { [key]: bool }, numbers }
   fingerprints: {}
 };
 

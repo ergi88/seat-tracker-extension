@@ -68,15 +68,68 @@ function priceTagOf(m, r) {
 
 /* How often every sector of this event is scanned, not just the ones with
  * requests. null on the event = the team default; 0 = off; a site that says
- * nothing about sweeping is never swept unless the event asks for it. */
-function sweepMinutesOf(ev, team) {
-  if (ev && !ev.site) return 0;                     // a hand-made event has nothing to scan
-  const site = ev && SK.site(ev.site);
-  const own = ev && ev.extra && ev.extra.sweepMin;
-  if (own !== undefined && own !== null) return Number(own) > 0 ? Math.max(1, Number(own)) : 0;
-  if (!site || !site.can.sweep) return 0;
-  const dflt = team && team.sweepMin !== undefined && team.sweepMin !== null ? Number(team.sweepMin) : 30;
-  return dflt > 0 ? Math.max(1, dflt) : 0;
+ * nothing about sweeping is never swept unless the event asks for it, or
+ * someone watches it (Features: Watch seats). The rule is SK.features's,
+ * the same in the app. */
+function sweepMinutesOf(ev, team, watched) {
+  return SK.features.sweepMinutes(ev, team, !!watched);
+}
+
+/* ---------------- features per event (core/features.js) ----------------
+ * What the shared rules read from the mirror: who archived which event,
+ * whose Summary is Daily, which events have open requests. */
+function featureCtx(m, now) {
+  return {
+    team: m.team || {},
+    now: now === undefined ? Date.now() : now,
+    requested: new Set(openRequests(m).map(r => r.eventKey)),
+    archivedOf: (uid, key) => m.settingsFor(uid).archivedEvents.includes(key),
+    summaryDaily: uid => m.settingsFor(uid).summaryMode === 'daily'
+  };
+}
+
+/* the event keys someone's running Watch seats sweeps */
+function watchedKeys(m, ctx) {
+  return new Set(SK.features.sweptKeys(m.features || {}, m.events, ctx || featureCtx(m)));
+}
+
+/* the people whose box `box` runs on this event */
+function featureUsers(m, key, box, ctx) {
+  const ev = m.events[key];
+  return ev ? SK.features.running(m.features || {}, ev, box, ctx || featureCtx(m)) : [];
+}
+
+/* a display name for "also on for Ana" */
+function nameOfUser(m, uid) {
+  return ((m.profiles || {})[uid] || {}).displayName || 'a teammate';
+}
+
+/* Your Features on one event: every box as ticked or not, and the two
+ * numbers. A box that can't run on this event (no ticket site, no viagogo
+ * link) can't be ticked; one already ticked can be unticked (1b.12). */
+async function saveFeatures(fields, userId) {
+  const m = await model();
+  const ev = m.events[fields && fields.eventKey];
+  if (!ev) throw new Error('That event is gone.');
+  const F = SK.features;
+  const was = F.rowOf(m.features || {}, userId, ev.key) || F.normalize({ userId, eventKey: ev.key });
+  const want = Object.assign({}, was.features);
+  for (const k of F.KEYS) if (fields.features && k in fields.features) want[k] = !!fields.features[k];
+  const ctx = featureCtx(m);
+  for (const k of F.KEYS) {
+    if (!want[k] || was.features[k]) continue;
+    const st = F.stateOf(k, { ev, archived: ctx.archivedOf(userId, ev.key), team: ctx.team, scanned: true, summaryDaily: true, now: ctx.now });
+    if (st.state === 'cannot') throw new Error(`${F.featureOf(k).label} can't run on this event: it ${st.text}.`);
+  }
+  const numbers = Object.assign({}, was.numbers);
+  for (const k of Object.keys(F.NUMBERS)) {
+    if (!fields.numbers || !(k in fields.numbers)) continue;
+    const bad = F.numberError(k, fields.numbers[k]);
+    if (bad) throw new Error(`${k === 'vgSalesMin' ? 'Tickets' : 'Percent'}: ${bad}.`);
+    numbers[k] = Number(fields.numbers[k]);
+  }
+  const row = await Remote.saveFeatures(userId, ev.key, want, numbers);
+  return { ok: true, row };
 }
 
 /* null = the team default, 0 = off */
@@ -1372,7 +1425,7 @@ async function sweepSectors(key, opts) {
   const before = await model();
   const ev = before.events[key];
   if (!ev || !ev.site) return { swept: 0 };
-  if (!(opts && opts.force) && !sweepMinutesOf(ev, before.team)) return { swept: 0, off: true };
+  if (!(opts && opts.force) && !sweepMinutesOf(ev, before.team, watchedKeys(before).has(key))) return { swept: 0, off: true };
 
   /* what every sector looked like before this sweep, as the team last saw it */
   const was = new Map();
@@ -1643,6 +1696,8 @@ async function saveLastSale(item, userId) {
     };
     if (it.listingId) row.listing_id = it.listingId;
     const sale = await withoutListingId(row, r => Remote.insertLastSale(r));
+    /* a new sale: a push to whoever ticked Last sale on its event (Features) */
+    if (sale) { try { await Alerts.lastSale(sale); } catch (e) { /* the sale is saved; the push is not vital */ } }
     return { sale, isNew: true };
   } catch (e) {
     if (/vg_last_sales|does not exist|schema cache|404/i.test(String(e && e.message))) {

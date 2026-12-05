@@ -64,6 +64,23 @@
       ]
     },
 
+    features: {
+      title: 'Features per event',
+      intro: 'Each person picks, on each event, what they want from it: ⋯ on the event → Features… (the popup), Features in the viagogo drawer\'s bar, or Features on the event\'s page in the app. A tick turns a feature on with no request, listing or open page needed. The work a tick causes (sweeping seats) is done by one PC for the whole team, and everyone sees its data; the alerts go only to the people who ticked. Requests work as before: a request still gets its sector scanned and its alerts.',
+      items: [
+        { name: 'Watch seats', text: 'A PC sweeps every on-sale sector of the event at its sweep pace — the event\'s own Sector sweep, else the team default (30 min) — on every site, eFinity and Posttick included. The map, the Sectors tab, the badges and the drawer\'s free-seat column fill in, and Sectors on sale and Scan failing have something to judge. The line under it says how many requests an hour the team\'s sweeps cost, per site. Sector sweep Off on the event wins: Sweep: Default turns it back on.' },
+        { name: 'Sectors on sale', text: 'Pushes you when a sector that had no free seat has some. Since 7.15.0 it comes only from the events where you ticked it (it went to the whole team before; at the switch it was ticked for everyone on the events that existed then).' },
+        { name: 'Scan failing', text: 'Pushes you when this event\'s scans keep failing, and when they work again. Whoever has an open request on the event still gets it without ticking.' },
+        { name: 'In my summary', text: 'One line for the event in your daily summary: sectors on sale, free seats and when it was last scanned. Needs Summary set to Daily (Notifications).' },
+        { name: 'Scan reminder', text: 'Each linked viagogo event with no stored scan in the last 3 hours goes on "Not scanned lately" (top of Events here, and on the app\'s Now), with one push when it turns stale. Open it on viagogo and the drawer scans it, as it always does. No new viagogo traffic: viagogo scans still happen only on an open page.' },
+        { name: 'Last sale', text: 'A push for each last sale read for the event ("just sold · E106 · 3 tickets · $82.24"). Left out of the last-sales scan by the team: Put it back.' },
+        { name: 'Estimated sales', def: '4 tickets', text: 'A push when a newly stored scan shows at least this many tickets gone since the stored scan before (listings gone plus tickets fewer on the ones that stayed), with what they were worth at the old prices.' },
+        { name: 'Cheapest moved', def: '10 %', text: 'A push when a newly stored scan shows a section\'s cheapest listing moved at least this much, down or up. Only against the same viewer\'s scan before (signed out against signed out, or signed in by the same person), because viagogo shows every signed-in seller their own prices. Sections that came or went don\'t count.' },
+        { name: 'A box\'s note', text: 'Greyed: the event lacks what the box needs (a ticket site, a viagogo link) — it can\'t be ticked until it has it. Not running: the event is over or cancelled (postponed keeps running), or the team switched the work off. Paused: you archived the event. Waiting: nothing scans the event yet — tick Watch seats, or add a request. Ticks are kept through all of it and run again when they can.' },
+        { name: 'Who sees your ticks', text: 'The team does: each box says who else has it on, and the event shows "Features: Watch seats — you, Ana · Last sale — Aldo". An event with any tick of yours is one of your events: on top of Events here, on the app\'s Now and in the phone\'s events list.' }
+      ]
+    },
+
     appearance: {
       title: 'Appearance',
       items: [
@@ -164,7 +181,12 @@
         { name: 'Back to OK', text: 'A request that was LOW is OK again, e.g. "🟢 #2 C TRIBINE ×12 OK — 4 options".' },
         { name: 'Does a warning repeat?', text: 'No. Each alert is sent when the status changes. A request that stays LOW only alerts again if its options drop further; one that stays unfillable does not alert again. Use Summary for a regular reminder of everything.' },
         { name: 'No longer fillable', text: 'A request that was OK or LOW became SPLIT or SHORT.' },
-        { name: 'Scan failing / working again', text: 'Sent once when an event\'s scans start failing, and once when they work again — never on every failed scan.' },
+        { name: 'Scan failing / working again', text: 'Sent once when an event\'s scans start failing, and once when they work again — never on every failed scan. It goes to whoever has an open request on the event, and to whoever ticked Scan failing in its Features.' },
+        { name: 'Sectors on sale', text: 'A sector that had no free seat has some. Only from the events where you ticked Sectors on sale in their Features.' },
+        { name: 'Last sale on viagogo', text: 'A ticket sold on viagogo, on an event where you ticked Last sale.' },
+        { name: 'Estimated sales', text: 'Tickets gone between two stored viagogo scans, on an event where you ticked Estimated sales, from the number you set there.' },
+        { name: 'Cheapest moved', text: 'A section\'s cheapest viagogo price moved, on an event where you ticked Cheapest moved, from the % you set there.' },
+        { name: 'Not scanned lately', text: 'A viagogo event you ticked Scan reminder on has no stored scan for 3 hours. Once per stale stretch.' },
         { name: 'New event on a site', text: 'The new-event check found an event that was not listed before.' },
         { name: 'No tickets yet', text: 'A ticket you bought still has no PDF (or a mobile transfer is not marked Received) 7 days before its event, and again 2 days before. It says Listed or Sold when some of them already are. Sent once at each step.' },
         { name: 'Reservation not confirmed', text: 'A reservation you marked on a listing is still not confirmed 48 hours later: check viagogo, then Confirm or Cancel it. Sent once.' },
@@ -172,7 +194,7 @@
         { name: 'Shared tickets sold', text: 'Tickets you bought with teammates (shared in the app: one pays, the tickets are split): a sale of them by anyone, anywhere (viagogo, StubHub, elsewhere, a confirmed reservation, or maybe sold) goes to every partner at once, the seller too. Once per sale, top priority, through mute and quiet hours, on the phone and on every PC (a pop-up that stays, alarm sound). It cannot be switched off. It says which listings still hold them: take yours down, and call the others.' },
         { name: 'Shared tickets: the double sale risk', text: 'A shared ticket that sold must come off every partner\'s listings. Each partner gets their own alarm; a partner\'s listing reads "Call Alex: it must come off Alex\'s viagogo listing", with no viagogo link. Any partner\'s PC that is on pushes it to all of them, so nobody waits for their own PC. Done (here or in the app) and Taken off are anyone\'s, for anyone\'s listing. A listing of yours holding shared tickets has a green Shared pill.' },
         { name: 'Your tickets\' alerts', text: 'These come only from a PC where you are signed in (your tickets are yours alone), except shared tickets, which any partner\'s PC sends to all of them. No tickets yet and Reservation not confirmed: every 10 minutes, held by quiet hours and mute until they end. Double sale risk: every 30 seconds, never held. Shared tickets sold: at once, never held.' },
-        { name: 'Summary', text: 'Every open request, one line each, grouped by event. Off, after each event\'s auto-check (that event\'s requests), or once a day at the time you pick (all events).' },
+        { name: 'Summary', text: 'Every open request, one line each, grouped by event. Off, after each event\'s auto-check (that event\'s requests), or once a day at the time you pick (all events). The daily one also gets a line for each event where you ticked In my summary.' },
         { name: 'Quiet hours', text: 'Between these times nothing is pushed to the phone. Desktop notifications still show. "Let Tickets available now through" keeps that one alert coming.' },
         { name: 'Mute (snooze)', text: 'The bell in the popup header, or the "mute 60" command, silences every alert — desktop and phone — for that long. Phone commands still answer. "unmute" ends it early.' },
         { name: 'Cooldown', def: '10 min', text: 'The same alert for the same request is not sent again within this many minutes. Stops a seat bouncing in and out of someone\'s cart from spamming you. 0 turns it off.' },
@@ -205,7 +227,7 @@
     }
   };
 
-  const order = ['account', 'requests', 'events', 'appearance', 'panels', 'scanning', 'money', 'market', 'notifications', 'phone', 'backup'];
+  const order = ['account', 'requests', 'events', 'features', 'appearance', 'panels', 'scanning', 'money', 'market', 'notifications', 'phone', 'backup'];
 
   SK.help = { sections, order };
 

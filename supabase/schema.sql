@@ -2128,7 +2128,9 @@ end $$;
 --   2. everyone's lots (and their tickets), listings, sales, the price list,
 --      last sales, stored scans and days, and alerts move onto it; so do each
 --      one's "archived" mark (profiles.settings.archivedEvents) and the team's
---      buy limit for the event (team_settings eventBuyLimits).
+--      buy limit for the event (team_settings eventBuyLimits). Each one's
+--      Features (event_features) move too: on both events, the ticks are put
+--      together and the lower number is kept.
 --   3. a sector that was one of the venue's section codes becomes the site
 --      event's sector with the same folded code (sector_of_text), else the
 --      one its text names, else none; the text is kept. A price whose sector
@@ -2190,6 +2192,22 @@ begin
   update public.vg_scans set event_key = p_into where event_key = p_from;
   update public.vg_scan_days set event_key = p_into where event_key = p_from;
   update public.alerts set event_key = p_into where event_key = p_from;
+  -- everyone's Features: one row each on the site event, the ticks put
+  -- together (a box ticked on either stays ticked) and the lower of each
+  -- number kept (a missing number counts as its default: 4 tickets, 10 %)
+  update public.event_features ei
+     set features = ei.features || coalesce((select jsonb_object_agg(x.k, true)
+                                               from jsonb_each(eo.features) x(k, v) where x.v = 'true'::jsonb), '{}'::jsonb),
+         numbers = ei.numbers || coalesce((select jsonb_object_agg(d.k, least(coalesce((ei.numbers ->> d.k)::int, d.dflt),
+                                                                              coalesce((eo.numbers ->> d.k)::int, d.dflt)))
+                                             from (values ('vgSalesMin', 4), ('vgPricePct', 10)) d(k, dflt)
+                                            where ei.numbers ? d.k or eo.numbers ? d.k), '{}'::jsonb)
+    from public.event_features eo
+   where eo.event_key = p_from and ei.event_key = p_into and ei.user_id = eo.user_id;
+  delete from public.event_features eo
+   where eo.event_key = p_from
+     and exists (select 1 from public.event_features ei where ei.event_key = p_into and ei.user_id = eo.user_id);
+  update public.event_features set event_key = p_into where event_key = p_from;
   -- now(): a PC's next pull (newer than what it has) brings them
   insert into public.sector_prices (event_key, sector_id, amount, currency, updated_by, updated_at)
   select p_into, x.sid, sp.amount, sp.currency, sp.updated_by, now()
@@ -2959,6 +2977,86 @@ do $$ begin
   end if;
 end $$;
 
+-- ------------------------------------------------------ features per event
+-- Each person's Features on an event (2026-12-05, docs/plans/event-features.md):
+-- the boxes they ticked and their numbers. A tick turns a feature on for that
+-- event with no request, listing or open page needed; the work it causes is
+-- done for the team, its alerts go only to the people who ticked. The whole
+-- team reads every row (a PC must know who watches what); each person writes
+-- only their own. A missing key = unticked, a missing number = its default.
+-- Rows go with their event (cascade) and move with it on Merge.
+--   features  { seats, sectorsOpen, scanFailing, inSummary, vgStale, lastSale,
+--               vgSales, vgPrice }: true / false (SK.features.FEATURES)
+--   numbers   { vgSalesMin: 1-999 tickets (default 4), vgPricePct: 1-100 % (default 10) }
+-- The run that creates the table ticks "Sectors on sale" for every member on
+-- every upcoming ticket-site event (that alert went to the whole team before);
+-- a later run finds the table there and ticks nothing, so an untick stays.
+do $$
+declare fresh boolean := to_regclass('public.event_features') is null;
+begin
+  create table if not exists public.event_features (
+    user_id    uuid not null references auth.users (id) on delete cascade,
+    event_key  text not null references public.events (key) on delete cascade,
+    features   jsonb not null default '{}'::jsonb,
+    numbers    jsonb not null default '{}'::jsonb,
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now(),
+    primary key (user_id, event_key)
+  );
+  if fresh then
+    insert into public.event_features (user_id, event_key, features)
+    select m.user_id, e.key, '{"sectorsOpen": true}'::jsonb
+      from public.members m cross join public.events e
+     where e.site is not null and e.status <> 'cancelled'
+       and (e.starts_on is null or e.starts_on >= current_date - 1)
+    on conflict do nothing;
+  end if;
+end $$;
+create index if not exists event_features_event on public.event_features (event_key);
+
+-- keeps the eight boxes (each true / false: anything else is dropped) and the
+-- two numbers (a whole number in range, else refused: bad_number); a null
+-- number goes back to its default. The key list is SK.features.FEATURES's
+-- (tests/db/schema.test.mjs checks they match).
+create or replace function public.check_event_features() returns trigger
+language plpgsql as $$
+declare k text; v jsonb; f jsonb := '{}'::jsonb; n jsonb := '{}'::jsonb; hi int; x numeric;
+begin
+  if jsonb_typeof(new.features) = 'object' then
+    for k, v in select * from jsonb_each(new.features) loop
+      if k = any(array['seats', 'sectorsOpen', 'scanFailing', 'inSummary', 'vgStale', 'lastSale', 'vgSales', 'vgPrice'])
+         and jsonb_typeof(v) = 'boolean' then
+        f := f || jsonb_build_object(k, v);
+      end if;
+    end loop;
+  end if;
+  if jsonb_typeof(new.numbers) = 'object' then
+    for k, v in select * from jsonb_each(new.numbers) loop
+      continue when k not in ('vgSalesMin', 'vgPricePct') or jsonb_typeof(v) = 'null';
+      hi := case k when 'vgSalesMin' then 999 else 100 end;
+      x := case when jsonb_typeof(v) = 'number' then (v #>> '{}')::numeric end;
+      if x is null or x <> trunc(x) or x < 1 or x > hi then
+        raise exception 'bad_number: % must be a whole number from 1 to %', k, hi;
+      end if;
+      n := n || jsonb_build_object(k, x::int);
+    end loop;
+  end if;
+  new.features := f;
+  new.numbers := n;
+  return new;
+end $$;
+
+-- the newest stored scan of each of these viagogo events (at most 200), for
+-- the PCs' "Not scanned lately" check (Features: Scan reminder). Asked as the
+-- caller: the team-read rule of vg_scans applies.
+create or replace function public.vg_scan_latest(p_ids text[])
+returns table (vg_event_id text, scanned_at timestamptz, user_id uuid, saved_by text)
+language sql stable as $$
+  select distinct on (s.vg_event_id) s.vg_event_id, s.scanned_at, s.user_id, s.saved_by
+    from public.vg_scans s
+   where s.vg_event_id = any(coalesce((p_ids)[1:200], '{}'::text[]))
+   order by s.vg_event_id, s.scanned_at desc $$;
+
 -- --------------------------------------------------------------- triggers
 drop trigger if exists tickets_check on public.tickets;
 create trigger tickets_check before insert or update on public.tickets
@@ -2996,10 +3094,14 @@ drop trigger if exists requests_num on public.requests;
 create trigger requests_num before insert on public.requests
   for each row execute function public.assign_request_num();
 
+drop trigger if exists event_features_check on public.event_features;
+create trigger event_features_check before insert or update on public.event_features
+  for each row execute function public.check_event_features();
+
 do $$
 declare t text;
 begin
-  foreach t in array array['team_settings', 'profiles', 'events', 'requests', 'request_state', 'event_health', 'catalog', 'leases', 'listings', 'sales', 'fx_rates', 'buy_accounts', 'purchases', 'sector_prices', 'vg_last_sales', 'tickets', 'listing_tickets', 'deposits', 'deposit_sales', 'reservations', 'shares', 'venues', 'handovers', 'transfers'] loop
+  foreach t in array array['team_settings', 'profiles', 'events', 'requests', 'request_state', 'event_health', 'catalog', 'leases', 'listings', 'sales', 'fx_rates', 'buy_accounts', 'purchases', 'sector_prices', 'vg_last_sales', 'tickets', 'listing_tickets', 'deposits', 'deposit_sales', 'reservations', 'shares', 'venues', 'handovers', 'transfers', 'event_features'] loop
     execute format('drop trigger if exists touch on public.%I', t);
     execute format('create trigger touch before update on public.%I for each row execute function public.touch_updated_at()', t);
   end loop;
@@ -3079,6 +3181,8 @@ returns jsonb language sql stable as $$
     'heldSales', (select concat(max(updated_at), '|', round(coalesce(sum(banked_all), 0), 2), '|', count(*)) from public.held_sales),
     -- transfer (phase 2): offers you made, and the ones made to you
     'transfers', (select concat(max(updated_at), '|', count(*)) from public.transfer_offers),
+    -- features per event (2026-12-05): everyone's ticks, read by the team
+    'eventFeatures', (select concat(max(updated_at), '|', count(*)) from public.event_features),
     'alerts',   (select coalesce(max(id), 0) from public.alerts where user_id = auth.uid())
   )
 $$;
@@ -3192,6 +3296,16 @@ drop policy if exists transfers_read on public.transfers;
 create policy transfers_read on public.transfers for select to authenticated
   using (public.is_member() and (user_id = auth.uid() or to_user = auth.uid()));
 
+-- features per event: every member reads every row (a PC must know who
+-- watches what); each person writes only their own
+alter table public.event_features enable row level security;
+drop policy if exists members_read on public.event_features;
+drop policy if exists own_rows on public.event_features;
+create policy members_read on public.event_features for select to authenticated using ((select public.is_member()));
+create policy own_rows on public.event_features for all to authenticated
+  using (public.is_member() and user_id = auth.uid())
+  with check (public.is_member() and user_id = auth.uid());
+
 -- viagogo stored scans (each person's own before 2026-12-01) and their daily
 -- records: the whole team reads them; nobody writes them straight (no policy
 -- for it, and the grants below take the right away): only save_vg_scan,
@@ -3258,6 +3372,8 @@ grant execute on function public.offer_transfer(text, text, uuid, text[], int), 
   public.decline_transfer(text), public.accept_transfer(text, text, text), public.holds_file(text),
   public.file_in_use(text[]) to authenticated;
 revoke execute on function public.transfer_check(text, text[], int) from authenticated, anon, public;
+-- features per event: the check of a row, and the newest stored scan per viagogo event
+grant execute on function public.check_event_features(), public.vg_scan_latest(text[]) to authenticated;
 
 -- ------------------------------------------------------------ the team
 -- Who is on the team lives in supabase/team.sql, kept off GitHub because it

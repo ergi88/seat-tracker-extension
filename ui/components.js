@@ -1509,6 +1509,100 @@
     return box;
   }
 
+  /* ---------------- features per event (core/features.js) ----------- */
+
+  /* Your Features on one event, the checklist the popup (⋯ → Features…) and
+   * the viagogo drawer (Features in its bar) open: eight boxes in two groups,
+   * each with its state, who else has it on, its number (editable while
+   * ticked) and a fix. It saves on each change, as Settings does.
+   * o: { event: the state's event (with .features), host: where help opens,
+   *      onClose(), onFix(fix, event): 'addSite' | 'addViagogo' (the page's
+   *      own flows; without it those two show no button) } */
+  const FIX_LABEL = { addSite: 'Add ticket-site link', addViagogo: 'Edit event', sweepDefault: 'Sweep: Default', putBack: 'Put it back' };
+  function featuresForm(ctx, o) {
+    const F = SK.features;
+    const ev = o.event;
+    const view = ev.features || { mine: {}, numbers: F.normalize({}).numbers, others: {} };
+    const box = el('div', 'features-form');
+    const head = el('div', 'ff-head');
+    const name = (ev.info && ev.info.name) || ev.title || ev.key;
+    head.append(el('strong', null, `Your features on [${ev.num}] ${name}`), el('span', 'spacer'));
+    if (o.host !== false) head.append(helpButton('features', o.host || document.body));
+    if (o.onClose) head.append(button('Close', 'mini ghost', o.onClose));
+    box.append(head);
+    box.append(el('p', 'note', 'A tick turns a feature on for this event with no request needed. The work runs for the whole team; the alerts come only to the people who ticked.'));
+
+    let chain = Promise.resolve();
+    const save = (features, numbers) => {
+      chain = chain.then(async () => {
+        try {
+          await send('saveFeatures', { eventKey: ev.key, features: features || null, numbers: numbers || null });
+        } catch (e) {
+          if (ctx.notice) ctx.notice(e.message, true);
+        }
+        if (ctx.refresh) await ctx.refresh(true);
+      });
+      return chain;
+    };
+    const fix = (kind, btn) => busy(btn, async () => {
+      if (kind === 'sweepDefault') {
+        await send('sweepDefault', { key: ev.key });
+        if (ctx.notice) ctx.notice('Sector sweep back to the team default.');
+      } else if (kind === 'putBack') {
+        await send('lastSalePutBack', { key: ev.key });
+        if (ctx.notice) ctx.notice('Back on the last-sales scan.');
+      } else if (o.onFix) {
+        return o.onFix(kind, ev);
+      }
+      if (ctx.refresh) await ctx.refresh(true);
+    }, ctx);
+
+    for (const g of F.GROUPS) {
+      box.append(el('div', 'ff-group', g.label));
+      for (const f of F.FEATURES.filter(x => x.group === g.key)) {
+        const s = view.mine[f.key] || { ticked: false, state: 'cannot', text: '', fix: null };
+        const row = el('div', `ff-row ff-${s.state}${s.ticked ? ' on' : ''}`);
+        const line = el('div', 'ff-line');
+        const cb = checkbox(f.label, s.ticked, v => save({ [f.key]: v }));
+        cb.title = f.help;
+        /* a box that can't run here can't be ticked; one already ticked can be unticked */
+        if (s.state === 'cannot' && !s.ticked) cb.querySelector('input').disabled = true;
+        line.append(cb);
+        if (f.number) {
+          const n = numberInput(view.numbers[f.number.key], f.number.min, v => {
+            const bad = F.numberError(f.number.key, v);
+            if (bad) { if (ctx.notice) ctx.notice(`${f.label}: ${bad}.`, true); return; }
+            save(null, { [f.number.key]: Number(v) });
+          });
+          n.max = String(f.number.max);
+          n.className = 'ff-num';
+          n.disabled = !s.ticked;
+          n.title = s.ticked ? `${f.label}: ${f.number.min}–${f.number.max} ${f.number.unit}` : 'Tick the box to change it';
+          line.append(el('span', 'ff-num-label', f.number.label), n, el('span', 'ff-unit', f.number.unit));
+        }
+        row.append(line);
+        const notes = el('div', 'ff-notes');
+        if (s.text) notes.append(el('span', 'ff-state', s.text));
+        if (s.fix && FIX_LABEL[s.fix] && (o.onFix || (s.fix !== 'addSite' && s.fix !== 'addViagogo'))) {
+          const b = button(FIX_LABEL[s.fix], 'mini', () => fix(s.fix, b));
+          notes.append(b);
+        }
+        const others = (view.others || {})[f.key];
+        if (others && others.length) notes.append(el('span', 'ff-others', `also on for ${others.join(', ')}`));
+        if (f.key === 'seats' && ctx.state && ctx.state.sweepLoad) notes.append(el('span', 'ff-load', ctx.state.sweepLoad.text));
+        if (notes.childNodes.length) row.append(notes);
+        box.append(row);
+      }
+    }
+    return box;
+  }
+
+  /* the event's "Features: Watch seats — you, Ana · Last sale — Aldo" line, or null */
+  function featuresLine(ev) {
+    const who = ev && ev.features && ev.features.who;
+    return who ? el('div', 'event-features', who) : null;
+  }
+
   /* every time zone this browser knows, once per page, for the venue form */
   function zoneList() {
     const id = 'sk-tz-list';
@@ -2091,6 +2185,6 @@
     helpButton, openHelp, priceChips, fieldBox, sectorPicker, requestCard, requestList, addForm, sectorCard, sectorLabel, sectorHintText,
     listingCard, listingGroups, forgetListingsButton, listingTotals, listingStateHint, trackToggle, sortRequests, sortListings,
     stagePill, stageCounts, vitalBanner,
-    linkChips, venuePicker, venueForm, eventForm
+    linkChips, venuePicker, venueForm, eventForm, featuresForm, featuresLine
   };
 })(globalThis);

@@ -39,9 +39,11 @@ A request belongs to one person, and so does every alert about it.
 | Notification | Goes to |
 |---|---|
 | Tickets available now · Running low · Back to OK · No longer fillable | the person who owns that request |
-| Scan failing · Scan working again | everyone with an open request in that event |
+| Scan failing · Scan working again | everyone with an open request in that event, and whoever ticked **Scan failing** on it |
 | New event on a site | everyone on the team |
-| Summary | each person, with their own requests only |
+| A sector with no seats now has some | whoever ticked **Sectors on sale** on that event |
+| Last sale on viagogo · Estimated sales · Cheapest moved · Not scanned lately | whoever ticked that box on the event (see below) |
+| Summary | each person, with their own requests, and the events where they ticked **In my summary** |
 | No tickets yet · Reservation not confirmed | the person who bought those tickets |
 | Double sale risk | the person who bought those tickets, and everyone they are **shared** with |
 | Shared tickets sold | everyone in that share, the seller too |
@@ -70,6 +72,13 @@ for one and 6 for the other are two questions about the same scan, never a reque
 
 **Other people's requests are invisible to you** — not in your popup, your alerts or your summaries.
 The only thing you see is that an event still has someone's open requests, so you don't delete it.
+
+**Features per event.** Each person ticks per event what they want from it (⋯ → **Features…** in the
+popup, **Features** in the viagogo drawer, the **Features** chip in the app; see
+[the README](README.md#features-per-event)). A box only sends while it is **running** on that event
+for that person: not over or cancelled, not archived by them, the event scanned (a request on it, or
+someone's Watch seats) for the seat ones, and a viagogo link for the viagogo ones. The work runs for the
+whole team; the pushes go only to the people who ticked.
 
 ---
 
@@ -133,7 +142,11 @@ notification, their mute and their quiet hours all apply.
 | **Scan failing** | an event's scans start failing, then every 15 min until stopped | on | on | 4 | seat map | Open map · Scan again (**Stop** on a reminder) |
 | **Scan working again** | a failing event scans fine again | on | on | 3 | seat map | Open map · Scan again |
 | **New event on a site** | the new-event check finds an unseen event | on | on | 4 | the event | — |
-| **A sector with no seats now has some** | a sweep finds a sector that was empty and is on sale, and nobody has a request in it | on | on | 5 (max) | the event | — |
+| **A sector with no seats now has some** | a sweep finds a sector that was empty and is on sale, and nobody has a request in it; to whoever ticked Sectors on sale | on | on | 5 (max) | the event | — |
+| **Last sale on viagogo** | a new last sale is saved for an event you ticked Last sale on | on | on | 3 | the viagogo event | Open on viagogo |
+| **Estimated sales** | a newly stored scan shows your number of tickets or more gone since the scan before | on | on | 4 | the viagogo event | Open on viagogo |
+| **Cheapest moved** | a newly stored scan shows a section's cheapest moved your percent or more, against the same viewer's scan before | on | on | 3 | the viagogo event | Open on viagogo |
+| **Not scanned lately** | a viagogo event you set a Scan reminder on has no stored scan in 3 hours: once per stale stretch | on | on | 2 | the viagogo event | Open on viagogo |
 | **Message from a teammate** | a teammate typed one and pressed send | on | on | 4 | the event, when the message is about one | — |
 | **No tickets yet** | a ticket you bought still has no PDF (or a mobile transfer is not received) 7 days, and again 2 days, before its event | on | on | 4 | — | — |
 | **Reservation not confirmed** | a reservation you marked is still not confirmed 48 hours later | on | on | 4 | the listing | Viagogo listing (phone) |
@@ -213,8 +226,9 @@ S104 (TRIBUNA S104) · 412 free · longest block 14
 No request is watching it yet.
 ```
 
-It goes to **the whole team**, like New event: the sector belongs to nobody's request, which is the
-point of it.
+It goes to **whoever ticked Sectors on sale on the event** (its Features). Until 7.15.0 it went to the
+whole team; the database run that added Features ticked the box for every member on every upcoming
+ticket-site event, so nobody lost it on the events of that day. New events start unticked.
 
 **What does not fire it:**
 
@@ -304,6 +318,8 @@ confirm"*. If the next scan is fine again, nothing is sent. See the [timelines](
 
 **When:** a scan of an event fails — the site is down, returns an error, you are logged out of
 eBileta, or nothing at all could be read — **and the previous scan of that event worked**.
+
+**To:** everyone with an open request in the event, and whoever ticked **Scan failing** on it.
 
 ```
 Scan failing
@@ -481,9 +497,64 @@ Take yours down now, and call Ana to take theirs down.
 - **Viagogo listing** on the phone opens yours when exactly one viagogo listing of yours still holds them.
 - Then the double sale risk carries on, every minute, until every listing is clear.
 
+### Last sale on viagogo
+
+**When:** a last sale (viagogo's "just sold", read by the scan or a sell page) is saved for an event
+where you ticked **Last sale**. Once per sale per person, whichever PC saved it (claimed in
+`handled_commands` as `once:lastsale:<sale>:<you>`).
+
+```
+Just sold · E106
+[12] Albania vs Serbia · just sold · E106 · 3 tickets · $82.24 ($27.41 each)
+```
+
+Not running when every viagogo event the event links is left out of the last-sales scan (the box
+says so, with **Put it back**).
+
+### Estimated sales
+
+**When:** a PC stores a new scan of the event's viagogo page (Save scan, or scanning and storing by
+itself) and, against the stored scan before it, about **your number** of tickets or more are gone
+(**from 4 tickets** by default, 1–999). Gone is listings that went or got smaller: an estimate, not
+sales viagogo confirmed.
+
+```
+~7 tickets gone on viagogo
+[12] Albania vs Serbia · ~7 tickets gone since 14:05 (≈$540)
+```
+
+### Cheapest moved
+
+**When:** a newly stored scan shows a section's cheapest listing **your percent** or more cheaper or
+dearer (**from 10 %** by default, 1–100) than in the stored scan before it, **by the same viewer**
+(signed in or not, and the same person): two viewers see different prices.
+
+```
+Cheapest moved · E106, W101
+[12] Albania vs Serbia · cheapest moved: E106 $80 → $64 (−20%), W101 $40 → $46 (+15%)
+```
+
+The PC that stored the scan sends both, once.
+
+### Not scanned lately
+
+**When:** an event where you set a **Scan reminder** links a viagogo event with no stored scan in 3
+hours (or none at all). Once per stale stretch per person (`once:stale:<you>:<viagogo id>:<newest
+stored>`): a new stored scan starts a new stretch. Every PC checks every 10 minutes; the popup's
+**Not scanned lately** box and the app's Now list the same rows until someone stores one.
+
+```
+Not scanned lately
+[12] Albania vs Serbia · viagogo not scanned for 3 h · open it to scan
+```
+
+Opening it on a PC whose drawer scans by itself stores a scan if nobody stored one in the hour.
+
 ### Summary
 
-Every open request, grouped by event.
+Every open request, grouped by event. With **Once a day**, the events where you ticked **In my
+summary** get a line too: `[12] Albania vs Serbia · 4 sectors on sale · 1,240 free · scanned 09:12`
+(under the event's name when it also has requests of yours).
 
 | Summary setting | When |
 |---|---|

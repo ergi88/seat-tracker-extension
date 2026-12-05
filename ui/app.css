@@ -583,3 +583,20 @@
 .sk-app .note.warn { color: var(--low); }
 .sk-app .picker-list li.new .code { color: var(--accent); }
 .sk-app .ev-form textarea, .sk-app .venue-form textarea { width: 100%; resize: vertical; }
+
+/* features per event (ui/components.js featuresForm, featuresLine; core/features.js) */
+.sk-app .features-form { border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; margin: 4px 0; display: grid; gap: 3px; }
+.sk-app .features-form > .note { margin: 0 0 2px; }
+.sk-app .ff-head { display: flex; align-items: center; gap: 6px; }
+.sk-app .ff-group { font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; margin-top: 4px; }
+.sk-app .ff-row { padding: 2px 0 3px; border-bottom: 1px solid var(--line); }
+.sk-app .ff-row:last-child { border-bottom: 0; }
+.sk-app .ff-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.sk-app .ff-num { width: 58px; font-size: 12px; padding: 1px 4px; }
+.sk-app .ff-num-label, .sk-app .ff-unit { font-size: 11.5px; color: var(--muted); }
+.sk-app .ff-notes { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 1px 0 0 22px; font-size: 11px; color: var(--muted); }
+.sk-app .ff-cannot .check { opacity: .55; }
+.sk-app .ff-row.on.ff-ended .ff-state, .sk-app .ff-row.on.ff-teamOff .ff-state, .sk-app .ff-row.on.ff-cannot .ff-state { color: var(--low); }
+.sk-app .ff-row.on.ff-paused .ff-state, .sk-app .ff-row.on.ff-waiting .ff-state { color: var(--ink); }
+.sk-app .ff-load { flex-basis: 100%; }
+.sk-app .event-features { font-size: 11px; color: var(--muted); margin-top: 2px; }

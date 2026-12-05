@@ -517,8 +517,15 @@ test('scanSummary: what changed since the stored scan before it, gone and fewer 
   assert.deepEqual(d.more, { listings: 1, tickets: 2 });
   assert.equal(d.up, 1);
   assert.equal(d.down, 1);
-  assert.deepEqual(d.sections, { 10: { gone: [1, 4, 80], less: [0, 0, 0], added: [1, 3] }, 11: { gone: [0, 0, 0], less: [1, 2, 80], added: [0, 0] } },
-    'only sections where something went or came');
+  assert.deepEqual(d.sections, {
+    10: { gone: [1, 4, 80], less: [0, 0, 0], added: [1, 3], min: [20, 22] },
+    11: { gone: [0, 0, 0], less: [1, 2, 80], added: [0, 0], min: [40, 40] },
+    12: { gone: [0, 0, 0], less: [0, 0, 0], added: [0, 0], min: [60, 58] }
+  }, 'what went or came per section, and each section\'s cheapest before and now');
+  const fresh = M.scanSummary(sn(AFTER().concat(row('8', '13', 'W301', 70, false, q(1, 2))), B0 + H), prev).delta.sections;
+  assert.deepEqual(fresh['13'], { gone: [0, 0, 0], less: [0, 0, 0], added: [1, 2] }, 'a section that came has no cheapest before: no min');
+  const went = M.scanSummary(sn(AFTER().filter(r => r.zone !== '12' && r.sprite !== '12'), B0 + H), prev).delta.sections;
+  assert.equal(went['12'].min, undefined, 'nor one that went');
   assert.equal(M.scanSummary(sn(AFTER(), B0 + H), sn(BEFORE().map(r => Object.assign(r, { anon: true, id: 'x' + r.id })), B0)).delta, null,
     'a stored scan of another kind (signed out) is no base');
   assert.equal(M.scanSummary(sn(AFTER(), B0 + H), Object.assign(sn(BEFORE(), B0), { rows: null })).delta, null, 'nor one without its rows');

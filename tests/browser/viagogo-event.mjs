@@ -197,7 +197,13 @@ const STUB = `(() => {
           return setTimeout(() => cb({ ok: true, data }), 10);
         }
         if (msg.type === 'notifyTeam') { (window.__sent = window.__sent || []).push(msg); return setTimeout(() => cb({ ok: true, data: { sent: [{ userId: 'u2', name: 'Ana Krasniqi' }] } }), 10); }
-        const cmp = () => { try { return JSON.parse(localStorage.getItem('__compares') || '{}'); } catch (e) { return {}; } };
+        /* Features per event: what the worker stores, so the next state shows it */
+        if (msg.type === 'saveFeatures') {
+          (window.__feat = window.__feat || []).push(msg);
+          localStorage.setItem('__ticks', JSON.stringify(Object.assign(JSON.parse(localStorage.getItem('__ticks') || '{}'), msg.features || {})));
+          return setTimeout(() => cb({ ok: true, data: { saved: true } }), 10);
+        }
+        const cmp =() => { try { return JSON.parse(localStorage.getItem('__compares') || '{}'); } catch (e) { return {}; } };
         /* the last-sales scan: this event is not in it until Scan is pressed */
         if (msg.type === 'setLastSaleEvent') {
           const list = JSON.parse(localStorage.getItem('__lsw') || '[]').filter(e => e.vgEventId !== msg.vgEventId);
@@ -265,7 +271,14 @@ const STUB = `(() => {
             cats: {}, currency: '', autoMin: null, autoEvery: 5, lastScanAt: 0, lastScanBy: '', scanner: '', health: null, url: '', viagogo: null,
             links: JSON.parse(localStorage.getItem('__links') || '[]'), kind: 'football', status: 'scheduled',
             sectors: [sec('1601', 'E101', 58, 1045), sec('1602', 'N102', 440, 545), sec('1603', 'E106', 331, 1045)].concat(JSON.parse(localStorage.getItem('__extraSectors') || '[]')) };
-          const listing = { price: 50, payout: 270, tickets: 6, currency: 'USD', recommended: null, seenAt: Date.now() };
+          /* your Features on it, in the shape the worker's viewOf sends (core/features.js) */
+          const F = SK.features, ticks = JSON.parse(localStorage.getItem('__ticks') || '{}');
+          const mine = {};
+          for (const f of F.FEATURES) mine[f.key] = Object.assign({ ticked: !!ticks[f.key] },
+            F.stateOf(f.key, { ev: { key: ev.key, site: 'ebileta', status: 'scheduled', links: ev.links, extra: {} }, team: {}, scanned: true, summaryDaily: true, now: Date.now() }));
+          ev.features = { mine, numbers: { vgSalesMin: 4, vgPricePct: 10 }, others: {}, scanned: true,
+            who: F.whoLine([{ userId: 'me', eventKey: ev.key, features: ticks }], ev, null, 'me'), any: Object.values(ticks).some(Boolean) };
+          const listing ={ price: 50, payout: 270, tickets: 6, currency: 'USD', recommended: null, seenAt: Date.now() };
           const money = Object.assign(SK.profit.profitOf(listing, { amount: 1500, currency: 'ALL' }, { USD: 83.36 }), { rateDay: '2026-09-17', manualRates: [], listing });
           cb({ ok: true, data: {
             auth: { signedIn: !localStorage.getItem('__signedOut'), email: 'you@example.com', userId: 'me' }, settings: SK.settings.normalize({
@@ -301,7 +314,7 @@ const STUB = `(() => {
   };
 })();`;
 
-const FILES = ['core/util.js', 'core/events.js', 'core/rules.js', 'core/registry.js', 'core/settings.js', 'core/profit.js', 'core/help.js',
+const FILES = ['core/util.js', 'core/events.js', 'core/features.js', 'core/rules.js', 'core/registry.js', 'core/settings.js', 'core/profit.js', 'core/help.js',
   'sites/ebileta.js', 'sites/efinity.js', 'sites/posttick.js', 'core/viagogo.js', 'core/market.js', 'core/team.js', 'core/face.js', 'core/lastsales.js', 'ui/components.js',
   'ui/lastsalewatch.js', 'content/sites/viagogo-event.js'];
 /* like a content script at document_idle: after the page's own scripts, on every load */
@@ -866,7 +879,31 @@ const tableRows = t => t.eval(`[...${D}.querySelectorAll('.dr-table tr.sec')].ma
     await until(async () => /Scanned: 22 listings/.test(await noticeText(t)), 60000);
     const outTitle = await t.eval(`[...${D}.querySelectorAll('button')].find(x => x.textContent === 'Save scan').title`);
     expect((await buttonState(t, /^Save scan$/)).disabled && /Sign in to Seat Tracker/.test(outTitle), 'signed out of Seat Tracker: Save scan is off', outTitle);
+    expect(!(await buttonState(t, /^Features/)), 'and no Features in the bar: the page belongs to no event of yours', await buttonState(t, /^Features/));
     await t.eval(`localStorage.removeItem('__signedOut'); true`);
+
+    console.log('\n== Features on the event this page belongs to (core/features.js)');
+    await t.eval(`localStorage.setItem('__links', ${JSON.stringify(JSON.stringify([{ market: 'viagogo', id: '161613516', url: 'https://www.viagogo.com' + EVENT_PATH }]))}); true`);
+    await t.go(url(1));
+    await openDrawer(t);
+    const featBtn = await until(() => buttonState(t, /^Features/), 4000);
+    expect(!!featBtn && featBtn.text === 'Features' && !featBtn.disabled, 'the page belongs to #1: Features sits in the bar', featBtn);
+    await clickButton(t, /^Features$/);
+    const drForm = () => t.eval(`(() => { const f = ${D}.querySelector('.dr-features .features-form'); if (!f) return null;
+      return { head: f.querySelector('.ff-head strong').textContent, rows: [...f.querySelectorAll('.ff-row')].map(r => ({ label: r.querySelector('label').textContent.trim(),
+        on: r.querySelector('input[type=checkbox]').checked, disabled: r.querySelector('input[type=checkbox]').disabled })) }; })()`);
+    const featForm = await until(drForm, 3000);
+    expect(!!featForm && featForm.head === 'Your features on [1] Shqiperi - Bjellorusi' && featForm.rows.length === 8 && featForm.rows.every(r => !r.disabled && !r.on),
+      'Features opens your checklist for the event, every box free to tick', featForm);
+    expect(!!(await buttonState(t, /^Features ✓$/)), 'and the button shows it is open');
+    await t.eval(`(() => { const r = [...${D}.querySelectorAll('.dr-features .ff-row')].find(x => x.querySelector('label').textContent.trim() === 'Scan reminder'); r.querySelector('input[type=checkbox]').click(); return true; })()`);
+    const featSent = await until(() => t.eval('(window.__feat || []).slice(-1)[0] || null'), 3000);
+    expect(!!featSent && featSent.eventKey === 'ebileta:2153' && featSent.features && featSent.features.vgStale === true, 'ticking Scan reminder saves it for that event', featSent);
+    const featTicked = await until(async () => { const f = await drForm(); const r = f && f.rows.find(x => x.label === 'Scan reminder'); return r && r.on ? f : null; }, 4000);
+    expect(!!featTicked, 'the checklist redraws with the tick, still open');
+    await clickButton(t, /^Features ✓$/);
+    expect(!!(await until(async () => !(await drForm()), 2000)), 'Features ✓ closes it');
+    await t.eval(`localStorage.removeItem('__links'); localStorage.removeItem('__ticks'); true`);
 
     console.log('\n== scanning and storing by themselves, once an hour for the team');
     const scanningNow = async () => /^Scanning/.test(await sub(t));

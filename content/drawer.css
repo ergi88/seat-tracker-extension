@@ -985,3 +985,6 @@
   background: var(--soft, transparent);
   border-bottom: 1px solid var(--line);
 }
+/* Features in the bar: your checklist for the event (ui/components.js featuresForm) */
+.dr-features { flex: none; margin: 0 14px 6px; max-height: 50vh; overflow: auto; font-size: 12px; }
+.dr-features .features-form { margin: 0; background: var(--panel, #fff); }

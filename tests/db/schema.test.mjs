@@ -10,6 +10,8 @@
  * views, banked() for the teammate, save_handover / drop_handover, the lock;
  * phase 2, transfer: offer / cancel / decline / accept_transfer, the whole lot
  * and part of one, the refusals, the PDFs the new owner may move, file_in_use),
+ * features per event (2026-12-05: event_features, its check and switch-over,
+ * who reads and writes, Merge, Delete event, vg_scan_latest),
  * and that the file is safe to run again.
  *
  *   npm install --prefix ~/.cache/seat-tracker-tests @electric-sql/pglite   (once)
@@ -1340,6 +1342,81 @@ await offer(A, 'tr6', 'pt6', B, [], 1);
 const ssT = async who => (await as(who, 'select public.sync_status() s')).rows[0].s.transfers;
 ok(/\|1$/.test(await ssT(A)) && /\|1$/.test(await ssT(B)) && /\|0$/.test(await ssT(C)), 'sync status counts the offers you made and the ones made to you');
 await as(A, `select public.cancel_transfer('tr6')`);
+
+console.log('\n== features per event (2026-12-05): each one\'s ticks, read by the team');
+await addEvent(A, { key: 'ebileta:6001', site: 'ebileta', site_id: '6001', title: 'SHQIPERI - SERBI' });                     // upcoming, no day known
+await addEvent(A, { key: 'ebileta:6002', site: 'ebileta', site_id: '6002', title: 'OLD ONE', starts_on: '2020-01-01' });     // long over
+await addEvent(A, { key: 'ebileta:6003', site: 'ebileta', site_id: '6003', title: 'CALLED OFF', status: 'cancelled' });
+await addEvent(A, { key: 'ev:60', title: 'Hand-made', venue_id: 'kongreseve', starts_on: '2027-12-01', kind: 'other' });
+/* the switch-over: the run that creates the table, with the team already on the list (as the release's run) */
+await db.exec('drop table public.event_features cascade');
+await db.exec(SCHEMA);
+const ticksOn = async key => (await db.query(`select user_id, features from public.event_features where event_key = $1 order by user_id`, [key])).rows;
+const t6001 = await ticksOn('ebileta:6001');
+ok(t6001.length === 3 && t6001.every(r => JSON.stringify(r.features) === '{"sectorsOpen":true}'),
+  'the run that creates the table ticks "Sectors on sale" for every member on an upcoming ticket-site event', t6001);
+ok((await ticksOn('ebileta:6002')).length === 0 && (await ticksOn('ebileta:6003')).length === 0 && (await ticksOn('ev:60')).length === 0,
+  'but not on one that is over, cancelled or hand-made');
+await as(A, `update public.event_features set features = '{"sectorsOpen": false}' where event_key = 'ebileta:6001' and user_id = $1`, [A]);
+await db.exec(SCHEMA);
+ok((await db.query(`select features from public.event_features where event_key = 'ebileta:6001' and user_id = $1`, [A])).rows[0].features.sectorsOpen === false,
+  'running schema.sql again ticks nothing: an untick stays');
+
+/* the check: the eight keys, true / false; the numbers in range */
+const putF = (who, key, features, numbers) => as(who, `insert into public.event_features (user_id, event_key, features, numbers) values ($1, $2, $3::jsonb, $4::jsonb)
+  on conflict (user_id, event_key) do update set features = excluded.features, numbers = excluded.numbers returning features, numbers`,
+  [who, key, JSON.stringify(features), JSON.stringify(numbers || {})]).then(r => r.rows[0]);
+const fA = await putF(A, 'ebileta:6001', { seats: true, lastSale: true, vgSales: 'yes', bogus: true, scanFailing: false }, { vgSalesMin: 7, other: 3, vgPricePct: null });
+ok(Object.keys(fA.features).sort().join() === 'lastSale,scanFailing,seats' && fA.features.seats === true && fA.features.lastSale === true
+  && fA.features.scanFailing === false && JSON.stringify(fA.numbers) === '{"vgSalesMin":7}',
+  'only the eight keys, each true or false, and the two numbers are kept (a null number goes back to its default)', fA);
+ok(/bad_number/.test(await err(putF(A, 'ebileta:6001', {}, { vgPricePct: 101 }))) && /bad_number/.test(await err(putF(A, 'ebileta:6001', {}, { vgSalesMin: 2.5 })))
+  && /bad_number/.test(await err(putF(A, 'ebileta:6001', {}, { vgSalesMin: '4' }))) && /bad_number/.test(await err(putF(A, 'ebileta:6001', {}, { vgSalesMin: 0 }))),
+  'a number out of range, not whole or not a number is refused: bad_number');
+const SKF = (await import(pathToFileURL(path.join(EXT, 'core/features.js')).href)).default.features;
+const trigKeys = /array\['seats'[^\]]*\]/.exec(SCHEMA)[0].match(/'([a-zA-Z]+)'/g).map(s => s.slice(1, -1));
+ok(JSON.stringify(trigKeys) === JSON.stringify(SKF.KEYS), 'the trigger keeps the same keys as core/features.js FEATURES', { trigKeys, keys: SKF.KEYS });
+ok(JSON.stringify(Object.fromEntries(Object.entries(SKF.NUMBERS).map(([k, d]) => [k, [d.min, d.max]]))) === '{"vgSalesMin":[1,999],"vgPricePct":[1,100]}'
+  && /'vgSalesMin' then 999 else 100/.test(SCHEMA), 'and the same number limits');
+
+/* who reads and writes */
+ok((await as(B, `select features from public.event_features where user_id = $1 and event_key = 'ebileta:6001'`, [A])).rows[0].features.seats === true,
+  'a teammate reads someone else\'s ticks');
+ok(/row-level security/.test(await fails(B, `insert into public.event_features (user_id, event_key) values ($1, 'ev:60')`, [A])), 'but cannot add a row for them');
+await as(B, `update public.event_features set features = '{}' where user_id = $1`, [A]);
+await as(B, `delete from public.event_features where user_id = $1`, [A]);
+ok((await db.query(`select features from public.event_features where user_id = $1 and event_key = 'ebileta:6001'`, [A])).rows[0].features.seats === true,
+  'nor change or delete theirs');
+ok((await as(X, 'select * from public.event_features')).rows.length === 0, 'a stranger reads none');
+ok(/\|\d+$/.test((await as(A, 'select public.sync_status() s')).rows[0].s.eventFeatures), 'sync status counts them');
+
+/* Merge: the ticks are put together, the lower number kept */
+await addEvent(B, { key: 'ev:61', title: 'Albania vs Andorra', venue_id: 'air-albania', starts_on: '2027-12-12', kind: 'football' });
+await addEvent(A, { key: 'ebileta:6004', site: 'ebileta', site_id: '6004', title: 'SHQIPERI - ANDORRA' });
+await putF(A, 'ev:61', { seats: true, vgSales: true }, { vgSalesMin: 6 });
+await putF(A, 'ebileta:6004', { seats: false, lastSale: true }, { vgSalesMin: 9, vgPricePct: 20 });
+await putF(B, 'ev:61', { vgPrice: true }, { vgPricePct: 15 });
+ok((await merge(A, 'ev:61', 'ebileta:6004')).merged === true, 'merged');
+const fm = Object.fromEntries((await db.query(`select user_id, features, numbers from public.event_features where event_key in ('ev:61', 'ebileta:6004')`)).rows
+  .map(r => [r.user_id === A ? 'A' : 'B', r]));
+ok(Object.keys(fm).length === 2 && fm.A.features.seats === true && fm.A.features.lastSale === true && fm.A.features.vgSales === true
+  && fm.A.numbers.vgSalesMin === 6 && fm.A.numbers.vgPricePct === 10,
+  'two rows of one person become one: a box ticked on either stays ticked, each number the lower (a missing one counts as its default)', fm.A);
+ok(fm.B.features.vgPrice === true && fm.B.numbers.vgPricePct === 15, 'a row on the hand-made event alone moves to the site event', fm.B);
+
+/* Delete event: ticks don't block, and go with it */
+const delF = (await as(A, `select public.delete_event('ebileta:6004') d`)).rows[0].d;
+ok(delF.deleted === true && (await ticksOn('ebileta:6004')).length === 0, 'ticks don\'t stop an event being deleted, and go with it', delF);
+
+/* the newest stored scan of each viagogo event, for "Not scanned lately" */
+await db.query(`insert into public.vg_scans (user_id, vg_event_id, scanned_at, rows, saved_by) values
+  ($1, '600000001', now() - interval '5 hours', '[]', 'PC old'), ($2, '600000001', now() - interval '1 hour', '[]', 'PC new'),
+  ($1, '600000002', now() - interval '4 hours', '[]', 'PC two')`, [A, B]);
+const latest = Object.fromEntries((await as(A, `select * from public.vg_scan_latest('{600000001,600000002,600000003}')`)).rows.map(r => [r.vg_event_id, r]));
+ok(Object.keys(latest).length === 2 && latest['600000001'].saved_by === 'PC new' && latest['600000001'].user_id === B && latest['600000002'].saved_by === 'PC two',
+  'vg_scan_latest: the newest stored scan of each, who stored it; none for one never scanned', latest);
+ok((await as(X, `select * from public.vg_scan_latest('{600000001}')`)).rows.length === 0, 'a stranger gets nothing');
+ok(/permission denied/.test(await fails(null, `select * from public.vg_scan_latest('{600000001}')`)), 'anonymous: permission denied');
 
 console.log('\n== cascades');
 await as(A, `insert into public.scans (event_key, sector_id, scan) values ('ebileta:2153', '1637', '{}')`);

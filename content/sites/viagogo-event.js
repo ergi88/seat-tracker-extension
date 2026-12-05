@@ -380,6 +380,9 @@
   let linkHidden = ""; // the event id the bar was closed for, this page load
   let createDraft = null; // Create event from this page: the form's draft
   let createEl = null; // and its box, kept across redraws
+  let featuresOpen = false; // Features in the bar: your checklist for the event (core/features.js)
+  let featuresEl = null; // and its box, kept while nothing in it changed
+  let featuresSig = "";
   let addressFilled = ""; // the event id whose link address was filled, this page load
 
   /* A page that belongs to no event: Create event from this page, or Add
@@ -404,6 +407,19 @@
       ui.button("✕", "ghost icon", () => { linkHidden = eventId; render(); }, "Not now (until the page is opened again)"),
     );
     return box;
+  }
+
+  /* Your Features on the event this page belongs to, the popup's checklist */
+  function featuresBox(tracked) {
+    const sig = JSON.stringify([tracked.key, tracked.features, state.sweepLoad && state.sweepLoad.text]);
+    if (featuresEl && sig === featuresSig) return featuresEl;
+    featuresSig = sig;
+    featuresEl = ui.el("div", "dr-features");
+    featuresEl.append(ui.featuresForm(
+      { state, notice: (text, err) => note(text, err), refresh: () => refresh() },
+      { event: tracked, host: () => app, onClose: () => { featuresOpen = false; render(); } },
+    ));
+    return featuresEl;
   }
 
   function openCreate() {
@@ -2338,6 +2354,11 @@
       b.append(ui.button(compareHere() ? "Paste another scan" : "Paste scan", "", () => { pasteOpen = !pasteOpen; render(); },
         "Paste a scan copied on this event while signed in, to find your listings on this page"));
     }
+    /* the event this page belongs to: your Features on it */
+    if (tracked) {
+      b.append(ui.button(featuresOpen ? "Features ✓" : "Features", featuresOpen ? "on" : "", () => { featuresOpen = !featuresOpen; render(); },
+        "Your features on this event: watch its seats, its alerts, the viagogo reminder and pushes"));
+    }
     b.append(
       clear,
       ui.helpButton("market", () => app),
@@ -3367,6 +3388,8 @@
       createDraft = null;
       createEl = null;
     }
+    if (featuresOpen && view.open && tracked) top.append(featuresBox(tracked));
+    else if (!tracked) featuresOpen = false;
     if (notice && Date.now() - notice.at < 8000)
       top.append(
         ui.el("div", "dr-notice" + (notice.isError ? " err" : ""), notice.text),

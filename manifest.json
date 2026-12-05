@@ -146,6 +146,7 @@
       "js": [
         "core/util.js",
         "core/events.js",
+        "core/features.js",
         "core/rules.js",
         "core/registry.js",
         "core/settings.js",
@@ -174,6 +175,7 @@
       "js": [
         "core/util.js",
         "core/events.js",
+        "core/features.js",
         "core/rules.js",
         "core/registry.js",
         "core/settings.js",

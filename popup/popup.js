@@ -28,6 +28,7 @@
   let editing = null;         // the event whose Edit event form is open
   let inUse = null;           // { key, text }: Delete event was refused (delete_event in_use)
   let siteLinkFor = null;     // the hand-made event whose Add ticket-site link box is open (phase 3)
+  let featuresFor = null;     // the event whose Features checklist is open (core/features.js)
   let siteLinkText = '';      // what is typed in it, kept across redraws
   let merging = null;         // the question before Merge: { from, into, created, text, where: 'card' | 'pairs' }
   let muteMenu = false;
@@ -430,8 +431,11 @@
     box.append(head);
     const pairs = search.trim() ? null : pairsBox(st);
     if (pairs) box.append(pairs);
+    const stale = search.trim() ? null : staleBox(st);
+    if (stale) box.append(stale);
 
-    const withRequests = st.events.filter(e => e.total > 0);
+    /* your events: a request of yours, or a Features box of yours ticked (a ticket-site event) */
+    const withRequests = st.events.filter(e => e.total > 0 || (e.yours && e.hasSite !== false));
     /* made with New event: no ticket site, so no requests; a list of their own */
     const made = st.events.filter(e => e.hasSite === false).sort((a, b) => (a.startsAt || 9e15) - (b.startsAt || 9e15) || a.num - b.num);
 
@@ -462,8 +466,8 @@
       for (const ev of madeShown) box.append(handCard(ev));
     }
 
-    /* ticket-site events nobody has requests in: safe to delete */
-    const idle = st.events.filter(e => e.teamTotal === 0 && e.hasSite !== false);
+    /* ticket-site events nobody has requests in or Features on: safe to delete */
+    const idle = st.events.filter(e => e.teamTotal === 0 && e.hasSite !== false && !(e.features && e.features.who));
     if (idle.length) {
       const det = ui.el('details', 'idle-events');
       det.open = local.get('sk.idleOpen', false);
@@ -533,6 +537,8 @@
     auto.addEventListener('click', () => { menuFor = ev.key; render(); });
     sub.append(auto);
     main.append(sub);
+    const fl = ui.featuresLine(ev);
+    if (fl) main.append(fl);
 
     if (ev.health && ev.health.failing) {
       main.append(ui.el('div', 'event-health', `Scans failing since ${U.fmtClock(ev.health.firstFailAt)}${ev.health.failedBy ? ' (' + ev.health.failedBy + ')' : ''} — ${ev.health.lastError}`));
@@ -601,6 +607,7 @@
       });
 
       m.append(
+        featuresButton(ev),
         all,
         autoSel,
         sweepSel,
@@ -649,11 +656,14 @@
     if (d) { const rel = fromToday(d); when.append(ui.el('span', /ago|yesterday/.test(rel) ? 'rel past' : 'rel', rel)); }
     if (when.childNodes.length) main.append(when);
     main.append(ui.linkChips(ctx, ev));
+    const fl = ui.featuresLine(ev);
+    if (fl) main.append(fl);
     const more = ui.button('⋯', 'ghost icon', () => { menuFor = menuFor === ev.key ? null : ev.key; render(); }, 'More');
     head.append(dateTile({ date: ev.startsOn }), main, more);
     sec.append(head);
     if (menuFor === ev.key) {
       const m = ui.el('div', 'event-menu');
+      m.append(featuresButton(ev));
       m.append(ui.button('Edit event', 'mini', () => startEdit(ev)));
       m.append(ui.button('Add ticket-site link', 'mini', () => { siteLinkFor = ev.key; merging = null; menuFor = null; render(); },
         'Its eBileta, Posttick or eFinity page: then it can have requests and seat scans'));
@@ -664,6 +674,30 @@
     const extra = eventExtras(ev);
     if (extra) sec.append(extra);
     return sec;
+  }
+
+  /* ⋯ → Features…: your checklist for the event, under it */
+  function featuresButton(ev) {
+    return ui.button('Features…', 'mini', () => { featuresFor = featuresFor === ev.key ? null : ev.key; menuFor = null; render(); },
+      'What you want from this event: watch its seats, its alerts, viagogo reminders and pushes');
+  }
+
+  /* Not scanned lately (Features: Scan reminder): your ticked viagogo events
+   * with no stored scan in 3 hours. Opening one lets the drawer scan it. */
+  function staleBox(st) {
+    const rows = st.stale || [];
+    if (!rows.length) return null;
+    const card = ui.el('div', 'stale-card');
+    const head = ui.el('div', 'list-head');
+    head.append(ui.el('span', 'list-title', 'Not scanned lately'), ui.el('span', 'spacer'), ui.helpButton('features', document.body));
+    card.append(head);
+    for (const r of rows) {
+      const row = ui.el('div', 'stale-row');
+      row.append(ui.el('span', 'stale-text', r.text), ui.el('span', 'spacer'), ui.button('Open on viagogo ↗', 'mini', () => ctx.openUrl(r.url),
+        'The drawer scans it by itself if this PC\'s auto scan is on and nobody stored one in the last hour'));
+      card.append(row);
+    }
+    return card;
   }
 
   function archiveButton(ev) {
@@ -682,6 +716,17 @@
       const warn = ui.el('div', 'event-health');
       warn.append(ui.el('span', null, inUse.text + ' '), archiveButton(ev), ui.button('OK', 'mini ghost', () => { inUse = null; render(); }));
       box.append(warn);
+    }
+    if (featuresFor === ev.key) {
+      box.append(ui.featuresForm(ctx, {
+        event: ev, host: document.body,
+        onClose: () => { featuresFor = null; render(); },
+        /* the popup's own flows: a ticket site (phase 3), and Edit event for a viagogo link */
+        onFix: (kind, e) => {
+          featuresFor = null;
+          if (kind === 'addSite') { siteLinkFor = e.key; merging = null; render(); } else startEdit(e);
+        }
+      }));
     }
     if (merging && merging.where === 'card' && merging.from === ev.key) box.append(mergeConfirm());
     else if (siteLinkFor === ev.key) box.append(siteLinkBox(ev));

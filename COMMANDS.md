@@ -142,6 +142,8 @@ Requests · 3 open
 Your events with their numbers and their site (an event with no ticket site shows its type, e.g.
 `Football`), then events on the site's list you are not tracking yet (eBileta).
 Refreshes that list first. `events all` also shows archived events and events no longer listed.
+An event where you ticked Features boxes ([Features per event](README.md#features-per-event)) has a
+second line naming them: `Features: Watch seats, Last sale`.
 
 ```
 https://ntfy.sh/YOUR-SHORTCUTS-TOPIC/publish?message=events

@@ -1,8 +1,21 @@
 # Plan: Features per event (each person picks what they get from an event)
 
-Status: **plan only, nothing built.** Written 2026-12-05. The owner made every decision in section 1
-on 2026-12-05. Don't reopen them while building. Section 1b lists the few small points I settled
-myself without asking: the owner may still correct those.
+Status: **built in both repos on 2026-12-05** (extension 7.15.0 / core 3.7.0), not committed yet.
+Written 2026-12-05. The owner made every decision in section 1 on 2026-12-05. Section 1b lists the
+few small points I settled myself without asking: the owner may still correct those.
+
+**Built differently from the text below, on purpose:**
+
+- the `sync_status` key is `eventFeatures` (the name both repos' sync specs use), and both repos
+  fetch the table whole (`replace`), not by `updated_at`: a row that goes with its event or moves
+  in a merge then goes from every mirror too. The app keeps it in `m.eventFeatures`, the extension
+  in `m.features`;
+- a fifth "not running" case: the team's Sector sweep set to Off (Settings → Scanning) stops Watch
+  seats, with the note "the team's Sector sweep is Off" and no fix button (it is a team setting);
+- the four new pushes have one button, **Open on viagogo**, and no Scan button (`noScan`);
+- `recordHealth` is unchanged: its grace already waits for the second failed scan;
+- the app's vgScans sync now selects `user_id` too, so stored scans carry who stored them;
+- the app's demo team (`?demo`) has a few ticks on Albania – Serbia.
 
 It covers both repos: this extension and `../seat-tracker-app`. The app has its own CLAUDE.md and
 graphify rules. Follow them when working there, and ask the owner before changing either repo.

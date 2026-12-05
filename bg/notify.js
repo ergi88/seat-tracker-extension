@@ -37,6 +37,8 @@ const Notify = (() => {
     const listing = singleListing(msg);
     const stop = stopTarget(msg);
     if (stop) return [{ title: 'Stop', stop }, listing ? { title: 'Open listing', url: listing } : { title: 'Open map', url: msg.click || '' }];
+    /* about the viagogo market (Features): its page, no seat scan */
+    if (msg.noScan) return msg.click ? [{ title: msg.clickLabel || 'Open', url: msg.click }] : [];
     return listing
       ? [{ title: 'Open listing', url: listing }, { title: 'Scan again', scan: true }]
       : [{ title: 'Open map', url: msg.click || '' }, { title: 'Scan again', scan: true }];
@@ -50,7 +52,7 @@ const Notify = (() => {
     if (listing) out.push({ action: 'view', label: 'Viagogo listing', url: listing, clear: true });
     else if (msg.click) out.push({ action: 'view', label: msg.clickLabel || 'Open map', url: msg.click, clear: true });
     const ev = msg.eventKey && m.events[msg.eventKey];
-    if (cfg.cmdTopic && ev) {
+    if (cfg.cmdTopic && ev && !msg.noScan) {
       const url = `${cfg.ntfyServer}/${encodeURIComponent(cfg.cmdTopic)}`;
       out.push({ action: 'http', label: 'Scan again', url, method: 'POST', body: `scan event=${ev.num}`, clear: true });
       /* a reminder offers Stop where a one-off offers Mark done */

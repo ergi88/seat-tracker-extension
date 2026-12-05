@@ -5,25 +5,44 @@ parked, so picking it up later does not start from nothing.
 
 ## Team prices on viagogo events that are not tracked
 
-**What:** the event drawer shows teammates' prices only when the viagogo event
-is matched to a tracked Seat Tracker event. On any other event page the team
+**What:** the event drawer shows teammates' prices only when the page belongs to
+one of the team's events. Since phase 2 of events and venues (7.15.0) that is
+exact: an event's viagogo links say which viagogo events are its own, and the
+drawer offers **Create event from this page** or **Add to #n** on any other
+page. So the gap is now only a page nobody has linked yet; there the team
 column stays empty.
 
-**Why it is parked:** the `team_prices` view does not expose `vg_event_id`, so a
-teammate's listing cannot be tied to a viagogo event on its own — only through
-the Seat Tracker event it belongs to.
+**Why it is parked:** small now. Linking the page (one press in the drawer's
+bar) fills the column, and links the page for the rest of the team too.
+
+**How to build it, if still wanted** (steps 1 and 2 are done: the
+`team_prices` view has `l.vg_event_id`, and `bg/remote.js` `toTeamPrice`
+carries `vgEventId`):
+
+1. `background.js` → the `teamPrices` state list: carry `vgEventId`.
+2. `core/team.js` → `teamAt`: when `where.vgEventId` is given, match on it
+   first and fall back to `eventKey`. The section matching already works on
+   viagogo's own section labels, so nothing else changes.
+3. The drawer already knows its viagogo event id (`VG.eventIdOf(location)`) —
+   pass it into `teamAt` next to `eventKey`.
+
+## viagogo listings map
+
+**What:** the viagogo market drawn on the venue's map, as the seat map is: each
+section coloured by its cheapest listing and labelled with its listings count,
+from the event's newest stored scan. Decided 2026-12-05 with Features per event
+(docs/plans/event-features.md, 3.4): later, not built with it.
+
+**Why it is parked:** the stored scans (`vg_scans` with their rows) and the
+venue maps exist; it is a screen of its own, bigger than the checklist.
 
 **How to build it:**
 
-1. In `supabase/schema.sql`, add `l.vg_event_id` to the `team_prices` view and
-   re-run the file (it is idempotent — `create or replace view`).
-2. `bg/remote.js` → `toTeamPrice`: carry `vgEventId: r.vg_event_id || ''`.
-3. `background.js` → the `teamPrices` state list: carry `vgEventId`.
-4. `core/team.js` → `teamAt`: when `where.vgEventId` is given, match on it
-   first and fall back to `eventKey`. The section matching already works on
-   viagogo's own section labels, so nothing else changes.
-5. The drawer already knows its viagogo event id (`VG.eventIdOf(location)`) —
-   pass it into `teamAt` next to `eventKey`.
+1. A "Market" mode on the app's map, from the event's newest stored scan.
+2. Colour each section by its cheapest price.
+3. Label it with its listings count.
+4. Tap a section for its listings, with the vgview filters.
+5. The same map in the drawer later.
 
 ## Undercut alert
 

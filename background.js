@@ -14,7 +14,7 @@
 'use strict';
 
 importScripts(
-  'core/util.js', 'core/events.js', 'core/rules.js', 'core/registry.js', 'core/settings.js', 'core/config.js', 'core/viagogo.js', 'core/profit.js', 'core/team.js', 'core/market.js', 'core/sales.js', 'core/stages.js', 'core/whose.js', 'core/ticketalerts.js', 'core/lastsales.js', 'core/face.js', 'core/update.js',
+  'core/util.js', 'core/events.js', 'core/features.js', 'core/rules.js', 'core/registry.js', 'core/settings.js', 'core/config.js', 'core/viagogo.js', 'core/profit.js', 'core/team.js', 'core/market.js', 'core/sales.js', 'core/stages.js', 'core/whose.js', 'core/ticketalerts.js', 'core/lastsales.js', 'core/face.js', 'core/update.js',
   'sites/ebileta.js', 'sites/efinity.js', 'sites/posttick.js',
   'bg/net.js', 'bg/store.js', 'bg/supabase.js', 'bg/remote.js',
   'bg/events.js', 'bg/alerts.js', 'bg/notify.js', 'bg/commands.js', 'bg/importer.js', 'bg/fx.js', 'bg/lastsalescan.js', 'bg/scandays.js'
@@ -82,6 +82,26 @@ async function restartAutoTimer(key) {
   await chrome.alarms.create(AUTO_PREFIX + key, { delayInMinutes: mins, periodInMinutes: mins });
 }
 
+/* Every event the team sweeps now (every on-sale sector, on its own slower
+ * timer) and how often: the ones with open requests, as before, and the ones
+ * someone watches (Features: Watch seats), on any site.
+ * -> { <event key>: minutes } */
+function sweepMapOf(m, watched) {
+  const out = {};
+  for (const r of m.requests) {
+    const ev = m.events[r.eventKey];
+    if (r.done || !ev || out[ev.key]) continue;
+    const mins = sweepMinutesOf(ev, m.team, watched.has(ev.key));
+    if (mins > 0) out[ev.key] = mins;
+  }
+  for (const key of watched) {
+    if (out[key] || !m.events[key]) continue;
+    const mins = sweepMinutesOf(m.events[key], m.team, true);
+    if (mins > 0) out[key] = mins;
+  }
+  return out;
+}
+
 async function syncAlarms() {
   const m = await model();
   for (const n of OLD_ALARMS) if (await chrome.alarms.get(n)) await chrome.alarms.clear(n);
@@ -96,10 +116,8 @@ async function syncAlarms() {
       if (r.done || !ev || wanted.has(ev.key)) continue;
       const mins = autoMinutesOf(ev, m.team);
       if (mins > 0) wanted.set(ev.key, mins);
-      /* every sector, not just the wanted ones: its own, slower timer */
-      const sweep = sweepMinutesOf(ev, m.team);
-      if (sweep > 0) sweeps.set(ev.key, sweep);
     }
+    for (const [key, mins] of Object.entries(sweepMapOf(m, watchedKeys(m)))) sweeps.set(key, mins);
   }
   for (const a of await chrome.alarms.getAll()) {
     if (a.name.startsWith(AUTO_PREFIX) && !wanted.has(a.name.slice(AUTO_PREFIX.length))) await chrome.alarms.clear(a.name);
@@ -261,6 +279,8 @@ async function doTick() {
     try { await Alerts.sharedSold(); } catch (e) { /* next tick */ }
     /* the alerts about your tickets, every 10 minutes (bg/alerts.js tickets) */
     if (ticks % 20 === 3) { try { await Alerts.tickets(); } catch (e) { /* next time */ } }
+    /* Features: viagogo events someone's Scan reminder runs on, every 10 minutes (bg/alerts.js staleViagogo) */
+    if (ticks % 20 === 13) { try { await Alerts.staleViagogo(); } catch (e) { /* next time */ } }
     if (ticks % 240 === 1) {
       try { if (await Remote.claimLease('cleanup', 23 * 3600, device.id)) await Remote.cleanup(); } catch (e) { /* not important */ }
     }
@@ -402,7 +422,7 @@ async function sweepEvent(key) {
   if (!m.meId) return;
   const ev = m.events[key];
   if (!ev) { await syncAlarms(); return; }
-  const mins = sweepMinutesOf(ev, m.team);
+  const mins = sweepMinutesOf(ev, m.team, watchedKeys(m).has(key));
   if (!mins) { await syncAlarms(); return; }
 
   const health = m.health[key] || {};
@@ -645,6 +665,10 @@ async function buildState(msg) {
   const archived = new Set(m.settings.archivedEvents);
   const deviceName = id => ((m.devices.find(d => d.id === id) || {}).name) || 'another PC';
   const ownerName = uid => (m.profiles[uid] || {}).displayName || 'someone';
+  /* features per event (core/features.js): the team's ticks, read once */
+  const F = SK.features;
+  const fctx = featureCtx(m);
+  const watched = watchedKeys(m, fctx);
 
   /* A title with no date in it (eFinity's "Senidah Cair") borrows the day,
    * and the venue if it has none, from a listing or sale of yours linked to
@@ -696,7 +720,8 @@ async function buildState(msg) {
       autoEvery: autoMinutesOf(ev, m.team),
       /* every sector, not just the wanted ones: null = the team default */
       sweepMin: ev.extra && ev.extra.sweepMin !== undefined ? ev.extra.sweepMin : null,
-      sweepEvery: sweepMinutesOf(ev, m.team),
+      sweepEvery: sweepMinutesOf(ev, m.team, watched.has(ev.key)),
+      watched: watched.has(ev.key),
       canSweep: !!(site && site.can.sweep),
       sweptAt: (m.health[ev.key] || {}).sweptAt || 0,
       sectors: (ev.sectors || []).map(sec => {
@@ -709,6 +734,10 @@ async function buildState(msg) {
           price: sectorPriceOf(m, ev, sec, me)
         };
       }),
+      /* your boxes, who else has each on, and the event's "Features: …" line */
+      features: F.viewOf(m.features || {}, ev, me, fctx, ownerName),
+      /* one of your events: an open request of yours, or any box of yours ticked */
+      yours: mine.some(r => !r.done) || F.anyTicked(F.rowOf(m.features || {}, me, ev.key)),
       open: mine.filter(r => !r.done).length,
       total: mine.length,
       teamOpen: all.filter(r => !r.done).length,
@@ -857,8 +886,26 @@ async function buildState(msg) {
     .map(v => Object.assign({}, v, { events: Object.values(m.events).filter(ev => ev.venueId === v.id).length }))
     .sort((a, b) => String(a.name).localeCompare(String(b.name)));
 
+  /* Features: "Not scanned lately" (your running Scan reminders whose viagogo
+   * event has no stored scan in 3 hours: meta.vgLatest, every 10 minutes and
+   * after each store), and what the team's sweeps cost */
+  const vgLatest = m.meta && m.meta.vgLatest;
+  const stale = [];
+  if (vgLatest && vgLatest.at) {
+    for (const ev of Object.values(m.events)) {
+      if (!F.running(m.features || {}, ev, 'vgStale', fctx).includes(me)) continue;
+      for (const row of F.staleOf(ev, vgLatest.list || {}, Date.now())) {
+        const link = E.linksOf(ev).find(l => l.market === 'viagogo' && String(l.id) === row.vgEventId);
+        stale.push(Object.assign({ eventKey: ev.key, num: ev.num || 0, text: F.staleRowText(ev, row, Date.now()),
+          url: E.linkUrl(link || { market: 'viagogo', id: row.vgEventId }) }, row));
+      }
+    }
+    stale.sort((a, b) => a.at - b.at || a.num - b.num);
+  }
+  const sweepLoad = F.loadOf(m.events, sweepMapOf(m, watched));
+
   return Object.assign(base, {
-    events, venues, requests, scans, catalog, devices, listings, teamPrices, teamRequests, team,
+    events, venues, requests, scans, catalog, devices, listings, teamPrices, teamRequests, team, stale, sweepLoad,
     /* the double-sale alarm: the popup's and the sidebar's red banner */
     vital: vitalState(m, me),
     compares: await liveCompares(),
@@ -1058,6 +1105,23 @@ function moneyOf(m, listing, buy) {
 /* scans started by a UI action run in the background; the screens update when they finish */
 function scanSoon(key, scope) { scanEvent(key, scope, { reuse: true }).catch(() => {}); }
 
+/* Features, after this PC stored a viagogo scan: "Not scanned lately" knows
+ * at once, and the Estimated sales / Cheapest moved pushes go out, against
+ * the stored scan its delta was taken from (in the list save_vg_scan gave back) */
+async function afterVgStore(m, ev, scan, row, list) {
+  const at = Date.parse(row.scanned_at) || Date.now();
+  const latest = Object.assign({}, ((m.meta && m.meta.vgLatest) || {}).list);
+  const had = latest[row.vg_event_id];
+  if (!had || had.at < at) latest[row.vg_event_id] = { at, by: row.saved_by, userId: m.meId };
+  await setMeta({ vgLatest: Object.assign({}, m.meta && m.meta.vgLatest, { list: latest }) });
+  if (!ev) return;
+  const d = scan && scan.summary && scan.summary.delta;
+  const from = d && d.fromId ? (list || []).find(x => String(x.dbId) === String(d.fromId)) : null;
+  await Alerts.market(ev.key,
+    Object.assign({}, scan, { eventId: row.vg_event_id, signedIn: row.signed_in, currency: row.currency, userId: m.meId }),
+    from ? { signedIn: from.signedIn, userId: from.userId, currency: from.currency } : null);
+}
+
 async function me() {
   const m = await model();
   if (!m.meId) throw new Error('Sign in first — open the extension popup.');
@@ -1247,6 +1311,33 @@ const HANDLERS = {
   deleteVenue: msg => me().then(() => deleteVenue(msg.id)),
   learnViagogo: msg => me().then(() => learnViagogo(msg)),
 
+  /* Features per event (core/features.js): your ticks and numbers on one event */
+  saveFeatures: msg => me().then(async m => {
+    const r = await saveFeatures(msg, m.meId);
+    await syncAlarms();
+    /* a Scan reminder just ticked: "Not scanned lately" (and its push) know now */
+    if (msg.features && msg.features.vgStale) Alerts.staleViagogo().catch(() => {});
+    return r;
+  }),
+  /* Watch seats' "Sweep: Default": the event's own Sector sweep back to the team default */
+  async sweepDefault(msg) {
+    await me();
+    await setEventSweepMin(msg.key, null);
+    await syncAlarms();
+    return null;
+  },
+  /* Last sale's "Put it back": each of the event's viagogo events the team
+   * left out of the last-sales scan goes back on it */
+  async lastSalePutBack(msg) {
+    const m = await me();
+    const ev = m.events[msg.key];
+    if (!ev) throw new Error('That event is gone.');
+    const out = new Set(SK.features.leftOutOf(m.team));
+    for (const id of SK.features.vgIds(ev)) if (out.has(id)) await LastSaleScan.setEvent(id, { on: true });
+    await syncAlarms();
+    return true;
+  },
+
   async setEventSweep(msg) {
     await me();
     const v = msg.minutes === null || msg.minutes === undefined || msg.minutes === '' ? null : SK.util.clampInt(msg.minutes, 0, 0, 1440);
@@ -1343,7 +1434,10 @@ const HANDLERS = {
      * pick. save_vg_scan does the same on the database's side. */
     const ev = SK.viagogo.eventOfVg(m.events, msg.scan && msg.scan.eventId) || (msg.eventKey ? m.events[msg.eventKey] : null);
     const row = SK.market.scanToRow(msg.scan, { eventKey: ev ? ev.key : null, by: m.device.name || m.device.id });
-    return Remote.saveVgScan(row, msg.replaceId || null, !!msg.auto);
+    return Remote.saveVgScan(row, msg.replaceId || null, !!msg.auto).then(async res => {
+      if (res && res.answer && res.answer.stored) await afterVgStore(m, ev, msg.scan, row, res.list).catch(() => {});
+      return res;
+    });
   }),
   /* null when signed out: "Supabase has none" would make the drawer drop its copies */
   vgScans: msg => me().then(m => (m.meId ? Remote.listVgScans(msg.vgEventId) : null)),

@@ -19,6 +19,11 @@
  * vital(): the double-sale alarm, every tick, to you and to the teammates
  * you share tickets with. sharedSold(): a shared ticket sold, to every one
  * of them at once.
+ *
+ * Features per event (core/features.js): Sectors on sale goes only to the
+ * people who ticked it; Scan failing to request holders and whoever ticked
+ * it; the daily summary gets a line per ticked event. lastSale(), market()
+ * and staleViagogo() are the viagogo boxes' pushes.
  * ------------------------------------------------------------------ */
 'use strict';
 
@@ -132,7 +137,8 @@ const Alerts = (() => {
     }
   }
 
-  /* failing / recovered go to everyone with open requests in the event */
+  /* failing / recovered go to everyone with open requests in the event, and
+   * to whoever ticked Scan failing on it (Features) */
   async function health(key, change) {
     const m = await model();
     const ev = m.events[key];
@@ -142,7 +148,7 @@ const Alerts = (() => {
         + (change.reminder ? `\nFailing for ${U.since(change.since)} · Stop ends these reminders.` : '')
       : `${eventName(m, key)}\nScans work again${change.since ? ` after ${Math.max(1, Math.round((Date.now() - change.since) / 60000))} min` : ''}.`;
     const skip = new Set(change.skip || []);
-    const users = [...new Set(openRequests(m, key).map(r => r.userId))].filter(uid => !skip.has(uid));
+    const users = [...new Set(openRequests(m, key).map(r => r.userId).concat(featureUsers(m, key, 'scanFailing')))].filter(uid => !skip.has(uid));
     for (const userId of users) {
       await Notify.send(change.type, {
         userId, eventKey: key, message, click: eventUrlOf(ev),
@@ -199,13 +205,14 @@ const Alerts = (() => {
   }
 
   /* A stand that had no free seat now has some. It belongs to nobody's
-   * request — that is the point — so it goes to the whole team. */
+   * request — that is the point. It went to the whole team until 7.15.0;
+   * now to whoever ticked Sectors on sale on the event (Features). */
   async function sectorsOpen(key, opened) {
     const m = await model();
     const ev = m.events[key];
     if (!ev || !opened.length) return;
     const lines = opened.map(o => `${o.code}${o.name && o.name !== o.code ? ` (${o.name})` : ''} · ${o.free} free · longest block ${o.longest}`);
-    const users = m.members.length ? m.members.map(x => x.userId) : Object.keys(m.profiles);
+    const users = featureUsers(m, key, 'sectorsOpen');
     for (const userId of users) {
       await Notify.send('sectorsOpen', {
         userId,
@@ -217,16 +224,26 @@ const Alerts = (() => {
     }
   }
 
-  /* one push with a user's open requests, grouped by event */
+  /* one push with a user's open requests, grouped by event; the daily one
+   * (no onlyKeys) also has a line for each event where their In my summary
+   * runs (Features): under the event's name when it has requests too */
   async function summary(title, onlyKeys, userId) {
     const m = await model();
-    const keys = [...new Set(openRequests(m, null, userId).map(r => r.eventKey))]
+    const ctx = featureCtx(m);
+    const featured = new Set(onlyKeys ? [] : Object.values(m.events)
+      .filter(ev => SK.features.running(m.features || {}, ev, 'inSummary', ctx).includes(userId)).map(ev => ev.key));
+    const keys = [...new Set(openRequests(m, null, userId).map(r => r.eventKey).concat([...featured]))]
       .filter(k => m.events[k] && (!onlyKeys || onlyKeys.includes(k)))
       .sort(byEventNumber(m));
     if (!keys.length && onlyKeys) return;
-    const message = keys
-      .map(k => [eventName(m, k), ...openRequests(m, k, userId).map(r => alertLine(m, r))].join('\n'))
-      .join('\n\n') || 'No open requests.';
+    const blockOf = k => {
+      const reqs = openRequests(m, k, userId);
+      if (!reqs.length) return SK.features.summaryLine(m.events[k], m.scanMeta[k]);
+      const head = [eventName(m, k)];
+      if (featured.has(k)) head.push(SK.features.summaryLine(m.events[k], m.scanMeta[k], true));
+      return [...head, ...reqs.map(r => alertLine(m, r))].join('\n');
+    };
+    const message = keys.map(blockOf).join('\n\n') || 'No open requests.';
     await Notify.send('summary', {
       userId,
       title: title || 'Summary',
@@ -477,5 +494,116 @@ const Alerts = (() => {
     return { sent };
   }
 
-  return { afterScan, health, newEvents, sectorsOpen, summary, teamMessage, tickets, vital, sharedSold, ticketsX };
+  /* ---------------- the viagogo boxes (Features) ----------------------- */
+
+  /* a viagogo event's page: the event's own link when it has one */
+  const vgPageOf = (ev, vgEventId) => {
+    const link = ((ev && ev.links) || []).find(l => l && l.market === 'viagogo' && String(l.id) === String(vgEventId));
+    return SK.events.linkUrl(link || { market: 'viagogo', id: String(vgEventId) });
+  };
+
+  /* A new last sale (bg/events.js saveLastSale): a push to each person whose
+   * Last sale runs on its event, once per sale and person whichever PC
+   * saved it (once:lastsale:<sale id>:<user>, kept 60 days). */
+  async function lastSale(sale) {
+    if (!sale || !sale.id) return { sent: 0 };
+    const m = await model();
+    const ev = (sale.eventKey && m.events[sale.eventKey]) || SK.viagogo.eventOfVg(m.events, sale.vgEventId);
+    if (!ev) return { sent: 0 };
+    let sent = 0;
+    for (const userId of featureUsers(m, ev.key, 'lastSale')) {
+      let won;
+      try { won = await Remote.markHandled(`once:lastsale:${sale.id}:${userId}`, userId); } catch (e) { break; }
+      if (!won) continue;
+      await Notify.send('lastSale', {
+        userId, eventKey: ev.key,
+        title: `Just sold${sale.section ? ` · ${sale.section}` : ''}`,
+        message: SK.features.lastSaleText(sale, ev),
+        click: vgPageOf(ev, sale.vgEventId), clickLabel: 'Open on viagogo', noScan: true
+      });
+      sent += 1;
+    }
+    return { sent };
+  }
+
+  /* A scan this PC just stored (background.js saveVgScan): the Estimated
+   * sales and Cheapest moved pushes, each by the person's own number. No
+   * claim: only the PC that stored a scan gets here.
+   * scan: { signedIn, userId, currency, summary, eventId }; prev: the stored
+   * scan its delta was taken against ({ signedIn, userId, currency }) or null */
+  async function market(key, scan, prev) {
+    const m = await model();
+    const ev = m.events[key];
+    if (!ev || !scan || !scan.summary || !scan.summary.delta) return { sent: 0 };
+    const F = SK.features;
+    const ctx = featureCtx(m);
+    const click = vgPageOf(ev, scan.eventId);
+    let sent = 0;
+    for (const userId of F.running(m.features || {}, ev, 'vgSales', ctx)) {
+      const n = (F.rowOf(m.features, userId, ev.key) || F.normalize({})).numbers;
+      const moves = F.marketMoves(scan, prev, n);
+      if (!(moves.sold >= n.vgSalesMin)) continue;
+      await Notify.send('vgSales', { userId, eventKey: ev.key, title: `~${moves.sold} tickets gone on viagogo`, message: F.salesText(ev, moves), click, clickLabel: 'Open on viagogo', noScan: true });
+      sent += 1;
+    }
+    for (const userId of F.running(m.features || {}, ev, 'vgPrice', ctx)) {
+      const n = (F.rowOf(m.features, userId, ev.key) || F.normalize({})).numbers;
+      const moves = F.marketMoves(scan, prev, n);
+      if (!moves.moved.length) continue;
+      await Notify.send('vgPrice', { userId, eventKey: ev.key, title: `Cheapest moved · ${moves.moved.slice(0, 3).map(x => x.label).join(', ')}`, message: F.priceText(ev, moves), click, clickLabel: 'Open on viagogo', noScan: true });
+      sent += 1;
+    }
+    return { sent };
+  }
+
+  /* Every 10 minutes (background.js doTick): the newest stored scan of each
+   * viagogo event someone's Scan reminder runs on, kept in meta.vgLatest for
+   * "Not scanned lately", and one push per person when one turns stale: once
+   * per stale stretch (once:stale:<user>:<vg id>:<newest stored at, 0 = none>),
+   * whichever PC claims it. This PC remembers what it claimed, so it asks
+   * the database about each only once. */
+  const FEATURE_SENT_KEEP = 60 * 24 * 3600000;
+  async function staleViagogo() {
+    const m = await model();
+    if (!m.meId) return { sent: 0 };
+    const F = SK.features;
+    const now = Date.now();
+    const ctx = featureCtx(m, now);
+    const watched = Object.values(m.events).map(ev => ({ ev, users: F.running(m.features || {}, ev, 'vgStale', ctx) })).filter(x => x.users.length);
+    const ids = [...new Set(watched.flatMap(x => F.vgIds(x.ev)))];
+    const latest = ids.length ? await Remote.latestVgScans(ids) : {};
+    await setMeta({ vgLatest: { at: now, list: latest } });
+    const { featureAlertsSent } = await readLocal(['featureAlertsSent']);
+    const known = Object.assign({}, featureAlertsSent);
+    const claimed = {};
+    let sent = 0;
+    outer: for (const { ev, users } of watched) {
+      for (const row of F.staleOf(ev, latest, now)) {
+        for (const userId of users) {
+          const id = `once:stale:${userId}:${row.vgEventId}:${row.at || 0}`;
+          if (known[id]) continue;
+          let won;
+          try { won = await Remote.markHandled(id, userId); } catch (e) { break outer; }   // unreachable: the rest next time
+          claimed[id] = now;
+          if (!won) continue;
+          await Notify.send('vgStale', {
+            userId, eventKey: ev.key, title: 'Not scanned lately',
+            message: F.staleText(ev, row.vgEventId, row.at, now),
+            click: vgPageOf(ev, row.vgEventId), clickLabel: 'Open on viagogo', noScan: true
+          });
+          sent += 1;
+        }
+      }
+    }
+    if (Object.keys(claimed).length) {
+      await withLocal(s => {
+        const next = Object.assign({}, s.featureAlertsSent, claimed);
+        for (const k of Object.keys(next)) if (now - next[k] > FEATURE_SENT_KEEP) delete next[k];
+        return patch({ featureAlertsSent: next });
+      }, ['featureAlertsSent']);
+    }
+    return { sent };
+  }
+
+  return { afterScan, health, newEvents, sectorsOpen, summary, teamMessage, tickets, vital, sharedSold, ticketsX, lastSale, market, staleViagogo };
 })();

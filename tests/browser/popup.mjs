@@ -90,7 +90,30 @@ const STUB = `(() => {
       Object.assign({}, base, { id: '13955550000', section: 'W101', code: 'W101', status: 'Sold', statusKind: 'sold',
         eventKey: ev.key, eventNum: 1, eventTitle: ev.title })
     ];
+    /* Features per event (core/features.js): your boxes, in the shape viewOf
+     * sends; Ana has Watch seats on the ticket-site event */
+    const F = SK.features;
+    const ticks = window.__ticks || (window.__ticks = { 'ev:e1': { vgStale: true } });
+    const nums = window.__nums || (window.__nums = {});
+    const featuresOf = (e, mirror, others) => {
+      const mine = {};
+      const row = ticks[e.key] || {};
+      for (const f of F.FEATURES) mine[f.key] = Object.assign({ ticked: !!row[f.key] },
+        F.stateOf(f.key, { ev: mirror, team: {}, scanned: true, summaryDaily: true, now: Date.now() }));
+      const rows = [{ userId: 'me', eventKey: e.key, features: row }].concat(Object.keys(others || {}).map(k =>
+        ({ userId: others[k][0], eventKey: e.key, features: { [k]: true } })));
+      return { mine, numbers: Object.assign({ vgSalesMin: 4, vgPricePct: 10 }, nums[e.key] || {}), others: others || {},
+        who: F.whoLine(rows, e, uid => uid, 'me'), any: F.FEATURES.some(f => row[f.key]), scanned: true };
+    };
+    ev.features = featuresOf(ev, { key: ev.key, site: 'ebileta-ks', status: 'scheduled', links: [], extra: window.__sweepOff ? { sweepMin: 0 } : {} }, { seats: ['Ana'] });
+    ev.yours = ev.features.any;
+    hand.features = featuresOf(hand, { key: hand.key, site: null, status: 'scheduled', links: hand.links, extra: {} });
+    hand.yours = hand.features.any;
+    const stale = (ticks['ev:e1'] || {}).vgStale
+      ? [{ eventKey: 'ev:e1', num: 2, vgEventId: '159000001', at: 0, by: '', url: 'https://www.viagogo.com/E-159000001',
+          text: '[2] Albania vs Serbia · viagogo E-159000001 · never stored' }] : [];
     return {
+      stale, sweepLoad: { events: 1, perHour: { 'ebileta-ks': 4 }, text: 'The team sweeps 1 event: about 4 eBileta Kosovo requests an hour.' },
       now: Date.now(),
       auth: { signedIn: true, email: 'you@example.com', userId: 'me', displayName: 'Sam Rivers', problem: '' },
       device: { id: 'pc1', name: 'This PC' }, settings: SK.settings.normalize({}),
@@ -141,7 +164,14 @@ const STUB = `(() => {
                 text: "Make #2 Albania vs Serbia the eBileta event Shqiperi - Serbi? Everything on it stays with it: 2 lots (the whole team's). It keeps #2. Then it can have requests and seat scans." }),
           mergeEvents: () => ({ merged: true, key: msg.into, num: 2, text: '#2 is now the eBileta event Shqiperi - Serbi: requests and seat scans work on it.' }),
           mergeBack: () => ({ removed: true }),
-          keepApart: () => { window.__apart = true; return { changed: true }; }
+          keepApart: () => { window.__apart = true; return { changed: true }; },
+          /* Features per event: what the worker stores, so the next state shows it */
+          saveFeatures: () => {
+            if (msg.features) window.__ticks[msg.eventKey] = Object.assign({}, window.__ticks[msg.eventKey], msg.features);
+            if (msg.numbers) window.__nums[msg.eventKey] = Object.assign({}, window.__nums[msg.eventKey], msg.numbers);
+            return { saved: true };
+          },
+          sweepDefault: () => { window.__sweepOff = false; return { changed: true }; }
         };
         setTimeout(() => cb({ ok: true, data: msg.type === 'state' ? window.__state() : msg.type === 'deleteDevices' ? { removed: msg.ids.length } : answers[msg.type] ? answers[msg.type]() : null }), 10);
       }
@@ -423,10 +453,87 @@ const READ = `window.__t = {
     await t.eval(`(() => { const e = document.querySelector('#events .event.hand'); [...e.querySelectorAll('button')].find(b => b.textContent === '⋯').click(); return true; })()`);
     await sleep(120);
     const handMenu = await t.eval(`[...document.querySelectorAll('#events .event.hand .event-menu button')].map(b => b.textContent)`);
-    expect(handMenu.join('|') === 'Edit event|Add ticket-site link|Open ticket link ↗|Archive|Delete event', 'its menu: Edit event, Add ticket-site link, Open ticket link, Archive, Delete event', handMenu);
+    expect(handMenu.join('|') === 'Features…|Edit event|Add ticket-site link|Open ticket link ↗|Archive|Delete event', 'its menu: Features…, Edit event, Add ticket-site link, Open ticket link, Archive, Delete event', handMenu);
     await t.eval(`(() => { window.confirm = () => true; [...document.querySelectorAll('#events .event.hand .event-menu button')].find(b => b.textContent === 'Delete event').click(); return true; })()`);
     const refused = await until(() => t.eval(`(() => { const w = document.querySelector('#events .event.hand .event-extras .event-health'); return w ? w.innerText.replace(/\\s+/g, ' ') : null; })()`), 3000);
     expect(!!refused && /^Can't delete: 2 lots are on it \(Ardit\)\./.test(refused) && /Archive/.test(refused), 'Delete on an event in use says what is there and offers Archive', refused);
+
+    console.log('\n== Features per event (core/features.js)');
+    const staleCard = await t.eval(`(() => { const c = document.querySelector('#events .stale-card'); return c ? { text: c.innerText.replace(/\\s+/g, ' '), first: c === document.querySelector('#events').querySelector('.stale-card, .event'), buttons: [...c.querySelectorAll('button')].map(b => b.textContent) } : null; })()`);
+    expect(!!staleCard && /Not scanned lately/i.test(staleCard.text) && /\[2\] Albania vs Serbia · viagogo E-159000001 · never stored/.test(staleCard.text)
+      && staleCard.buttons.includes('Open on viagogo ↗') && staleCard.first, 'Not scanned lately sits on top of Events, one row per ticked viagogo event', staleCard);
+    await t.eval(`[...document.querySelectorAll('#events .stale-card button')].find(b => b.textContent === 'Open on viagogo ↗').click()`);
+    const openedVg = await until(() => t.eval(`window.__opened.concat(window.__updated).includes('https://www.viagogo.com/E-159000001')`), 2000);
+    expect(!!openedVg, 'Open on viagogo opens the event page, where the drawer scans it');
+    const handLine = await t.eval(`(() => { const x = document.querySelector('#events .event.hand .event-features'); return x ? x.textContent : null; })()`);
+    expect(handLine === 'Features: Scan reminder', 'a hand-made event shows your ticked features', handLine);
+
+    await t.eval(`(() => { const e = document.querySelector('#events .event:not(.hand)'); [...e.querySelectorAll('button')].find(b => b.textContent === '⋯').click(); return true; })()`);
+    await sleep(120);
+    const siteMenu = await t.eval(`[...document.querySelectorAll('#events .event:not(.hand) .event-menu button')].map(b => b.textContent)`);
+    expect(siteMenu[0] === 'Features…', 'Features… is first in a ticket-site event\'s menu too', siteMenu);
+    await t.eval(`[...document.querySelectorAll('#events .event:not(.hand) .event-menu button')].find(b => b.textContent === 'Features…').click()`);
+    const formOf = sel => `(() => { const f = document.querySelector('${sel} .features-form'); if (!f) return null;
+      return { head: f.querySelector('.ff-head strong').textContent, groups: [...f.querySelectorAll('.ff-group')].map(g => g.textContent),
+        rows: [...f.querySelectorAll('.ff-row')].map(r => ({ label: r.querySelector('label').textContent.trim(), on: r.querySelector('input[type=checkbox]').checked,
+          disabled: r.querySelector('input[type=checkbox]').disabled, num: r.querySelector('.ff-num') ? { value: r.querySelector('.ff-num').value, disabled: r.querySelector('.ff-num').disabled } : null,
+          notes: r.querySelector('.ff-notes') ? r.querySelector('.ff-notes').innerText.replace(/\\s+/g, ' ').trim() : '' })) }; })()`;
+    const siteForm = await until(() => t.eval(formOf('#events .event:not(.hand)')), 2000);
+    const rowOf = (form, label) => form && form.rows.find(r => r.label === label);
+    expect(!!siteForm && siteForm.rows.length === 8 && siteForm.groups.join('|') === 'Seats on the ticket site|viagogo market',
+      'Features… opens the 8 boxes, in their two groups', siteForm);
+    const seatsRow = rowOf(siteForm, 'Watch seats');
+    expect(!!seatsRow && !seatsRow.on && !seatsRow.disabled && /also on for Ana/.test(seatsRow.notes) && /The team sweeps 1 event: about 4 eBileta Kosovo requests an hour\./.test(seatsRow.notes),
+      'Watch seats: tickable, who else has it, and what the team\'s sweeping costs', seatsRow);
+    const vgRow = rowOf(siteForm, 'Last sale');
+    expect(!!vgRow && vgRow.disabled && /needs a viagogo link/.test(vgRow.notes) && /Edit event/.test(vgRow.notes),
+      'a viagogo box with no viagogo link is greyed, says why and offers Edit event', vgRow);
+    const salesRow = rowOf(siteForm, 'Estimated sales');
+    expect(!!salesRow && salesRow.num && salesRow.num.value === '4' && salesRow.num.disabled, 'its number shows the default and waits for the tick', salesRow);
+
+    await t.eval(`(() => { const r = [...document.querySelectorAll('#events .event:not(.hand) .features-form .ff-row')].find(x => x.querySelector('label').textContent.trim() === 'Watch seats'); r.querySelector('input[type=checkbox]').click(); return true; })()`);
+    const savedSeats = await until(() => t.eval(`(() => { const m = (window.__log || []).filter(x => x.type === 'saveFeatures').pop(); return m ? m : null; })()`), 2000);
+    expect(!!savedSeats && savedSeats.eventKey === 'ebileta-ks:1215' && savedSeats.features && savedSeats.features.seats === true && !savedSeats.numbers,
+      'ticking sends that one box for that event', savedSeats);
+    const siteLine = await until(() => t.eval(`(() => { const x = document.querySelector('#events .event:not(.hand) .event-features'); return x && /you/.test(x.textContent) ? x.textContent : null; })()`), 3000);
+    expect(siteLine === 'Features: Watch seats — you, Ana', 'the event\'s Features line names who has what, you first', siteLine);
+    const ticked = await t.eval(formOf('#events .event:not(.hand)'));
+    expect(!!rowOf(ticked, 'Watch seats') && rowOf(ticked, 'Watch seats').on, 'the form stays open and shows the tick', ticked && rowOf(ticked, 'Watch seats'));
+
+    /* the event's own sweep set to Off stops Watch seats; Sweep: Default puts it back */
+    await t.eval(`(() => { window.__sweepOff = true; return true; })()`);
+    await t.eval(`(() => { const r = [...document.querySelectorAll('#events .event:not(.hand) .features-form .ff-row')].find(x => x.querySelector('label').textContent.trim() === 'Sectors on sale'); r.querySelector('input[type=checkbox]').click(); return true; })()`);
+    const offRow = await until(async () => { const f = await t.eval(formOf('#events .event:not(.hand)')); const r = rowOf(f, 'Watch seats'); return r && /sweep is Off/.test(r.notes) ? r : null; }, 3000);
+    expect(!!offRow && /Sweep: Default/.test(offRow.notes), 'an event swept Off says Watch seats is not running and offers Sweep: Default', offRow);
+    await t.eval(`[...document.querySelectorAll('#events .event:not(.hand) .features-form button')].find(b => b.textContent === 'Sweep: Default').click()`);
+    const sentDefault = await until(() => t.eval(`(() => { const m = (window.__log || []).find(x => x.type === 'sweepDefault'); return m ? m.key : null; })()`), 2000);
+    expect(sentDefault === 'ebileta-ks:1215', 'Sweep: Default asks the worker for that event', sentDefault);
+    const backOn = await until(async () => { const f = await t.eval(formOf('#events .event:not(.hand)')); const r = rowOf(f, 'Watch seats'); return r && !/sweep is Off/.test(r.notes) ? r : null; }, 3000);
+    expect(!!backOn, 'and the note goes once it is back on the default', backOn);
+
+    /* then a hand-made event: no seats boxes, and a number changes only while its box is ticked */
+    await t.eval(`(() => { const r = [...document.querySelectorAll('#events .event:not(.hand) .features-form button')].find(b => b.textContent === 'Close'); r.click(); return true; })()`);
+    await sleep(120);
+    expect(await t.eval(`!document.querySelector('#events .event:not(.hand) .features-form')`), 'Close hides the checklist');
+
+    await t.eval(`(() => { const e = document.querySelector('#events .event.hand'); [...e.querySelectorAll('button')].find(b => b.textContent === '⋯').click(); return true; })()`);
+    await sleep(120);
+    await t.eval(`[...document.querySelectorAll('#events .event.hand .event-menu button')].find(b => b.textContent === 'Features…').click()`);
+    const handForm = await until(() => t.eval(formOf('#events .event.hand')), 2000);
+    const handSeats = rowOf(handForm, 'Watch seats');
+    expect(!!handSeats && handSeats.disabled && /needs a ticket site/.test(handSeats.notes) && /Add ticket-site link/.test(handSeats.notes),
+      'on a hand-made event the seats boxes are greyed, with Add ticket-site link', handSeats);
+    const handSales = rowOf(handForm, 'Estimated sales');
+    expect(!!handSales && !handSales.disabled && handSales.num && handSales.num.disabled, 'its viagogo boxes can be ticked', handSales);
+    await t.eval(`(() => { const r = [...document.querySelectorAll('#events .event.hand .features-form .ff-row')].find(x => x.querySelector('label').textContent.trim() === 'Estimated sales'); r.querySelector('input[type=checkbox]').click(); return true; })()`);
+    const numOn = await until(async () => { const f = await t.eval(formOf('#events .event.hand')); const r = rowOf(f, 'Estimated sales'); return r && r.on && !r.num.disabled ? r : null; }, 3000);
+    expect(!!numOn, 'ticked, its number can be changed', numOn);
+    await t.eval(`(() => { const i = [...document.querySelectorAll('#events .event.hand .features-form .ff-row')].find(x => x.querySelector('label').textContent.trim() === 'Estimated sales').querySelector('.ff-num'); i.value = '7'; i.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+    const savedNum = await until(() => t.eval(`(() => { const m = (window.__log || []).filter(x => x.type === 'saveFeatures' && x.numbers).pop(); return m || null; })()`), 2000);
+    expect(!!savedNum && savedNum.eventKey === 'ev:e1' && savedNum.numbers.vgSalesMin === 7 && !savedNum.features, 'a new number is saved on its own', savedNum);
+    await t.eval(`[...document.querySelectorAll('#events .event.hand .features-form .ff-row')].find(x => x.querySelector('label').textContent.trim() === 'Watch seats').querySelectorAll('button')[0].click()`);
+    const linkBox = await until(() => t.eval(`!document.querySelector('#events .event.hand .features-form') && !!document.querySelector('#events .event.hand .event-extras') && document.querySelector('#events .event.hand .event-extras').innerText.length > 0`), 2000);
+    expect(!!linkBox, 'Add ticket-site link closes the checklist and opens the ticket-site box', linkBox);
 
     console.log('\n== New event');
     await t.eval('window.__t.press("#addForm .seg button", "New event")');

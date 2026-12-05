@@ -191,6 +191,12 @@ const Remote = (() => {
   /* the team's price list: what a ticket costs in one sector, typed in the app */
   const toSectorPrice = r => ({ amount: Number(r.amount), currency: r.currency || 'ALL', updatedAt: time(r.updated_at) });
 
+  /* one person's Features on one event, keyed "<user>|<event key>" */
+  const putFeature = (m, r) => {
+    const x = SK.features.normalize(r);
+    if (x.userId && x.eventKey) (m.features = m.features || {})[SK.features.rowKey(x.userId, x.eventKey)] = x;
+  };
+
   const toScanMeta = r => ({ at: time(r.scanned_at), summary: r.summary || {}, by: r.scanned_by || '' });
   const toLease = r => ({ deviceId: r.device_id, userId: r.user_id, expiresAt: time(r.expires_at) });
 
@@ -303,7 +309,12 @@ const Remote = (() => {
     { name: 'heldListings', table: 'held_listings', optional: true,
       replace: (m, rows) => { m.heldListings = {}; for (const r of rows || []) m.heldListings[String(r.listing_id)] = toListing(r); } },
     { name: 'heldSales', table: 'held_sales', optional: true,
-      replace: (m, rows) => { m.heldSales = {}; for (const r of rows || []) m.heldSales[String(r.sale_id)] = toSale(r); } }
+      replace: (m, rows) => { m.heldSales = {}; for (const r of rows || []) m.heldSales[String(r.sale_id)] = toSale(r); } },
+    /* optional: each one's Features per event (2026-12-05, core/features.js),
+     * read by the team. Small: fetched whole, so a row that went with its
+     * event or a Merge goes here too */
+    { name: 'eventFeatures', table: 'event_features', optional: true,
+      replace: (m, rows) => { m.features = {}; for (const r of rows || []) putFeature(m, r); } }
   ];
   const specOf = name => SPECS.find(s => s.name === name);
 
@@ -316,6 +327,7 @@ const Remote = (() => {
     for (const key of Object.keys(m.health)) if (!m.events[key]) delete m.health[key];
     for (const [id, p] of Object.entries(m.purchases || {})) if ((p.eventKey && !m.events[p.eventKey]) || !(m.accounts || {})[p.accountId]) delete m.purchases[id];
     for (const key of Object.keys(m.sectorPrices || {})) if (!m.events[key]) delete m.sectorPrices[key];
+    for (const [k, f] of Object.entries(m.features || {})) if (!m.events[f.eventKey]) delete m.features[k];
     if (m.depositSales) m.depositSales = m.depositSales.filter(k => (m.deposits || {})[k.depositId]);
     for (const [id, r] of Object.entries(m.reservations || {})) if (!m.listings[r.listingId]) delete m.reservations[id];
     for (const [id, t] of Object.entries(m.tickets || {})) if (!(m.purchases || {})[t.purchaseId]) delete m.tickets[id];
@@ -640,7 +652,7 @@ const Remote = (() => {
    * large and only the drawer and the app read them. Listed without their
    * rows or summary (rows: null): the rows of the scans picked to compare
    * come with vgScanRows. */
-  const VG_SCAN_LIST = 'id,vg_event_id,event_key,name,start_text,scanned_at,signed_in,complete,shown,total,listings,currency,saved_by,created_at';
+  const VG_SCAN_LIST = 'id,user_id,vg_event_id,event_key,name,start_text,scanned_at,signed_in,complete,shown,total,listings,currency,saved_by,created_at';
   /* -> { answer: save_vg_scan's answer, list: the event's stored scans now } */
   async function saveVgScan(row, replaceId, auto) {
     const answer = await Supa.rpc('save_vg_scan', { p_scan: row, p_replace: replaceId ? Number(replaceId) : null, p_auto: !!auto });
@@ -668,6 +680,28 @@ const Remote = (() => {
     const rows = await Supa.rest('GET', `vg_scans?select=${VG_SCAN_LIST},summary&scanned_at=lt.${enc(cutoffIso)}&order=vg_event_id.asc,scanned_at.asc&limit=${Number(limit) || 1000}`);
     return (rows || []).map(SK.market.scanFromRow);
   }
+  /* the newest stored scan of each of these viagogo events (Features: Scan
+   * reminder) -> { <vg id>: { at, by, userId } }; one never stored is missing */
+  async function latestVgScans(ids) {
+    const list = [...new Set((ids || []).map(String).filter(x => /^\d{5,}$/.test(x)))].slice(0, 200);
+    if (!list.length) return {};
+    const rows = await Supa.rpc('vg_scan_latest', { p_ids: list });
+    const out = {};
+    for (const r of rows || []) out[String(r.vg_event_id)] = { at: Date.parse(r.scanned_at) || 0, by: r.saved_by || '', userId: r.user_id || null };
+    return out;
+  }
+
+  /* ---------------- features per event -------------------------------- */
+
+  /* your own row: every box as true / false, and both numbers (the database
+   * keeps only its eight keys and refuses a number out of range: bad_number) */
+  async function saveFeatures(userId, eventKey, features, numbers) {
+    const row = SK.features.toRow(userId, eventKey, features, numbers);
+    const r = first(await Supa.rest('POST', 'event_features', { body: [row], prefer: 'resolution=merge-duplicates,return=representation' }));
+    if (r) await mutateMirror(m => { putFeature(m, r); });
+    return r ? SK.features.normalize(r) : null;
+  }
+
   /* one event's UTC day into its daily record -> compact_vg_day's answer */
   async function compactVgDay(vgEventId, day, dbIds, summary) {
     return Supa.rpc('compact_vg_day', { p_event: String(vgEventId), p_day: day, p_ids: (dbIds || []).map(Number), p_summary: summary });
@@ -996,7 +1030,8 @@ const Remote = (() => {
     pull, toEvent, toRequest, toVenue,
     insertEvent, createEvent, patchEvent, deleteEvent, linkEventItems, mergeIntoSiteEvent, insertVenue, patchVenue, deleteVenue,
     insertRequest, insertRequests, patchRequest, insertAccount, insertPurchases, insertTickets, insertReservation, confirmReservation, deleteReservation, deleteRequest, deleteRequests, saveListings, patchListing, patchListings, deleteListings, saveSales, patchSales,
-    patchTickets, unlinkTickets, shareSell, shareUnlink, insertSale, insertLastSale, patchLastSale, saveVgScan, listVgScans, vgScanRows, deleteVgScan, dueVgScans, compactVgDay, saveFx,
+    patchTickets, unlinkTickets, shareSell, shareUnlink, insertSale, insertLastSale, patchLastSale, saveVgScan, listVgScans, vgScanRows, deleteVgScan, dueVgScans, compactVgDay, latestVgScans, saveFx,
+    saveFeatures,
     baselineState, casState, resetState, forgetRequest,
     saveScans, fetchScans, saveHealth,
     claimLease, releaseLease, readLease,

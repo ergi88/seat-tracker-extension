@@ -89,11 +89,12 @@ test('only a sector that went from none to some is announced', () => {
   assert.ok(/if \(known\.has\(String\(id\)\)\) continue;/.test(body), 'an opening is announced once, not every sweep');
 });
 
-test('it reaches the whole team, and says what opened', () => {
+test('it reaches whoever ticked Sectors on sale on the event, and says what opened', () => {
   const src = fs.readFileSync(path.join(ROOT, 'bg/alerts.js'), 'utf8');
   const fn = /async function sectorsOpen\(key, opened\) \{([\s\S]*?)\n  \}/.exec(src);
   assert.ok(fn, 'the alert exists');
-  assert.ok(/m\.members\.length \? m\.members\.map/.test(fn[1]), 'every member gets it: the sector belongs to no one request');
+  /* the whole team until 7.15.0; now the people whose box runs (Features per event) */
+  assert.ok(/featureUsers\(m, key, 'sectorsOpen'\)/.test(fn[1]), 'only the people whose Sectors on sale box runs on the event');
   assert.ok(/free|longest/.test(fn[1]), 'and it says how many seats and how long a block');
 
   const SK = require(path.join(ROOT, 'core/util.js'));

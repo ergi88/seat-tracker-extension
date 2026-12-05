@@ -581,7 +581,7 @@
       complete: !!r.complete, signedIn: !!r.signed_in,
       shown: r.shown === null || r.shown === undefined ? null : Number(r.shown),
       total: r.total === null || r.total === undefined ? null : Number(r.total),
-      listings: Number(r.listings) || 0, by: r.saved_by || '',
+      listings: Number(r.listings) || 0, by: r.saved_by || '', userId: r.user_id || null,
       currency: r.currency || (Array.isArray(r.rows) ? currencyOf(r.rows) : ''),
       rows: Array.isArray(r.rows) ? r.rows : null,
       ...(r.summary ? { summary: r.summary } : {})
@@ -718,7 +718,9 @@
    *      sections: { [k]: { label, listings, tickets, min, med, max } },
    *      delta: null | { from, fromId, gone, less, added, more, up, down, sections } }
    * gone / less: { listings, tickets, value } (value at the old price);
-   * estimated sold = gone + less (a listing taken down looks the same). */
+   * estimated sold = gone + less (a listing taken down looks the same).
+   * delta.sections[k]: { gone, less, added, min? }; min = [cheapest before,
+   * cheapest now], only for a section with listings in both (since 7.15.0). */
   function scanSummary(scan, prev) {
     const live = ((scan && scan.rows) || []).filter(forSale);
     const sections = {};
@@ -752,6 +754,14 @@
             const x = sec(c.k).less; x[0]++; x[1] += -move; x[2] += v;
           } else if (move > 0) { more.listings++; more.tickets += move; }
         }
+      }
+      /* each section's cheapest in the scan before and in this one, when it
+       * has listings in both (features per event: Cheapest moved) */
+      const before = {};
+      for (const r of prev.rows.filter(forSale)) (before[r.k] = before[r.k] || []).push(r);
+      for (const k of Object.keys(sections)) {
+        const a = before[k] ? statsOf(before[k]).min : null, b = sections[k].min;
+        if (a !== null && b !== null) sec(k).min = [a, b];
       }
       gone.value = r2(gone.value);
       less.value = r2(less.value);
