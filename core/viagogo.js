@@ -8,7 +8,8 @@
  * viagogo's class names are generated and change with every release, so
  * the page is read by its visible text only, never by class.
  *
- * Matching a listing to a tracked event: a remembered pairing first, then
+ * Matching a listing to a tracked event: the event whose viagogo links hold
+ * its viagogo event first (exact), then a remembered pairing, then
  * the date (+ time) and the words of the title. Titles differ between
  * sites ("Albania vs San Marino - Nations League" / "Shqiperi - San
  * Marino"), so a few Albanian names are folded to English.
@@ -123,8 +124,31 @@
     return { score, words, dated, rejected: false };
   }
 
-  /* -> { key, how } or null when it is not clear */
+  /* the viagogo event numbers an event's links hold (SK.events.vgIdsOf;
+   * here too, for the pages that load this file alone) */
+  const linkedIds = ev => ((ev && Array.isArray(ev.links)) ? ev.links : [])
+    .filter(l => l && l.market === 'viagogo' && /^\d{5,}$/.test(String(l.id || ''))).map(l => String(l.id));
+  const isLinked = ev => linkedIds(ev).length > 0;
+
+  /* The event whose viagogo links hold this viagogo event, or null (plan
+   * 2.7: a viagogo event belongs to one event; the database keeps it so).
+   * events: a list or { key: event } */
+  function eventOfVg(events, vgEventId) {
+    const id = String(vgEventId || '').replace(/\D/g, '');
+    if (id.length < 5) return null;
+    const list = Array.isArray(events) ? events : Object.values(events || {});
+    return list.find(ev => linkedIds(ev).includes(id)) || null;
+  }
+
+  /* Which tracked event a viagogo listing (sale, last sale, page) is on.
+   * Its viagogo event's link first, exact; then the guess, among the events
+   * with no viagogo link only (one that has links is found by them). A
+   * listing with no viagogo number is guessed among all of them.
+   * -> { key, how } or null when it is not clear */
   function pickEvent(listing, events) {
+    const exact = listing && listing.vgEventId ? eventOfVg(events, listing.vgEventId) : null;
+    if (exact) return { key: exact.key, how: 'linked' };
+    if (listing && listing.vgEventId) events = events.filter(ev => !isLinked(ev));
     const key = listingKey(listing);
     const remembered = events.filter(e => e.viagogo && Array.isArray(e.viagogo.events) && e.viagogo.events.includes(key));
     if (remembered.length === 1) return { key: remembered[0].key, how: 'remembered' };
@@ -829,7 +853,7 @@
     isListingsPage, isPricePage, readListingCards, parseListingCard, listingStatus, LISTING_STATUSES,
     paginationOf, currentPage, arrowDead, sweepUrl, sweepReady, SWEEP_TABS,
     isConfirmedPage, readListings, parseCard, parseDetails, readSellDetails, parseWhen, titleWords,
-    listingKey, sectionKey, scoreEvent, pickEvent, sectorFor,
+    listingKey, sectionKey, scoreEvent, eventOfVg, pickEvent, sectorFor,
     listingsApiUrl, apiList, apiTotal, listingFromApi, API_STATUSES, localeOf, pagePath
   };
 

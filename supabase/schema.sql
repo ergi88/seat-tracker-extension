@@ -185,6 +185,35 @@ begin
   return new;
 end $$;
 
+-- "TRIBUNA N105", "n 105" -> "TRIBUNAN105": SK.util.normKey, for names and codes
+create or replace function public.norm_key(p text) returns text
+language sql immutable as $$ select regexp_replace(upper(coalesce(p, '')), '[^A-Z0-9]', '', 'g') $$;
+
+-- ---------------------------------------------------------------- venues
+--   id        'v…' (SK.util.newId('v')); seeded ones: the app's drawing id
+--   tz        the venue's time zone: an event's local day and time become a
+--             real moment through it (SK.events.startsAt)
+--   aliases   other spellings, as sites write the name ("AIR ALBANIA STADIUM")
+--   map_id    the app's drawing of it (src/lib/venues.js VENUES), '' = none
+--   sections  [{ code, name }], in order: a hand-made event's sectors
+create table if not exists public.venues (
+  id         text primary key,
+  name       text not null,
+  city       text not null default '',
+  country    text not null default '',                 -- ISO 3166 alpha-2 ('AL'), '' = not known
+  tz         text not null default 'Europe/Tirane',
+  kind       text not null default 'other',            -- stadium | arena | theatre | club | other
+  capacity   int,
+  aliases    text[] not null default '{}',
+  map_id     text not null default '',
+  sections   jsonb not null default '[]'::jsonb,
+  notes      text not null default '',
+  created_by uuid default auth.uid(),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create unique index if not exists venues_name_city on public.venues (lower(btrim(name)), lower(btrim(city)));
+
 -- --------------------------------------------------------------- requests
 create table if not exists public.user_counters (
   user_id  uuid primary key references auth.users (id) on delete cascade,
@@ -724,7 +753,8 @@ begin
   if p_replace is not null then delete from public.vg_scans where id = p_replace; end if;
   insert into public.vg_scans (user_id, vg_event_id, event_key, name, start_text, scanned_at, signed_in, complete,
       shown, total, listings, currency, rows, summary, saved_by)
-  select auth.uid(), v_ev, (select e.key from public.events e where e.key = nullif(s.event_key, '')),
+  -- the event that links this viagogo event decides (phase 2); else the one the PC said
+  select auth.uid(), v_ev, coalesce(public.event_of_vg(v_ev), (select e.key from public.events e where e.key = nullif(s.event_key, ''))),
          coalesce(s.name, ''), coalesce(s.start_text, ''), v_at, coalesce(s.signed_in, false), true,
          s.shown, s.total, coalesce(s.listings, 0), coalesce(s.currency, ''), v_rows, p_scan->'summary',
          coalesce(s.saved_by, '')
@@ -1103,8 +1133,8 @@ alter table public.tickets drop constraint if exists tickets_status_pin_check;
 alter table public.tickets add constraint tickets_status_pin_check check (
   (status_pin is null and pinned_over is null) or (
     status_pin is not null and pinned_over is not null and
-    status_pin  in ('awaiting_tickets', 'ready', 'listed', 'reserved', 'sold', 'awaiting_payout', 'paid_out', 'done', 'sold_elsewhere', 'unsold') and
-    pinned_over in ('awaiting_tickets', 'ready', 'listed', 'reserved', 'sold', 'awaiting_payout', 'paid_out', 'done', 'sold_elsewhere', 'unsold')));
+    status_pin  in ('awaiting_tickets', 'ready', 'listed', 'reserved', 'sold', 'awaiting_payout', 'paid_out', 'to_pass_on', 'done', 'sold_elsewhere', 'unsold') and
+    pinned_over in ('awaiting_tickets', 'ready', 'listed', 'reserved', 'sold', 'awaiting_payout', 'paid_out', 'to_pass_on', 'done', 'sold_elsewhere', 'unsold')));
 
 -- ------------------------------------------------------------ reservations
 -- A buyer viagogo is still checking ("Please reserve these tickets while we
@@ -1359,6 +1389,12 @@ begin
   end if;
   if exists (select 1 from public.tickets where id = any(v_ids) and share_id is not null and share_id <> p_share) then
     raise exception 'share_other: a ticket is in another share already';
+  end if;
+  /* selling for someone (2026-12-05): a lot or a ticket marked as someone
+   * else's is not shared; a share splits everything its own way */
+  if exists (select 1 from public.purchases where id = p_purchase and (for_user is not null or for_name <> ''))
+     or exists (select 1 from public.tickets where id = any(v_ids) and (for_name <> '' or (for_user is not null and for_user <> user_id))) then
+    raise exception 'share_marked: it is marked as someone else''s: tickets sold for someone are not shared';
   end if;
   if exists (select 1 from public.tickets where id = any(v_ids) and sale_id is not null) or exists (
        select 1 from public.purchases p
@@ -1615,6 +1651,1314 @@ do $$ begin
   end if;
 end $$;
 
+-- ============================================== events and venues (2026-12-04)
+-- docs/plans/events-venues.md, phase 1. An event no longer needs a ticket
+-- site: anyone on the team can make one by hand (key 'ev:…'), at a venue from
+-- the team's venues table, and buy tickets for it wherever they were sold.
+-- A ticket-site event keeps its key ('ebileta:2153') and gets the same new
+-- fields. Requests and seat scans stay on ticket-site events only.
+-- Extension 7.15.0 and the app read all of it; an older extension must not
+-- meet an event with no site, so 7.15.0 is required before the first one.
+
+-- Every venue is checked and tidied here, so the extension and the app get
+-- the same answers (bad_venue: …, venue_taken: …).
+create or replace function public.check_venue() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  v_s jsonb; v_code text; v_name text; v_keys text[] := '{}'; v_out jsonb := '[]'::jsonb;
+  v_alias text; v_aliases text[] := '{}'; v_akeys text[] := '{}'; v_other record;
+begin
+  new.name := btrim(coalesce(new.name, ''));
+  if new.name = '' then raise exception 'bad_venue: a venue needs a name'; end if;
+  if char_length(new.name) > 120 then raise exception 'bad_venue: the name is too long (120 at most)'; end if;
+  new.city := btrim(coalesce(new.city, ''));
+  new.country := upper(btrim(coalesce(new.country, '')));
+  if new.country <> '' and new.country !~ '^[A-Z]{2}$' then
+    raise exception 'bad_venue: the country is a two-letter code (AL, XK, DE…)';
+  end if;
+  new.tz := btrim(coalesce(new.tz, ''));
+  if tg_op = 'INSERT' or new.tz is distinct from old.tz then
+    if not exists (select 1 from pg_timezone_names where name = new.tz) then
+      raise exception 'bad_venue: % is not a time zone (Europe/Tirane, Europe/Berlin…)', new.tz;
+    end if;
+  end if;
+  new.kind := coalesce(nullif(btrim(new.kind), ''), 'other');
+  if new.kind not in ('stadium', 'arena', 'theatre', 'club', 'other') then
+    raise exception 'bad_venue: unknown venue type %', new.kind;
+  end if;
+  if new.capacity is not null and new.capacity <= 0 then raise exception 'bad_venue: the capacity must be above 0'; end if;
+  -- other spellings: trimmed, empty and repeated ones dropped
+  foreach v_alias in array coalesce(new.aliases, '{}') loop
+    v_alias := btrim(coalesce(v_alias, ''));
+    if v_alias = '' or public.norm_key(v_alias) = any(v_akeys) then continue; end if;
+    v_akeys := v_akeys || public.norm_key(v_alias);
+    v_aliases := v_aliases || v_alias;
+  end loop;
+  new.aliases := v_aliases;
+  new.map_id := btrim(coalesce(new.map_id, ''));
+  -- sections: [{ code, name }], codes unique once folded
+  if jsonb_typeof(new.sections) is distinct from 'array' then raise exception 'bad_venue: sections must be a list'; end if;
+  if jsonb_array_length(new.sections) > 2000 then raise exception 'bad_venue: too many sections (2000 at most)'; end if;
+  for v_s in select value from jsonb_array_elements(new.sections) loop
+    if jsonb_typeof(v_s) = 'string' then v_s := jsonb_build_object('code', v_s #>> '{}'); end if;
+    if jsonb_typeof(v_s) is distinct from 'object' then raise exception 'bad_venue: a section is { code, name }'; end if;
+    v_code := btrim(coalesce(v_s ->> 'code', ''));
+    v_name := btrim(coalesce(v_s ->> 'name', ''));
+    if v_code = '' or public.norm_key(v_code) = '' then raise exception 'bad_venue: every section needs a code'; end if;
+    if char_length(v_code) > 40 or char_length(v_name) > 80 then raise exception 'bad_venue: section % is too long', v_code; end if;
+    if public.norm_key(v_code) = any(v_keys) then raise exception 'bad_venue: section % is there twice', v_code; end if;
+    v_keys := v_keys || public.norm_key(v_code);
+    v_out := v_out || jsonb_build_array(jsonb_build_object('code', v_code, 'name', v_name));
+  end loop;
+  new.sections := v_out;
+  new.notes := btrim(coalesce(new.notes, ''));
+  if char_length(new.notes) > 2000 then raise exception 'bad_venue: the notes are too long (2000 at most)'; end if;
+  -- the same name in the same city: one venue
+  select id, name, city into v_other from public.venues
+   where id <> new.id and lower(btrim(name)) = lower(new.name) and lower(btrim(city)) = lower(new.city) limit 1;
+  if found then
+    raise exception 'venue_taken: % % is already a venue', v_other.name, case when v_other.city <> '' then 'in ' || v_other.city else '(no city)' end;
+  end if;
+  return new;
+end $$;
+
+drop trigger if exists venues_check on public.venues;
+create trigger venues_check before insert or update on public.venues
+  for each row execute function public.check_venue();
+
+-- the venue a site's text names: by name or another spelling, folded; equal
+-- first, then one the text contains (4 letters at least, the longest wins).
+-- SK.events.matchVenue is the same rule.
+create or replace function public.match_venue(p_text text) returns text
+language sql stable set search_path = public as $$
+  with t as (select public.norm_key(p_text) as k),
+  c as (select v.id, public.norm_key(n) as nk from public.venues v cross join lateral unnest(array[v.name] || v.aliases) n)
+  select c.id from c, t
+   where t.k <> '' and c.nk <> '' and (c.nk = t.k or (length(c.nk) >= 4 and position(c.nk in t.k) > 0))
+   order by (c.nk = t.k) desc, length(c.nk) desc, c.id
+   limit 1
+$$;
+
+-- ---------------------------------------------------------------- events
+-- site and site_id: both set (a ticket-site event) or both null (hand-made)
+alter table public.events alter column site drop not null;
+alter table public.events alter column site_id drop not null;
+do $$ begin
+  alter table public.events add constraint events_site_pair check ((site is null) = (site_id is null));
+exception when duplicate_object then null; end $$;
+create unique index if not exists events_site on public.events (site, site_id) where site is not null;
+--   venue_id      the venue (venues), which gives the time zone
+--   kind          football | basketball | sport | concert | festival | theatre | other
+--   details       the type's fields: home, away, competition (sports), artist,
+--                 tour (concert), lineup (festival)
+--   title_auto    the title is built from those fields (SK.events.titleOf)
+--   starts_on     the local day at the venue; starts_time: its local time, null = TBA
+--   status        scheduled | postponed | cancelled
+--   links         [{ market: 'viagogo' | 'stubhub', id, url }]: where it is sold on
+--   ticket_url    the page the tickets are first sold on (Ticketmaster, a club's shop…)
+--   face_currency what the face value is printed in: a new lot's currency
+alter table public.events add column if not exists venue_id      text references public.venues (id) on delete restrict;
+alter table public.events add column if not exists kind          text not null default 'other';
+alter table public.events add column if not exists details       jsonb not null default '{}'::jsonb;
+alter table public.events add column if not exists title_auto    boolean not null default false;
+alter table public.events add column if not exists starts_on     date;
+alter table public.events add column if not exists starts_time   time;
+alter table public.events add column if not exists status        text not null default 'scheduled';
+alter table public.events add column if not exists links         jsonb not null default '[]'::jsonb;
+alter table public.events add column if not exists ticket_url    text not null default '';
+alter table public.events add column if not exists face_currency text not null default '';
+alter table public.events add column if not exists notes         text not null default '';
+create index if not exists events_links on public.events using gin (links jsonb_path_ops);
+create index if not exists events_venue on public.events (venue_id);
+-- one event per venue, day and time; no time = the day's one "TBA" slot;
+-- cancelled ones do not count (check_event says which event is there first)
+create unique index if not exists events_slot on public.events
+  (venue_id, starts_on, coalesce(starts_time::text, 'tba'))
+  where venue_id is not null and starts_on is not null and status <> 'cancelled';
+
+-- Every event is checked and tidied here (bad_event: …, bad_link: …,
+-- link_taken: …, slot_taken: …), so both clients show the same words.
+-- The links follow SK.events.parseLink; a viagogo event number is read as
+-- SK.lastSales.eventIdFrom reads it.
+create or replace function public.check_event() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  v_fields text[]; v_k text; v_v jsonb; v_details jsonb := '{}'::jsonb;
+  v_l jsonb; v_links jsonb := '[]'::jsonb; v_market text; v_id text; v_url text; v_host text;
+  v_other record;
+begin
+  if (new.site is null) <> (new.site_id is null) then raise exception 'bad_event: a ticket site needs its event number'; end if;
+  new.kind := coalesce(nullif(btrim(new.kind), ''), 'other');
+  if new.kind not in ('football', 'basketball', 'sport', 'concert', 'festival', 'theatre', 'other') then
+    raise exception 'bad_event: unknown event type %', new.kind;
+  end if;
+  new.status := coalesce(nullif(btrim(new.status), ''), 'scheduled');
+  if new.status not in ('scheduled', 'postponed', 'cancelled') then
+    raise exception 'bad_event: unknown status %', new.status;
+  end if;
+  -- the type's own fields: strings of 120 at most; a field of another type
+  -- (left over from a change of type) is dropped, and so is an empty one
+  v_fields := case when new.kind in ('football', 'basketball', 'sport') then array['home', 'away', 'competition']
+                   when new.kind = 'concert' then array['artist', 'tour']
+                   when new.kind = 'festival' then array['lineup']
+                   else '{}'::text[] end;
+  if jsonb_typeof(coalesce(new.details, '{}'::jsonb)) is distinct from 'object' then raise exception 'bad_event: details must be an object'; end if;
+  for v_k, v_v in select key, value from jsonb_each(coalesce(new.details, '{}'::jsonb)) loop
+    if not (v_k = any(v_fields)) or jsonb_typeof(v_v) = 'null' then continue; end if;
+    if jsonb_typeof(v_v) is distinct from 'string' then raise exception 'bad_event: % must be text', v_k; end if;
+    if char_length(btrim(v_v #>> '{}')) > 120 then raise exception 'bad_event: % is too long (120 at most)', v_k; end if;
+    if btrim(v_v #>> '{}') = '' then continue; end if;
+    v_details := v_details || jsonb_build_object(v_k, btrim(v_v #>> '{}'));
+  end loop;
+  new.details := v_details;
+  new.title := btrim(coalesce(new.title, ''));
+  if new.site is null then
+    if new.title = '' then raise exception 'bad_event: a hand-made event needs a title'; end if;
+    if new.starts_on is null then raise exception 'bad_event: a hand-made event needs its date'; end if;
+    if new.venue_id is null then raise exception 'bad_event: a hand-made event needs its venue'; end if;
+  end if;
+  new.ticket_url := btrim(coalesce(new.ticket_url, ''));
+  if new.ticket_url <> '' and new.ticket_url !~* '^https?://[^\s/]+\.[^\s]*$' then
+    raise exception 'bad_event: the original ticket link must be a web address';
+  end if;
+  if char_length(new.ticket_url) > 500 then raise exception 'bad_event: the original ticket link is too long'; end if;
+  new.face_currency := upper(btrim(coalesce(new.face_currency, '')));
+  if new.face_currency <> '' and new.face_currency !~ '^[A-Z]{3}$' then
+    raise exception 'bad_event: the face-value currency is a three-letter code (EUR, ALL…)';
+  end if;
+  new.notes := btrim(coalesce(new.notes, ''));
+  if char_length(new.notes) > 2000 then raise exception 'bad_event: the notes are too long (2000 at most)'; end if;
+
+  -- links: a list of at most 20 { market, id, url }, tidied
+  if jsonb_typeof(coalesce(new.links, '[]'::jsonb)) is distinct from 'array' then raise exception 'bad_link: links must be a list'; end if;
+  if jsonb_array_length(coalesce(new.links, '[]'::jsonb)) > 20 then raise exception 'bad_link: 20 links at most'; end if;
+  for v_l in select value from jsonb_array_elements(coalesce(new.links, '[]'::jsonb)) loop
+    if jsonb_typeof(v_l) is distinct from 'object' then raise exception 'bad_link: a link is { market, id, url }'; end if;
+    v_market := lower(btrim(coalesce(v_l ->> 'market', '')));
+    v_url := btrim(coalesce(v_l ->> 'url', ''));
+    v_id := btrim(coalesce(v_l ->> 'id', ''));
+    v_host := '';
+    if v_url <> '' then
+      v_host := lower(coalesce((regexp_match(v_url, '^https://([^/?#:@\s]+)(?::\d+)?(?:[/?#]|$)', 'i'))[1], ''));
+      if v_host = '' then raise exception 'bad_link: % is not an https:// link', v_url; end if;
+      if v_market = '' then
+        v_market := case when v_host ~ '(^|\.)viagogo\.[a-z]{2,3}(\.[a-z]{2})?$' then 'viagogo'
+                         when v_host ~ '(^|\.)stubhub\.[a-z]{2,3}(\.[a-z]{2})?$' then 'stubhub' else '' end;
+      end if;
+    end if;
+    if v_market not in ('viagogo', 'stubhub') then raise exception 'bad_link: only viagogo and StubHub event links'; end if;
+    if v_url <> '' and v_host !~ ('(^|\.)' || v_market || '\.[a-z]{2,3}(\.[a-z]{2})?$') then
+      raise exception 'bad_link: % is not a % page', v_url, case when v_market = 'viagogo' then 'viagogo' else 'StubHub' end;
+    end if;
+    if v_market = 'viagogo' then
+      v_id := coalesce((regexp_match(v_url, '/E-(\d{5,})', 'i'))[1], (regexp_match(v_url, '[?&]EventID=(\d{5,})', 'i'))[1],
+                       case when v_id ~ '^\d{5,}$' then v_id end);
+      if v_id is null then raise exception 'bad_link: no viagogo event number in %', coalesce(nullif(v_url, ''), 'that link'); end if;
+    else
+      v_id := coalesce((regexp_match(v_url, '/event/(\d+)', 'i'))[1], case when v_id ~ '^\d+$' then v_id end, '');
+    end if;
+    if char_length(v_url) > 500 then raise exception 'bad_link: that link is too long'; end if;
+    -- the same link twice on one event: kept once
+    if v_id <> '' and v_links @> jsonb_build_array(jsonb_build_object('market', v_market, 'id', v_id)) then continue; end if;
+    if v_id = '' and v_links @> jsonb_build_array(jsonb_build_object('market', v_market, 'url', v_url)) then continue; end if;
+    v_links := v_links || jsonb_build_array(jsonb_build_object('market', v_market, 'id', v_id, 'url', v_url));
+  end loop;
+  new.links := v_links;
+
+  -- a viagogo event (or a StubHub one with its number) belongs to one event
+  if jsonb_array_length(new.links) > 0 and (tg_op = 'INSERT' or new.links is distinct from old.links) then
+    perform pg_advisory_xact_lock(hashtext('event-links'));
+    for v_l in select value from jsonb_array_elements(new.links) loop
+      if v_l ->> 'id' = '' then continue; end if;
+      select e.num, e.title into v_other from public.events e
+       where e.key <> new.key and e.links @> jsonb_build_array(jsonb_build_object('market', v_l ->> 'market', 'id', v_l ->> 'id'))
+       limit 1;
+      if found then
+        raise exception 'link_taken: % event % is already on #% %',
+          case when v_l ->> 'market' = 'viagogo' then 'viagogo' else 'StubHub' end, v_l ->> 'id', v_other.num, v_other.title;
+      end if;
+    end loop;
+  end if;
+
+  -- one event per venue, day and time (events_slot), said in words
+  if new.venue_id is not null and new.starts_on is not null and new.status <> 'cancelled'
+     and (tg_op = 'INSERT' or row(new.venue_id, new.starts_on, new.starts_time, new.status)
+                              is distinct from row(old.venue_id, old.starts_on, old.starts_time, old.status)) then
+    perform pg_advisory_xact_lock(hashtext('event-slots'));
+    select e.num, e.title into v_other from public.events e
+     where e.key <> new.key and e.venue_id = new.venue_id and e.starts_on = new.starts_on
+       and coalesce(e.starts_time::text, 'tba') = coalesce(new.starts_time::text, 'tba') and e.status <> 'cancelled'
+     limit 1;
+    if found then
+      raise exception 'slot_taken: #% % is already at this venue on that day%', v_other.num, v_other.title,
+        case when new.starts_time is null then ' with no time set (give one of them a time)' else ' and time' end;
+    end if;
+  end if;
+  return new;
+end $$;
+
+drop trigger if exists events_check on public.events;
+create trigger events_check before insert or update on public.events
+  for each row execute function public.check_event();
+
+-- Requests only on an event with a ticket site: nothing else can be scanned.
+create or replace function public.check_request_event() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if exists (select 1 from public.events e where e.key = new.event_key and e.site is null) then
+    raise exception 'no_site: this event has no ticket site to scan';
+  end if;
+  return new;
+end $$;
+
+drop trigger if exists requests_event_check on public.requests;
+create trigger requests_event_check before insert or update of event_key on public.requests
+  for each row execute function public.check_request_event();
+
+-- Lots never go with their event: an event with lots cannot be deleted, even
+-- by an older build (it was on delete cascade before 2026-12-04).
+do $$ begin
+  if exists (select 1 from pg_constraint where conname = 'purchases_event_key_fkey' and confdeltype <> 'r') then
+    alter table public.purchases drop constraint purchases_event_key_fkey;
+  end if;
+  if not exists (select 1 from pg_constraint where conname = 'purchases_event_key_fkey') then
+    alter table public.purchases add constraint purchases_event_key_fkey
+      foreign key (event_key) references public.events (key) on delete restrict;
+  end if;
+end $$;
+
+-- "Bought on": the seller of a lot (SK.events.SELLERS: ticketmaster, eventim,
+-- axs, seetickets, ebileta, efinity, posttick, official) or the name typed
+-- for Other. Checked in core; the database only caps the length.
+alter table public.purchases add column if not exists bought_from text not null default '';
+do $$ begin
+  alter table public.purchases add constraint purchases_bought_from_len check (char_length(bought_from) <= 60);
+exception when duplicate_object then null; end $$;
+
+-- Deleting an event (4.3 of the plan): only when nobody on the team has an
+-- open request, a lot, a listing or a sale on it. Otherwise it says what is
+-- there, and whose, so the person can archive it instead. Done requests,
+-- scans, health and the price list go with it; viagogo scans and last sales
+-- stay, unlinked. -> { deleted: true }
+--   | { deleted: false, reason: 'in_use', counts: { requests, lots, listings, sales }, by: [names] }
+--   | { deleted: false, reason: 'gone' }
+create or replace function public.delete_event(p_key text) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare v_req int; v_lots int; v_lst int; v_sal int; v_by jsonb;
+begin
+  if not public.is_member() then raise exception 'not_member: not on the team'; end if;
+  perform 1 from public.events where key = p_key for update;
+  if not found then return jsonb_build_object('deleted', false, 'reason', 'gone'); end if;
+  select count(*) into v_req from public.requests where event_key = p_key and not done;
+  select count(*) into v_lots from public.purchases where event_key = p_key;
+  select count(*) into v_lst from public.listings where event_key = p_key;
+  select count(*) into v_sal from public.sales where event_key = p_key;
+  if v_req + v_lots + v_lst + v_sal > 0 then
+    select coalesce(jsonb_agg(distinct coalesce(nullif(p.display_name, ''), 'someone')), '[]'::jsonb) into v_by
+      from (select user_id from public.requests where event_key = p_key and not done
+            union select user_id from public.purchases where event_key = p_key
+            union select user_id from public.listings where event_key = p_key
+            union select user_id from public.sales where event_key = p_key) u
+      left join public.profiles p on p.user_id = u.user_id;
+    return jsonb_build_object('deleted', false, 'reason', 'in_use',
+      'counts', jsonb_build_object('requests', v_req, 'lots', v_lots, 'listings', v_lst, 'sales', v_sal), 'by', v_by);
+  end if;
+  delete from public.events where key = p_key;
+  return jsonb_build_object('deleted', true);
+end $$;
+
+-- ============================ viagogo links pair exactly (2026-12-04, phase 2)
+-- docs/plans/events-venues.md section 5. A viagogo event belongs to the one
+-- event whose links hold it (check_event keeps it to one): its listings,
+-- sales, last sales and stored scans go there, with no guessing. Guessing is
+-- left for viagogo events no event links to.
+
+-- the viagogo event numbers of a list of links
+create or replace function public.vg_ids_of(p_links jsonb) returns text[]
+language sql immutable as $$
+  select coalesce(array_agg(distinct l ->> 'id'), '{}'::text[])
+    from jsonb_array_elements(case when jsonb_typeof(p_links) = 'array' then p_links else '[]'::jsonb end) l
+   where l ->> 'market' = 'viagogo' and coalesce(l ->> 'id', '') ~ '^\d{5,}$'
+$$;
+
+-- the event a viagogo event belongs to, or null
+create or replace function public.event_of_vg(p_vg text) returns text
+language sql stable security definer set search_path = public as $$
+  select e.key from public.events e
+   where coalesce(p_vg, '') ~ '^\d{5,}$'
+     and e.links @> jsonb_build_array(jsonb_build_object('market', 'viagogo', 'id', p_vg))
+   limit 1
+$$;
+
+-- The sector of an event a section's text names, folded ("e 106" = E106):
+-- a ticket site's sectors, or a hand-made event's venue sections (the code is
+-- the id). null when none does.
+create or replace function public.sector_of_text(p_key text, p_text text) returns text
+language sql stable security definer set search_path = public as $$
+  select s.id from (
+    select coalesce(x ->> 'id', x ->> 'code') as id, x ->> 'code' as code
+      from public.events e, jsonb_array_elements(case when jsonb_typeof(e.sectors) = 'array' then e.sectors else '[]'::jsonb end) x
+     where e.key = p_key and e.site is not null
+    union all
+    select x ->> 'code', x ->> 'code'
+      from public.events e join public.venues v on v.id = e.venue_id, jsonb_array_elements(v.sections) x
+     where e.key = p_key and e.site is null
+  ) s
+  where public.norm_key(p_text) <> '' and public.norm_key(s.code) = public.norm_key(p_text)
+  limit 1
+$$;
+
+-- What carries an event's viagogo events but is elsewhere, and moving it onto
+-- the event (2.7 of the plan: "Link and save"). Everyone's lots, listings and
+-- sales, the team's last sales and stored scans and days, whose viagogo event
+-- is one of the event's and whose event is another one or none; plus the
+-- caller's own lots in p_purchases (a group with only a typed title).
+-- A listing a request on another event holds stays with its request, and so
+-- do its sales: the request decides first (bg/events.js matchListing).
+--   p_ids     the viagogo numbers to look for, for a dry run before the event
+--             is saved (its links as the form has them); null = its links
+--   p_apply   move them, in one step: the event's own links decide then
+--             (p_ids is not used). A lot's sector comes from its section text
+--             (kept), its request is dropped (it was another event's);
+--             a listing's, sale's or last sale's sector is read again.
+-- -> { mine: { lots, listings, sales }, team: { lots, listings, sales },
+--      market: { lastSales, scans, days }, from: [{ key, num, title, n }], total, applied }
+create or replace function public.link_event_items(p_key text, p_apply boolean default false,
+  p_purchases text[] default '{}', p_ids text[] default null) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare v_me uuid := auth.uid(); v_ids text[]; v_buy text[] := coalesce(p_purchases, '{}'::text[]);
+        v_out jsonb; v_lots text[];
+begin
+  if not public.is_member() then raise exception 'not_member: not on the team'; end if;
+  if p_apply then
+    select public.vg_ids_of(links) into v_ids from public.events where key = p_key for update;
+    if not found then raise exception 'bad_event: that event no longer exists'; end if;
+  elsif p_ids is not null then
+    select coalesce(array_agg(distinct x), '{}'::text[]) into v_ids from unnest(p_ids) x where x ~ '^\d{5,}$';
+  else
+    select public.vg_ids_of(links) into v_ids from public.events where key = p_key;
+  end if;
+  v_ids := coalesce(v_ids, '{}'::text[]);
+  p_key := coalesce(p_key, '');
+
+  with held as (
+    select r.listing from public.requests r where r.listing <> '' and r.event_key <> p_key
+  ), items as (
+    select 'lot' as kind, p.user_id, p.event_key from public.purchases p
+     where (p.event_key is null or p.event_key <> p_key)
+       and (p.vg_event_id = any(v_ids) or (p.id = any(v_buy) and p.user_id = v_me))
+    union all
+    select 'listing', l.user_id, l.event_key from public.listings l
+     where l.vg_event_id = any(v_ids) and (l.event_key is null or l.event_key <> p_key)
+       and l.listing_id not in (select listing from held)
+    union all
+    select 'sale', s.user_id, s.event_key from public.sales s
+     where s.vg_event_id = any(v_ids) and (s.event_key is null or s.event_key <> p_key)
+       and coalesce(s.listing_id, '') not in (select listing from held)
+    union all
+    select 'lastSale', null, x.event_key from public.vg_last_sales x
+     where x.vg_event_id = any(v_ids) and (x.event_key is null or x.event_key <> p_key)
+    union all
+    select 'scan', null, x.event_key from public.vg_scans x
+     where x.vg_event_id = any(v_ids) and (x.event_key is null or x.event_key <> p_key)
+    union all
+    select 'day', null, x.event_key from public.vg_scan_days x
+     where x.vg_event_id = any(v_ids) and (x.event_key is null or x.event_key <> p_key)
+  )
+  select jsonb_build_object(
+    'mine', jsonb_build_object(
+      'lots', count(*) filter (where kind = 'lot' and user_id = v_me),
+      'listings', count(*) filter (where kind = 'listing' and user_id = v_me),
+      'sales', count(*) filter (where kind = 'sale' and user_id = v_me)),
+    'team', jsonb_build_object(
+      'lots', count(*) filter (where kind = 'lot' and user_id is distinct from v_me),
+      'listings', count(*) filter (where kind = 'listing' and user_id is distinct from v_me),
+      'sales', count(*) filter (where kind = 'sale' and user_id is distinct from v_me)),
+    'market', jsonb_build_object(
+      'lastSales', count(*) filter (where kind = 'lastSale'),
+      'scans', count(*) filter (where kind = 'scan'),
+      'days', count(*) filter (where kind = 'day')),
+    'from', coalesce((select jsonb_agg(jsonb_build_object('key', f.event_key, 'num', e.num, 'title', e.title, 'n', f.n) order by e.num nulls last, f.event_key)
+                        from (select event_key, count(*) as n from items where event_key is not null group by event_key) f
+                        left join public.events e on e.key = f.event_key), '[]'::jsonb),
+    'total', count(*),
+    'applied', p_apply)
+  into v_out from items;
+
+  if not p_apply then return v_out; end if;
+
+  with moved as (
+    update public.purchases p
+       set event_key = p_key, request_id = null, sector_id = public.sector_of_text(p_key, p.section)
+     where (p.event_key is null or p.event_key <> p_key)
+       and (p.vg_event_id = any(v_ids) or (p.id = any(v_buy) and p.user_id = v_me))
+    returning p.id)
+  select coalesce(array_agg(id), '{}'::text[]) into v_lots from moved;
+  -- their tickets: the sector their own text names, else the lot's
+  update public.tickets t
+     set sector_id = coalesce(public.sector_of_text(p_key, nullif(t.sector_text, '')), p.sector_id)
+    from public.purchases p
+   where p.id = t.purchase_id and p.id = any(v_lots);
+  update public.listings l set event_key = p_key, sector_id = null
+   where l.vg_event_id = any(v_ids) and (l.event_key is null or l.event_key <> p_key)
+     and l.listing_id not in (select r.listing from public.requests r where r.listing <> '' and r.event_key <> p_key);
+  update public.sales s set event_key = p_key, sector_id = null
+   where s.vg_event_id = any(v_ids) and (s.event_key is null or s.event_key <> p_key)
+     and coalesce(s.listing_id, '') not in (select r.listing from public.requests r where r.listing <> '' and r.event_key <> p_key);
+  update public.vg_last_sales x set event_key = p_key, sector_id = null
+   where x.vg_event_id = any(v_ids) and (x.event_key is null or x.event_key <> p_key);
+  update public.vg_scans x set event_key = p_key
+   where x.vg_event_id = any(v_ids) and (x.event_key is null or x.event_key <> p_key);
+  update public.vg_scan_days x set event_key = p_key
+   where x.vg_event_id = any(v_ids) and (x.event_key is null or x.event_key <> p_key);
+  return v_out;
+end $$;
+
+-- ================ a ticket site on a hand-made event (2026-12-05, phase 3)
+-- docs/plans/events-venues.md section 6. A hand-made event (p_from: no site)
+-- is merged into a ticket-site event a PC has added (p_into): the site
+-- event's key stays, so every page of the site still finds it; the hand-made
+-- row goes. In one step:
+--   1. what the site event lacks comes from the hand-made one: the venue, the
+--      type and its fields, the local day and time (together), the status
+--      (while the site event's is still 'scheduled'), the original ticket
+--      link and the face-value currency; the notes and the links are put
+--      together (the hand-made row goes first, so no link is "taken"). The
+--      title stays the site's.
+--   2. everyone's lots (and their tickets), listings, sales, the price list,
+--      last sales, stored scans and days, and alerts move onto it; so do each
+--      one's "archived" mark (profiles.settings.archivedEvents) and the team's
+--      buy limit for the event (team_settings eventBuyLimits).
+--   3. a sector that was one of the venue's section codes becomes the site
+--      event's sector with the same folded code (sector_of_text), else the
+--      one its text names, else none; the text is kept. A price whose sector
+--      has no match, or that the site event already has, is dropped.
+--   4. the number people know: the site event takes the hand-made event's
+--      #number when it has no requests, lots, listings or sales of its own.
+--      The two numbers swap in event_numbers, so neither is given out again.
+--   5. the hand-made event is deleted.
+-- p_dry: say what it would do, change nothing (the question before Merge):
+--   { merged: false, dry: true, key, num: the number it would show, own: the
+--     site event has things of its own, counts: { lots, listings, sales } }
+-- -> { merged: true, key, num, moved: { lots, listings, sales } }
+--  | { merged: false, reason: 'gone' | 'same' | 'not_hand_made' | 'no_site' }
+create or replace function public.merge_into_site_event(p_from text, p_into text, p_dry boolean default false) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare f public.events; t public.events; v_own boolean; v_num int; v_lots text[];
+        v_listings int; v_sales int; v_notes text;
+begin
+  if not public.is_member() then raise exception 'not_member: not on the team'; end if;
+  if p_from is not distinct from p_into then return jsonb_build_object('merged', false, 'reason', 'same'); end if;
+  -- both locked, in key order: two merges at once never wait on each other in a circle
+  perform 1 from public.events where key in (p_from, p_into) order by key for update;
+  select * into f from public.events where key = p_from;
+  if not found then return jsonb_build_object('merged', false, 'reason', 'gone'); end if;
+  select * into t from public.events where key = p_into;
+  if not found then return jsonb_build_object('merged', false, 'reason', 'gone'); end if;
+  if f.site is not null then return jsonb_build_object('merged', false, 'reason', 'not_hand_made'); end if;
+  if t.site is null then return jsonb_build_object('merged', false, 'reason', 'no_site'); end if;
+  v_own := exists (select 1 from public.requests where event_key = p_into)
+        or exists (select 1 from public.purchases where event_key = p_into)
+        or exists (select 1 from public.listings where event_key = p_into)
+        or exists (select 1 from public.sales where event_key = p_into);
+  if p_dry then
+    return jsonb_build_object('merged', false, 'dry', true, 'key', p_into,
+      'num', case when v_own or f.num is null then t.num else f.num end, 'own', v_own,
+      'counts', jsonb_build_object(
+        'lots', (select count(*) from public.purchases where event_key = p_from),
+        'listings', (select count(*) from public.listings where event_key = p_from),
+        'sales', (select count(*) from public.sales where event_key = p_from)));
+  end if;
+
+  -- 2 and 3: everyone's rows, their sectors read against the site's
+  with moved as (
+    update public.purchases p
+       set event_key = p_into,
+           sector_id = coalesce(public.sector_of_text(p_into, p.sector_id), public.sector_of_text(p_into, p.section))
+     where p.event_key = p_from
+    returning p.id)
+  select coalesce(array_agg(id), '{}'::text[]) into v_lots from moved;
+  update public.tickets x
+     set sector_id = coalesce(public.sector_of_text(p_into, x.sector_id), public.sector_of_text(p_into, nullif(x.sector_text, '')), p.sector_id)
+    from public.purchases p
+   where p.id = x.purchase_id and p.id = any(v_lots);
+  update public.listings set event_key = p_into, sector_id = public.sector_of_text(p_into, sector_id) where event_key = p_from;
+  get diagnostics v_listings = row_count;
+  update public.sales set event_key = p_into, sector_id = public.sector_of_text(p_into, sector_id) where event_key = p_from;
+  get diagnostics v_sales = row_count;
+  update public.vg_last_sales set event_key = p_into, sector_id = public.sector_of_text(p_into, sector_id) where event_key = p_from;
+  update public.vg_scans set event_key = p_into where event_key = p_from;
+  update public.vg_scan_days set event_key = p_into where event_key = p_from;
+  update public.alerts set event_key = p_into where event_key = p_from;
+  -- now(): a PC's next pull (newer than what it has) brings them
+  insert into public.sector_prices (event_key, sector_id, amount, currency, updated_by, updated_at)
+  select p_into, x.sid, sp.amount, sp.currency, sp.updated_by, now()
+    from public.sector_prices sp cross join lateral (select public.sector_of_text(p_into, sp.sector_id) as sid) x
+   where sp.event_key = p_from and x.sid is not null
+  on conflict (event_key, sector_id) do nothing;
+  update public.profiles
+     set settings = jsonb_set(settings, '{archivedEvents}', (
+           select coalesce(jsonb_agg(distinct case when a = p_from then p_into else a end), '[]'::jsonb)
+             from jsonb_array_elements_text(settings -> 'archivedEvents') a))
+   where jsonb_typeof(settings -> 'archivedEvents') = 'array' and settings -> 'archivedEvents' ? p_from;
+  update public.team_settings
+     set data = jsonb_set(data, '{eventBuyLimits}', (data -> 'eventBuyLimits') - p_from
+           || case when data -> 'eventBuyLimits' ? p_into then '{}'::jsonb
+                   else jsonb_build_object(p_into, data -> 'eventBuyLimits' -> p_from) end)
+   where jsonb_typeof(data -> 'eventBuyLimits') = 'object' and data -> 'eventBuyLimits' ? p_from;
+
+  -- 4: the number (nothing points at event_numbers: it is the list of numbers ever given)
+  v_num := t.num;
+  if not v_own and f.num is not null then
+    delete from public.event_numbers where key in (p_from, p_into);
+    insert into public.event_numbers (key, num) values (p_into, f.num);
+    if t.num is not null then insert into public.event_numbers (key, num) values (p_from, t.num); end if;
+    v_num := f.num;
+  end if;
+
+  -- 5, then 1: the hand-made row goes first, so its slot and links are free
+  delete from public.events where key = p_from;
+  v_notes := case when t.notes = '' then f.notes when f.notes = '' or f.notes = t.notes then t.notes
+                  else left(t.notes || E'\n' || f.notes, 2000) end;
+  begin
+    update public.events set
+      venue_id = coalesce(t.venue_id, f.venue_id),
+      kind = case when t.kind = 'other' then f.kind else t.kind end,
+      details = case when t.kind = 'other' then f.details else t.details end,
+      starts_on = case when t.starts_on is null then f.starts_on else t.starts_on end,
+      starts_time = case when t.starts_on is null then f.starts_time else t.starts_time end,
+      status = case when t.status = 'scheduled' then f.status else t.status end,
+      links = coalesce(t.links, '[]'::jsonb) || coalesce(f.links, '[]'::jsonb),
+      ticket_url = coalesce(nullif(t.ticket_url, ''), f.ticket_url),
+      face_currency = coalesce(nullif(t.face_currency, ''), f.face_currency),
+      notes = v_notes, num = v_num
+     where key = p_into;
+  exception when others then
+    -- the venue, day and time would clash with a third event: the site
+    -- event's own stay as they were
+    if sqlerrm !~ 'slot_taken' and sqlstate <> '23505' then raise; end if;
+    update public.events set
+      kind = case when t.kind = 'other' then f.kind else t.kind end,
+      details = case when t.kind = 'other' then f.details else t.details end,
+      status = case when t.status = 'scheduled' then f.status else t.status end,
+      links = coalesce(t.links, '[]'::jsonb) || coalesce(f.links, '[]'::jsonb),
+      ticket_url = coalesce(nullif(t.ticket_url, ''), f.ticket_url),
+      face_currency = coalesce(nullif(t.face_currency, ''), f.face_currency),
+      notes = v_notes, num = v_num
+     where key = p_into;
+  end;
+  return jsonb_build_object('merged', true, 'key', p_into, 'num', v_num,
+    'moved', jsonb_build_object('lots', coalesce(array_length(v_lots, 1), 0), 'listings', v_listings, 'sales', v_sales));
+end $$;
+
+-- ------------------------------------------- the venues table, filled once
+-- 1. The app's six drawings, with their sections (the drawing's sections
+--    and the sectors it has no place for), only into an empty table: a venue
+--    deleted or renamed afterwards is never brought back. (CCH Hamburg joined
+--    on 2026-12-05; a table filled before then gets it from Settings → Venues
+--    in the app, Drawn map. Its map shows either way: the app knows the hall
+--    by its sector codes.)
+do $$ begin
+  if not exists (select 1 from public.venues) then
+    insert into public.venues (id, name, city, country, tz, kind, aliases, map_id, sections) values
+      ('air-albania', 'Air Albania Stadium', 'Tirana', 'AL', 'Europe/Tirane', 'stadium', array['Air Albania'], 'air-albania',
+       '[{"code":"E202","name":""},{"code":"E201","name":""},{"code":"N207","name":""},{"code":"N206","name":""},{"code":"E101","name":""},{"code":"N106","name":""},{"code":"E203","name":""},{"code":"E204","name":""},{"code":"E205","name":""},{"code":"E102","name":""},{"code":"E103","name":""},{"code":"E104","name":""},{"code":"N205","name":""},{"code":"N204","name":""},{"code":"N203","name":""},{"code":"N202","name":""},{"code":"N201","name":""},{"code":"N105","name":""},{"code":"N104","name":""},{"code":"N103","name":""},{"code":"N102","name":""},{"code":"N101","name":""},{"code":"W101","name":""},{"code":"W102","name":""},{"code":"W103","name":""},{"code":"E206","name":""},{"code":"E105","name":""},{"code":"W104","name":""},{"code":"E210","name":""},{"code":"E211","name":""},{"code":"S201","name":""},{"code":"S202","name":""},{"code":"E109","name":""},{"code":"S101","name":""},{"code":"E209","name":""},{"code":"E208","name":""},{"code":"E207","name":""},{"code":"E108","name":""},{"code":"E107","name":""},{"code":"E106","name":""},{"code":"W107","name":""},{"code":"W106","name":""},{"code":"W105","name":""},{"code":"S203","name":""},{"code":"S204","name":""},{"code":"S205","name":""},{"code":"V201","name":""},{"code":"V202","name":""},{"code":"S102","name":""},{"code":"S103","name":""},{"code":"S104","name":""},{"code":"V101","name":""},{"code":"V102","name":""},{"code":"V103","name":""},{"code":"V VIP","name":""},{"code":"SKYBOX","name":""},{"code":"MEDIA","name":""},{"code":"TETRAPLEGJIK N","name":""},{"code":"TETRAPLEGJIK S","name":""},{"code":"TETRAPLEGJIK V","name":""}]'::jsonb),
+      ('kongreseve', 'Pallati i Kongreseve', 'Tirana', 'AL', 'Europe/Tirane', 'theatre', array['Kongreseve'], 'kongreseve',
+       '[{"code":"D1","name":""},{"code":"D2","name":""},{"code":"D3","name":""},{"code":"A5","name":""},{"code":"A4","name":""},{"code":"A6","name":""},{"code":"A2","name":""},{"code":"A1","name":""},{"code":"A3","name":""},{"code":"B","name":""},{"code":"C","name":""}]'::jsonb),
+      ('istanbul-congress-center', 'Istanbul Congress Center', 'Istanbul', 'TR', 'Europe/Istanbul', 'theatre', array['Istanbul Congress Center'], 'istanbul-congress-center',
+       '[{"code":"VIP C","name":""},{"code":"VIP B","name":""},{"code":"VIP A","name":""},{"code":"C","name":""},{"code":"B","name":""},{"code":"A","name":""},{"code":"F","name":""},{"code":"E","name":""},{"code":"D","name":""}]'::jsonb),
+      ('mitsubishi-electric-halle', 'Mitsubishi Electric Halle', 'Düsseldorf', 'DE', 'Europe/Berlin', 'arena', array['Mitsubishi Electric Halle'], 'mitsubishi-electric-halle',
+       '[{"code":"A","name":""},{"code":"B","name":""},{"code":"C","name":""},{"code":"D","name":""},{"code":"E","name":""},{"code":"F","name":""},{"code":"G","name":""},{"code":"H","name":""},{"code":"J","name":""},{"code":"2","name":""},{"code":"3","name":""},{"code":"4","name":""},{"code":"5","name":""},{"code":"22","name":""},{"code":"23","name":""},{"code":"24","name":""},{"code":"25","name":""},{"code":"11","name":""},{"code":"12","name":""},{"code":"13","name":""},{"code":"14","name":""},{"code":"15","name":""},{"code":"16","name":""},{"code":"31","name":""},{"code":"32","name":""},{"code":"33","name":""},{"code":"34","name":""},{"code":"35","name":""},{"code":"36","name":""},{"code":"Sperrsitz links","name":""},{"code":"Sperrsitz rechts","name":""}]'::jsonb),
+      ('cch-hamburg', 'CCH - Congress Center Hamburg', 'Hamburg', 'DE', 'Europe/Berlin', 'theatre', array['CCH - Congress Center Hamburg', 'Congress Center Hamburg'], 'cch-hamburg',
+       '[{"code":"Parkett Links","name":""},{"code":"Parkett Mitte","name":""},{"code":"Parkett Rechts","name":""},{"code":"Hochparkett Mitte","name":""},{"code":"Hochparkett Links","name":""},{"code":"Hochparkett Rechts","name":""},{"code":"Rang Rechts","name":""},{"code":"Rang Mitte","name":""},{"code":"Rang Links","name":""},{"code":"Seitenrang Rechts","name":""},{"code":"Seitenrang Links","name":""}]'::jsonb),
+      ('senidah-arena', 'Senidah arena', 'Belgrade', 'RS', 'Europe/Belgrade', 'arena', array['Stark Arena', 'Štark Arena'], 'senidah-arena',
+       '[{"code":"E TRIBINE","name":""},{"code":"F TRIBINE","name":""},{"code":"F DOLE","name":""},{"code":"G TRIBINE","name":""},{"code":"H TRIBINE","name":""},{"code":"I TRIBINE","name":""},{"code":"J TRIBINE","name":""},{"code":"K TRIBINE","name":""},{"code":"L TRIBINE","name":""},{"code":"M TRIBINE","name":""},{"code":"N TRIBINE","name":""},{"code":"N DOLE","name":""},{"code":"O TRIBINE","name":""},{"code":"P TRIBINE","name":""},{"code":"A TRIBINE","name":""},{"code":"B TRIBINE","name":""},{"code":"C TRIBINE","name":""},{"code":"D TRIBINE","name":""},{"code":"PARTER","name":""},{"code":"FAN PIT DESNO","name":""},{"code":"FAN PIT LEVO","name":""},{"code":"Bar Table","name":""}]'::jsonb)
+    on conflict do nothing;
+  end if;
+end $$;
+
+-- 2. Every venue an existing event names that no venue is yet (by name or
+--    another spelling, match_venue): a venue of its own, its name as the site
+--    writes it (kept as another spelling too), the default time zone, no city.
+insert into public.venues (id, name, aliases)
+select 'v' || substr(md5(public.norm_key(t.txt)), 1, 12), left(t.txt, 120), array[left(t.txt, 120)]
+  from (select distinct on (public.norm_key(x.txt)) x.txt
+          from (select btrim(e.extra -> 'info' ->> 'venue') as txt from public.events e) x
+         where coalesce(x.txt, '') <> '' and public.norm_key(x.txt) <> ''
+         order by public.norm_key(x.txt), x.txt) t
+ where public.match_venue(t.txt) is null
+on conflict do nothing;
+
+-- 3. Ticket-site events get their venue, and their local day and time from
+--    the split of their title (extra.info), while that slot is free. A day or
+--    time that clashes stays empty (the venue is kept); so does one that
+--    cannot be read. Only what is still empty is filled: safe to run again.
+do $$
+declare r record; v_venue text; v_day date; v_time time;
+begin
+  for r in select key, venue_id, starts_on, extra -> 'info' as info from public.events
+            where site is not null and (venue_id is null or starts_on is null)
+            order by num nulls last, key loop
+    v_venue := coalesce(r.venue_id, public.match_venue(r.info ->> 'venue'));
+    v_day := null; v_time := null;
+    if r.starts_on is null and coalesce(r.info ->> 'date', '') ~ '^\d{4}-\d{2}-\d{2}$' then
+      begin
+        v_day := (r.info ->> 'date')::date;
+        if coalesce(r.info ->> 'time', '') ~ '^\d{2}:\d{2}$' then v_time := (r.info ->> 'time')::time; end if;
+      exception when others then v_day := null; v_time := null;
+      end;
+    end if;
+    if v_venue is not distinct from r.venue_id and v_day is null then continue; end if;
+    begin
+      update public.events set venue_id = v_venue,
+             starts_on = coalesce(v_day, starts_on), starts_time = case when v_day is not null then v_time else starts_time end
+       where key = r.key;
+    exception when others then
+      begin
+        update public.events set venue_id = v_venue where key = r.key and venue_id is null;
+      exception when others then null;
+      end;
+    end;
+  end loop;
+end $$;
+
+-- 4. (phase 2) Existing events get their viagogo links: every viagogo event
+--    their listings, sales, last sales and stored scans are on, when no other
+--    event has it. One found on two events goes on neither (the README's
+--    upgrade notes list them, to add by hand). Only events with no links yet:
+--    safe to run again.
+do $$
+declare r record;
+begin
+  for r in
+    with found as (
+      select event_key as k, vg_event_id as id from public.listings where event_key is not null and vg_event_id ~ '^\d{5,}$'
+      union select event_key, vg_event_id from public.sales where event_key is not null and vg_event_id ~ '^\d{5,}$'
+      union select event_key, vg_event_id from public.vg_last_sales where event_key is not null and vg_event_id ~ '^\d{5,}$'
+      union select event_key, vg_event_id from public.vg_scans where event_key is not null and vg_event_id ~ '^\d{5,}$'
+    ), one as (
+      select id, min(k) as k from found group by id having count(distinct k) = 1
+    )
+    select o.k, jsonb_agg(jsonb_build_object('market', 'viagogo', 'id', o.id, 'url', '') order by o.id) as links
+      from one o join public.events e on e.key = o.k
+     where e.links = '[]'::jsonb
+       and not exists (select 1 from public.events x
+                        where x.links @> jsonb_build_array(jsonb_build_object('market', 'viagogo', 'id', o.id)))
+     group by o.k
+  loop
+    begin
+      update public.events set links = r.links where key = r.k and links = '[]'::jsonb;
+    exception when others then null;   -- more than 20: left for the owner
+    end;
+  end loop;
+end $$;
+
+-- ====================================== selling for someone else (2026-12-05)
+-- docs/plans/selling-for-others.md, phase 1. A sells tickets that are not
+-- A's: a teammate's (B), or someone's outside the team. They stay where A
+-- has them, and A lists and sells them as before, but marks them as that
+-- person's: on the lot, a ticket, a listing or a sale. They leave A's
+-- statistics; a teammate's part counts in theirs, and they read it through
+-- the held_* views below. The money A passes on is a handover.
+-- Extension 7.15.0 and the app read all of it. An older build never sends
+-- these columns (merge-duplicates keeps them); it only counts B's part as A's.
+--
+--   for_user  the teammate it is for (no foreign key: a mark outlives them)
+--   for_name  someone outside the team, by name (60 characters at most)
+--   both empty: the owner's own. Never both. On a ticket, for_user = its
+--   owner says "mine" outright, over its lot's mark.
+-- Whose a ticket's money is, most specific first (core/whose.js, the same):
+-- the ticket's mark, else its lot's. The part of a sale or a listing with no
+-- lot behind it: the sale's mark, else its listing's. Else the seller's own.
+do $$
+declare t text;
+begin
+  foreach t in array array['purchases', 'tickets', 'listings', 'sales'] loop
+    execute format('alter table public.%I add column if not exists for_user uuid', t);
+    execute format('alter table public.%I add column if not exists for_name text not null default %L', t, '');
+    begin
+      execute format('alter table public.%I add constraint %I check (for_user is null or for_name = %L)', t, t || '_for_one', '');
+    exception when duplicate_object then null; end;
+    begin
+      execute format('alter table public.%I add constraint %I check (char_length(for_name) <= 60)', t, t || '_for_name');
+    exception when duplicate_object then null; end;
+  end loop;
+end $$;
+
+-- a mark as one key: the teammate's id, or 'n:' and the name in lower case
+-- without its spaces (names are grouped so, core/whose.js keyOf); null: nobody's
+create or replace function public.mark_key(p_user uuid, p_name text) returns text
+language sql immutable as $$
+  select case when p_user is not null then p_user::text
+              when coalesce(btrim(p_name), '') <> '' then 'n:' || lower(regexp_replace(p_name, '\s+', '', 'g'))
+         end $$;
+
+-- The helpers below answer for anyone, so they read past the owner-only
+-- rule: only the functions and views here call them (execute is taken away
+-- from the team at the end of this file). The views ask the held_* ones,
+-- which answer only "is it held for me".
+
+-- whose a ticket's money is: its own mark ("mine" when it names its owner),
+-- else its lot's -> a key (mark_key), or null: its owner's
+create or replace function public.ticket_key(p_ticket text) returns text
+language sql stable security definer set search_path = public as $$
+  select case when t.for_user = t.user_id then null
+              when t.for_user is not null or t.for_name <> '' then public.mark_key(t.for_user, t.for_name)
+              else public.mark_key(p.for_user, p.for_name) end
+  from public.tickets t join public.purchases p on p.id = t.purchase_id
+  where t.id = p_ticket $$;
+
+-- a lot of tickets: some ticket of it is that person's; a counted lot (no
+-- tickets yet): its own mark says so
+create or replace function public.lot_for(p_lot text, p_key text) returns boolean
+language sql stable security definer set search_path = public as $$
+  select p_key is not null and exists (select 1 from public.purchases p where p.id = p_lot and (
+    case when exists (select 1 from public.tickets t where t.purchase_id = p.id)
+         then exists (select 1 from public.tickets t where t.purchase_id = p.id and public.ticket_key(t.id) = p_key)
+         else public.mark_key(p.for_user, p.for_name) = p_key end)) $$;
+
+-- a counted lot of that person's put on this listing or this sale by hand (purchases.assigned)
+create or replace function public.counted_for(p_owner uuid, p_key text, p_listing text, p_sale text) returns boolean
+language sql stable security definer set search_path = public as $$
+  select p_key is not null and exists (select 1 from public.purchases p
+    where p.user_id = p_owner and public.mark_key(p.for_user, p.for_name) = p_key
+      and not exists (select 1 from public.tickets t where t.purchase_id = p.id)
+      and ((p_listing is not null and jsonb_typeof(p.assigned->'listings') = 'object' and p.assigned->'listings' ? p_listing)
+        or (p_sale is not null and jsonb_typeof(p.assigned->'sales') = 'object' and p.assigned->'sales' ? p_sale))) $$;
+
+-- a listing holds some of that person's: a ticket of theirs on it, a counted
+-- lot of theirs put on it, or its own mark (its part with no lot behind it)
+create or replace function public.listing_for(p_listing text, p_key text) returns boolean
+language sql stable security definer set search_path = public as $$
+  select p_key is not null and exists (select 1 from public.listings l where l.listing_id = p_listing and (
+    public.mark_key(l.for_user, l.for_name) = p_key
+    or exists (select 1 from public.listing_tickets x where x.listing_id = l.listing_id and public.ticket_key(x.ticket_id) = p_key)
+    or public.counted_for(l.user_id, p_key, l.listing_id, null))) $$;
+
+-- a sale is (partly) that person's: a ticket of theirs it took; or it has not
+-- said which tickets it took all of, and its listing holds an unsold one of
+-- theirs (maybe); a counted lot of theirs it came off; its own mark; or, with
+-- no mark of its own, its listing's
+create or replace function public.sale_for(p_sale text, p_key text) returns boolean
+language sql stable security definer set search_path = public as $$
+  select p_key is not null and exists (select 1 from public.sales s
+    left join public.listings l on l.listing_id = s.listing_id
+    where s.sale_id = p_sale and (
+      exists (select 1 from public.tickets t where t.sale_id = s.sale_id and public.ticket_key(t.id) = p_key)
+      or (s.listing_id is not null
+          and (select count(*) from public.tickets t where t.sale_id = s.sale_id) < coalesce(s.tickets, 0)
+          and exists (select 1 from public.listing_tickets x join public.tickets t on t.id = x.ticket_id
+                      where x.listing_id = s.listing_id and t.sale_id is null and public.ticket_key(t.id) = p_key))
+      or public.counted_for(s.user_id, p_key, s.listing_id, s.sale_id)
+      or public.mark_key(s.for_user, s.for_name) = p_key
+      or (s.for_user is null and s.for_name = '' and l.listing_id is not null and public.mark_key(l.for_user, l.for_name) = p_key))) $$;
+
+-- the same, asked by the one reading, for themselves only
+create or replace function public.held_ticket(p_ticket text) returns boolean
+language sql stable security definer set search_path = public as $$
+  select public.is_member() and public.ticket_key(p_ticket) = auth.uid()::text $$;
+create or replace function public.held_lot(p_lot text) returns boolean
+language sql stable security definer set search_path = public as $$
+  select public.is_member() and public.lot_for(p_lot, auth.uid()::text) $$;
+create or replace function public.held_listing(p_listing text) returns boolean
+language sql stable security definer set search_path = public as $$
+  select public.is_member() and public.listing_for(p_listing, auth.uid()::text) $$;
+create or replace function public.held_sale(p_sale text) returns boolean
+language sql stable security definer set search_path = public as $$
+  select public.is_member() and public.sale_for(p_sale, auth.uid()::text) $$;
+
+-- may the one asking see this sale (and so its lek in the bank, banked()):
+-- as above (shared tickets), or it is (partly) held for them
+create or replace function public.sees_sale(p_sale text) returns boolean
+language sql stable security definer set search_path = public as $$
+  select public.is_member() and exists (select 1 from public.sales s where s.sale_id = p_sale and (
+    s.user_id = auth.uid()
+    or exists (select 1 from public.tickets t where t.sale_id = s.sale_id and t.share_id is not null and public.share_has(t.share_id, auth.uid()))
+    or exists (select 1 from public.listing_tickets x join public.tickets t on t.id = x.ticket_id
+               where x.listing_id = s.listing_id and t.share_id is not null and public.share_has(t.share_id, auth.uid()))
+    or public.sale_for(s.sale_id, auth.uid()::text)))
+$$;
+
+-- The money A passes on: a handover, and the items it covers. An item is one
+-- sale's part for one person ('s:<sale id>'), or one sale outside viagogo
+-- ('o:<lot id>:<entry id>', purchases.assigned.other) for their tickets.
+--   user_id     who passes it on: the seller (A)
+--   to_user     the teammate it went to (no foreign key: it outlives them),
+--   to_name     or someone outside the team (exactly one of the two)
+--   amount_all  the lek handed over; fee_all: what A kept for bank or transfer costs
+--   created_by  who recorded it: A, or the teammate who got it
+-- handover_items.lek: the item's lek when it was recorded, for the record;
+-- an item is in one handover at most.
+create table if not exists public.handovers (
+  id          text primary key,
+  user_id     uuid not null references auth.users (id) on delete cascade,
+  to_user     uuid,
+  to_name     text not null default '',
+  given_on    date not null default current_date,
+  amount_all  numeric not null default 0 check (amount_all >= 0),
+  fee_all     numeric not null default 0 check (fee_all >= 0),
+  notes       text not null default '',
+  created_by  uuid default auth.uid(),
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now()
+);
+do $$ begin
+  alter table public.handovers add constraint handovers_to_one check ((to_user is null) <> (to_name = ''));
+exception when duplicate_object then null; end $$;
+do $$ begin
+  alter table public.handovers add constraint handovers_to_name check (char_length(to_name) <= 60);
+exception when duplicate_object then null; end $$;
+create index if not exists handovers_by on public.handovers (user_id, given_on desc);
+create index if not exists handovers_to on public.handovers (to_user) where to_user is not null;
+
+create table if not exists public.handover_items (
+  handover_id text not null references public.handovers (id) on delete cascade,
+  user_id     uuid not null references auth.users (id) on delete cascade,
+  ref         text not null,
+  to_key      text not null,
+  lek         numeric,
+  created_at  timestamptz not null default now(),
+  primary key (handover_id, ref, to_key)
+);
+create unique index if not exists handover_items_once on public.handover_items (ref, to_key);
+
+-- is the money of this row in a handover already (its mark is locked)?
+--   kind: 'sale' | 'listing' | 'ticket' | 'lot'
+create or replace function public.mark_locked(p_kind text, p_id text) returns boolean
+language sql stable security definer set search_path = public as $$
+  select case p_kind
+    when 'sale' then exists (select 1 from public.handover_items i where i.ref = 's:' || p_id)
+    when 'listing' then exists (select 1 from public.handover_items i join public.sales s on i.ref = 's:' || s.sale_id where s.listing_id = p_id)
+    when 'ticket' then exists (select 1 from public.tickets t join public.handover_items i
+                                 on i.ref = 's:' || t.sale_id or i.ref like 'o:' || t.purchase_id || ':%' where t.id = p_id)
+    when 'lot' then exists (select 1 from public.handover_items i where i.ref like 'o:' || p_id || ':%')
+      or exists (select 1 from public.tickets t join public.handover_items i on i.ref = 's:' || t.sale_id where t.purchase_id = p_id)
+      or exists (select 1 from public.purchases p
+                 cross join lateral jsonb_object_keys(case when jsonb_typeof(p.assigned->'sales') = 'object' then p.assigned->'sales' else '{}'::jsonb end) k(id)
+                 join public.handover_items i on i.ref = 's:' || k.id where p.id = p_id)
+      or exists (select 1 from public.purchases p
+                 cross join lateral jsonb_object_keys(case when jsonb_typeof(p.assigned->'listings') = 'object' then p.assigned->'listings' else '{}'::jsonb end) k(id)
+                 join public.sales s on s.listing_id = k.id join public.handover_items i on i.ref = 's:' || s.sale_id where p.id = p_id)
+    else false end $$;
+
+-- A mark, whenever it is set or changed (on the four tables): the teammate is
+-- on the team; never the owner themselves, but on a ticket ("mine"); never on
+-- shared tickets (a share splits everything its own way); never once its
+-- money is in a handover (delete that handover first). A name is tidied.
+create or replace function public.check_for() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare v_id text; v_kind text;
+begin
+  new.for_name := regexp_replace(btrim(coalesce(new.for_name, '')), '\s+', ' ', 'g');
+  if tg_op = 'UPDATE' and new.for_user is not distinct from old.for_user and new.for_name = old.for_name then return new; end if;
+  if tg_op = 'INSERT' and new.for_user is null and new.for_name = '' then return new; end if;
+  if new.for_user is not null and new.for_name <> '' then
+    raise exception 'for_one: a mark is a teammate or a name, not both';
+  end if;
+  if char_length(new.for_name) > 60 then raise exception 'for_name: a name is 60 characters at most'; end if;
+  if new.for_user = new.user_id and tg_table_name <> 'tickets' then
+    raise exception 'for_self: it is yours already';
+  end if;
+  if new.for_user is not null and new.for_user <> new.user_id and not exists (select 1 from public.members where user_id = new.for_user) then
+    raise exception 'for_not_member: % is not on the team', new.for_user;
+  end if;
+  /* (each table's own columns only in its own branch: plpgsql reads a field
+   * of new or old only when it gets there) */
+  if tg_table_name = 'tickets' then
+    if new.share_id is not null and (new.for_name <> '' or (new.for_user is not null and new.for_user <> new.user_id)) then
+      raise exception 'for_shared: ticket % is shared: a share splits it its own way', new.id;
+    end if;
+  elsif tg_table_name = 'purchases' then
+    if (new.for_user is not null or new.for_name <> '') and exists (select 1 from public.shares where purchase_id = new.id) then
+      raise exception 'for_shared: lot % is shared: a share splits it its own way', new.id;
+    end if;
+  end if;
+  if tg_op = 'UPDATE' then
+    if tg_table_name = 'sales' then v_kind := 'sale'; v_id := old.sale_id;
+    elsif tg_table_name = 'listings' then v_kind := 'listing'; v_id := old.listing_id;
+    elsif tg_table_name = 'tickets' then v_kind := 'ticket'; v_id := old.id;
+    else v_kind := 'lot'; v_id := old.id;
+    end if;
+    if public.mark_locked(v_kind, v_id) then
+      raise exception 'for_locked: its money is in a handover: delete that handover to change whose it is';
+    end if;
+  end if;
+  return new;
+end $$;
+
+drop trigger if exists purchases_for on public.purchases;
+create trigger purchases_for before insert or update of for_user, for_name on public.purchases
+  for each row execute function public.check_for();
+drop trigger if exists tickets_for on public.tickets;
+create trigger tickets_for before insert or update of for_user, for_name on public.tickets
+  for each row execute function public.check_for();
+drop trigger if exists listings_for on public.listings;
+create trigger listings_for before insert or update of for_user, for_name on public.listings
+  for each row execute function public.check_for();
+drop trigger if exists sales_for on public.sales;
+create trigger sales_for before insert or update of for_user, for_name on public.sales
+  for each row execute function public.check_for();
+
+-- A handover, recorded (or changed) by the seller, to anyone, over the
+-- seller's own items; or by the teammate who got it, to themselves only,
+-- over what the seller holds for them. Nobody else.
+--   p_fields  { from: the seller (when the teammate records it), to_user | to_name,
+--               given_on, amount_all, fee_all, notes, lek: { <ref>: lek } }
+--   p_refs    the items it covers ('s:<sale id>', 'o:<lot id>:<entry id>')
+-- -> its id
+create or replace function public.save_handover(p_id text, p_fields jsonb, p_refs text[]) returns text
+language plpgsql security definer set search_path = public as $$
+declare v_me uuid := auth.uid(); v_seller uuid; v_to uuid; v_name text; v_key text; v_old record;
+  v_ref text; v_ok boolean; v_lot text; v_entry text; v_amount numeric; v_fee numeric; v_refs text[];
+begin
+  if not public.is_member() then raise exception 'not_member: only the team'; end if;
+  if coalesce(btrim(p_id), '') = '' then raise exception 'handover_id: a handover needs its id'; end if;
+  v_seller := coalesce(nullif(p_fields->>'from', '')::uuid, v_me);
+  v_to := nullif(p_fields->>'to_user', '')::uuid;
+  v_name := case when v_to is null then regexp_replace(btrim(coalesce(p_fields->>'to_name', '')), '\s+', ' ', 'g') else '' end;
+  if v_to is null and v_name = '' then raise exception 'handover_to: say who it went to'; end if;
+  if char_length(v_name) > 60 then raise exception 'handover_to: a name is 60 characters at most'; end if;
+  if v_to = v_seller then raise exception 'handover_to: not to the seller themselves'; end if;
+  if v_seller <> v_me and v_to is distinct from v_me then
+    raise exception 'handover_not_yours: record only money handed to you';
+  end if;
+  if not exists (select 1 from public.members where user_id = v_seller) then raise exception 'handover_from: % is not on the team', v_seller; end if;
+  if v_to is not null and v_to <> v_me and not exists (select 1 from public.members where user_id = v_to)
+     and not exists (select 1 from public.handovers where user_id = v_seller and to_user = v_to) then
+    raise exception 'handover_to: % is not on the team', v_to;
+  end if;
+  v_key := public.mark_key(v_to, v_name);
+  v_amount := round(coalesce(nullif(p_fields->>'amount_all', '')::numeric, 0), 2);
+  v_fee := round(coalesce(nullif(p_fields->>'fee_all', '')::numeric, 0), 2);
+  if v_amount < 0 or v_fee < 0 then raise exception 'handover_amount: an amount is 0 or more'; end if;
+  select * into v_old from public.handovers where id = p_id;
+  if found and (v_old.user_id <> v_seller or public.mark_key(v_old.to_user, v_old.to_name) <> v_key
+                or (v_old.user_id <> v_me and v_old.to_user is distinct from v_me)) then
+    raise exception 'handover_not_yours: handover % is someone else''s', p_id;
+  end if;
+  select coalesce(array_agg(distinct r), '{}') into v_refs from unnest(coalesce(p_refs, '{}'::text[])) r where coalesce(r, '') <> '';
+  foreach v_ref in array v_refs loop
+    if v_ref like 's:%' then
+      v_ok := exists (select 1 from public.sales where sale_id = substr(v_ref, 3) and user_id = v_seller)
+              and public.sale_for(substr(v_ref, 3), v_key);
+    elsif v_ref like 'o:%:%' then
+      v_lot := split_part(v_ref, ':', 2);
+      v_entry := substr(v_ref, char_length(v_lot) + 4);
+      v_ok := exists (
+        select 1 from public.purchases p
+        cross join lateral jsonb_array_elements(case when jsonb_typeof(p.assigned->'other') = 'array' then p.assigned->'other' else '[]'::jsonb end) o
+        where p.id = v_lot and p.user_id = v_seller and o->>'id' = v_entry and (
+          exists (select 1 from jsonb_array_elements_text(case when jsonb_typeof(o->'tickets') = 'array' then o->'tickets' else '[]'::jsonb end) x(id)
+                  where public.ticket_key(x.id) = v_key)
+          or (jsonb_array_length(case when jsonb_typeof(o->'tickets') = 'array' then o->'tickets' else '[]'::jsonb end) = 0
+              and not exists (select 1 from public.tickets t where t.purchase_id = p.id)
+              and public.mark_key(p.for_user, p.for_name) = v_key)));
+    else
+      v_ok := false;
+    end if;
+    if not v_ok then raise exception 'handover_item: % is not money held for them', v_ref; end if;
+  end loop;
+  if exists (select 1 from public.handover_items i where i.ref = any(v_refs) and i.to_key = v_key and i.handover_id <> p_id) then
+    raise exception 'handover_twice: an item is in another handover already';
+  end if;
+  insert into public.handovers (id, user_id, to_user, to_name, given_on, amount_all, fee_all, notes, created_by)
+  values (p_id, v_seller, v_to, v_name, coalesce(nullif(p_fields->>'given_on', '')::date, current_date), v_amount, v_fee,
+          left(btrim(coalesce(p_fields->>'notes', '')), 200), v_me)
+  on conflict (id) do update set given_on = excluded.given_on, amount_all = excluded.amount_all,
+    fee_all = excluded.fee_all, notes = excluded.notes;
+  delete from public.handover_items where handover_id = p_id;
+  insert into public.handover_items (handover_id, user_id, ref, to_key, lek)
+  select p_id, v_seller, r, v_key,
+         case when jsonb_typeof(p_fields->'lek'->r) = 'number' then round((p_fields->'lek'->>r)::numeric, 2) end
+  from unnest(v_refs) r;
+  return p_id;
+end $$;
+
+-- a handover deleted, by the seller or the teammate it went to: its items are
+-- owed again, and their marks can change again -> true when it went
+create or replace function public.drop_handover(p_id text) returns boolean
+language plpgsql security definer set search_path = public as $$
+begin
+  if not public.is_member() then raise exception 'not_member: only the team'; end if;
+  delete from public.handovers where id = p_id and (user_id = auth.uid() or to_user = auth.uid());
+  return found;
+end $$;
+
+-- What a teammate holds or sells for you, read only, like the shared_* views:
+-- the lots (not their account, order or notes; of where their tickets went,
+-- only what concerns you), your tickets on them, their links, the listings
+-- that hold them (with the payout: what you are owed comes from it), and the
+-- sales that took them (with the lek the bank credited for each). Never the
+-- rest of theirs. New columns only ever go at the end of a view.
+create or replace view public.held_lots as
+  select p.id, p.user_id, p.event_key, p.vg_event_id, p.event_title, p.section, p.sector_id, p.qty, p.price, p.currency,
+         p.bought_on, p.spent_all, p.spent_auto, p.created_at, p.updated_at, p.frozen, p.bought_from,
+         jsonb_build_object(
+           'listings', case when p.for_user = auth.uid() and jsonb_typeof(p.assigned->'listings') = 'object' then p.assigned->'listings' else '{}'::jsonb end,
+           'sales', case when p.for_user = auth.uid() and jsonb_typeof(p.assigned->'sales') = 'object' then p.assigned->'sales' else '{}'::jsonb end,
+           'other', coalesce((
+             select jsonb_agg(o)
+             from jsonb_array_elements(case when jsonb_typeof(p.assigned->'other') = 'array' then p.assigned->'other' else '[]'::jsonb end) o
+             where exists (
+               select 1 from jsonb_array_elements_text(case when jsonb_typeof(o->'tickets') = 'array' then o->'tickets' else '[]'::jsonb end) x(id)
+               where public.held_ticket(x.id))
+               or (p.for_user = auth.uid() and jsonb_array_length(case when jsonb_typeof(o->'tickets') = 'array' then o->'tickets' else '[]'::jsonb end) = 0)), '[]'::jsonb)) as assigned,
+         p.for_user, p.for_name
+  from public.purchases p
+  where public.is_member() and p.user_id <> auth.uid() and public.held_lot(p.id);
+
+create or replace view public.held_tickets as
+  select t.id, t.user_id, t.purchase_id, t.page, t.sector_text, t.sector_id, t.row_label, t.seat, t.serial, t.price, t.currency,
+         t.event_at, t.sale_id, t.file_path, t.file_gone_at, t.created_at, t.updated_at, t.status_pin, t.pinned_over,
+         t.reservation_id, t.delivery, t.received_at, t.share_id, t.sold_at, t.for_user, t.for_name
+  from public.tickets t
+  where public.is_member() and t.user_id <> auth.uid() and public.held_ticket(t.id);
+
+create or replace view public.held_links as
+  select x.listing_id, x.ticket_id, x.user_id, x.created_at, x.updated_at
+  from public.listing_tickets x
+  where public.is_member() and x.user_id <> auth.uid() and public.held_ticket(x.ticket_id);
+
+create or replace view public.held_listings as
+  select l.listing_id, l.user_id, l.event_key, l.sector_id, l.vg_event_id, l.title, l.event_when, l.section, l.row_label,
+         l.status, l.currency, l.price, l.payout, l.tickets, l.seen_at, l.seen_by, l.updated_at, l.venue, l.uploaded, l.market,
+         l.for_user, l.for_name
+  from public.listings l
+  where public.is_member() and l.user_id <> auth.uid() and public.held_listing(l.listing_id);
+
+create or replace view public.held_sales as
+  select s.sale_id, s.user_id, s.event_key, s.sector_id, s.vg_event_id, s.listing_id, s.title, s.event_when, s.venue,
+         s.section, s.row_label, s.seats, s.tickets, s.currency, s.amount, s.status, s.sold_on, s.market, s.seen_at, s.updated_at,
+         b.lek as banked_all, b.received_on as banked_on,
+         (select count(*)::int from public.tickets t where t.sale_id = s.sale_id) as named,
+         s.sold_at, s.for_user, s.for_name
+  from public.sales s
+  left join lateral public.banked(s.sale_id) b on true
+  where public.is_member() and s.user_id <> auth.uid() and public.held_sale(s.sale_id);
+
+-- ================================================ transfer (2026-12-05, phase 2)
+-- docs/plans/selling-for-others.md, section 5. A hands a lot, or some of its
+-- tickets (a lot with none yet: a number of them), to teammate B for good.
+-- A offers; B accepts with one of B's own buying accounts, and the lot (or a
+-- new lot split off it) becomes B's, with its tickets: A no longer sees it,
+-- B's app moves the PDFs into B's folder. A can cancel before, B decline.
+-- Only what is not sold, reserved, on an active listing or shared moves (D4),
+-- never from a frozen lot; accept checks it all again.
+--   user_id     A, who offers; to_user: B, a teammate
+--   ticket_ids  the tickets offered (empty: the whole lot)
+--   qty         a lot with no tickets: how many (null: the whole lot)
+-- One offer a lot at a time. Written only through the functions below.
+create table if not exists public.transfers (
+  id          text primary key,
+  user_id     uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  to_user     uuid not null references auth.users (id) on delete cascade,
+  purchase_id text not null references public.purchases (id) on delete cascade,
+  ticket_ids  text[] not null default '{}',
+  qty         int check (qty is null or qty >= 1),
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now()
+);
+create unique index if not exists transfers_lot on public.transfers (purchase_id);
+create index if not exists transfers_to on public.transfers (to_user);
+
+-- What a transfer would move, checked (D4): raises why it cannot, else the
+-- number of tickets that go. For the functions below alone (it reads any lot).
+create or replace function public.transfer_check(p_purchase text, p_tickets text[], p_qty int) returns int
+language plpgsql stable security definer set search_path = public as $$
+declare p record; v_all text[]; v_pick text[]; v_used numeric; v_free int; v_bad text;
+begin
+  select * into p from public.purchases where id = p_purchase;
+  if not found then raise exception 'transfer_gone: that lot is gone'; end if;
+  if p.frozen then raise exception 'transfer_frozen: lot % is frozen: it stays counted, it cannot be handed over', p.id; end if;
+  if exists (select 1 from public.shares where purchase_id = p.id) then
+    raise exception 'transfer_shared: lot % is shared: a share splits it its own way', p.id;
+  end if;
+  select coalesce(array_agg(id), '{}') into v_all from public.tickets where purchase_id = p.id;
+  if cardinality(v_all) = 0 then
+    /* a lot with no tickets: what it has not put on an active listing, nor sold */
+    if cardinality(coalesce(p_tickets, '{}'::text[])) > 0 then raise exception 'transfer_tickets: lot % has no tickets to pick: say how many', p.id; end if;
+    v_used := coalesce((select sum(case when jsonb_typeof(k.value) = 'number' then greatest(0, (k.value)::text::numeric) else 0 end)
+                          from jsonb_each(case when jsonb_typeof(p.assigned->'listings') = 'object' then p.assigned->'listings' else '{}'::jsonb end) k
+                          join public.listings l on l.listing_id = k.key
+                          where btrim(l.status) ~* '^(active|live|pending|draft|paused|on hold)\y'), 0)
+            + coalesce((select sum(case when jsonb_typeof(k.value) = 'number' then greatest(0, (k.value)::text::numeric) else 0 end)
+                          from jsonb_each(case when jsonb_typeof(p.assigned->'sales') = 'object' then p.assigned->'sales' else '{}'::jsonb end) k), 0)
+            + coalesce((select sum(case when jsonb_typeof(o->'qty') = 'number' then greatest(0, (o->>'qty')::numeric) else 0 end)
+                          from jsonb_array_elements(case when jsonb_typeof(p.assigned->'other') = 'array' then p.assigned->'other' else '[]'::jsonb end) o), 0);
+    v_free := greatest(0, p.qty - ceil(v_used)::int);
+    if p_qty is null and v_free < p.qty then
+      raise exception 'transfer_busy: % of lot %''s tickets are listed or sold: hand over a number of the rest', p.qty - v_free, p.id;
+    end if;
+    if coalesce(p_qty, p.qty) > v_free then
+      raise exception 'transfer_busy: only % of lot %''s tickets are free (not listed, not sold)', v_free, p.id;
+    end if;
+    return coalesce(p_qty, p.qty);
+  end if;
+  if p_qty is not null then raise exception 'transfer_qty: lot % has its tickets: pick them', p.id; end if;
+  select coalesce(array_agg(distinct x), '{}') into v_pick from unnest(coalesce(p_tickets, '{}'::text[])) x where coalesce(x, '') <> '';
+  if cardinality(v_pick) = 0 then v_pick := v_all; end if;
+  select x into v_bad from unnest(v_pick) x where not (x = any(v_all)) limit 1;
+  if v_bad is not null then raise exception 'transfer_tickets: ticket % is not of lot %', v_bad, p.id; end if;
+  select t.id into v_bad from public.tickets t
+  where t.id = any(v_pick) and (t.sale_id is not null or t.reservation_id is not null or t.share_id is not null
+    or t.status_pin in ('sold', 'awaiting_payout', 'paid_out', 'to_pass_on', 'done', 'sold_elsewhere'))
+  limit 1;
+  if v_bad is not null then raise exception 'transfer_sold: ticket % is sold, reserved or shared: only free tickets are handed over', v_bad; end if;
+  select x.ticket_id into v_bad from public.listing_tickets x join public.listings l on l.listing_id = x.listing_id
+  where x.ticket_id = any(v_pick) and btrim(l.status) ~* '^(active|live|pending|draft|paused|on hold)\y' limit 1;
+  if v_bad is not null then
+    raise exception 'transfer_listed: ticket % is on an active listing: take it off first (or sell it for them instead)', v_bad;
+  end if;
+  select k.id into v_bad
+  from jsonb_array_elements(case when jsonb_typeof(p.assigned->'other') = 'array' then p.assigned->'other' else '[]'::jsonb end) o
+  cross join lateral jsonb_array_elements_text(case when jsonb_typeof(o->'tickets') = 'array' then o->'tickets' else '[]'::jsonb end) k(id)
+  where k.id = any(v_pick) limit 1;
+  if v_bad is not null then raise exception 'transfer_sold: ticket % was sold outside viagogo', v_bad; end if;
+  return cardinality(v_pick);
+end $$;
+
+-- A offers a lot of theirs (or some of it) to a teammate; the same id again
+-- changes the offer. -> its id
+create or replace function public.offer_transfer(p_id text, p_purchase text, p_to uuid, p_tickets text[], p_qty int) returns text
+language plpgsql security definer set search_path = public as $$
+declare v_me uuid := auth.uid(); v_pick text[];
+begin
+  if not public.is_member() then raise exception 'not_member: only the team'; end if;
+  if coalesce(btrim(p_id), '') = '' then raise exception 'transfer_id: an offer needs its id'; end if;
+  if not exists (select 1 from public.purchases where id = p_purchase and user_id = v_me) then
+    raise exception 'transfer_not_yours: lot % is not yours', p_purchase;
+  end if;
+  if p_to is null or p_to = v_me then raise exception 'transfer_to: hand it to a teammate'; end if;
+  if not exists (select 1 from public.members where user_id = p_to) then raise exception 'transfer_to: % is not on the team', p_to; end if;
+  if exists (select 1 from public.transfers where id = p_id and user_id <> v_me) then raise exception 'transfer_not_yours: offer % is someone else''s', p_id; end if;
+  if exists (select 1 from public.transfers where purchase_id = p_purchase and id <> p_id) then
+    raise exception 'transfer_waiting: lot % has an offer waiting already: cancel it first', p_purchase;
+  end if;
+  perform public.transfer_check(p_purchase, p_tickets, p_qty);
+  select coalesce(array_agg(distinct x order by x), '{}') into v_pick from unnest(coalesce(p_tickets, '{}'::text[])) x where coalesce(x, '') <> '';
+  insert into public.transfers (id, user_id, to_user, purchase_id, ticket_ids, qty)
+  values (p_id, v_me, p_to, p_purchase, v_pick, p_qty)
+  on conflict (id) do update set to_user = excluded.to_user, purchase_id = excluded.purchase_id,
+    ticket_ids = excluded.ticket_ids, qty = excluded.qty;
+  return p_id;
+end $$;
+
+-- A takes an offer back, B turns it down -> true when it went
+create or replace function public.cancel_transfer(p_id text) returns boolean
+language plpgsql security definer set search_path = public as $$
+begin
+  if not public.is_member() then raise exception 'not_member: only the team'; end if;
+  delete from public.transfers where id = p_id and user_id = auth.uid();
+  return found;
+end $$;
+create or replace function public.decline_transfer(p_id text) returns boolean
+language plpgsql security definer set search_path = public as $$
+begin
+  if not public.is_member() then raise exception 'not_member: only the team'; end if;
+  delete from public.transfers where id = p_id and to_user = auth.uid();
+  return found;
+end $$;
+
+-- B accepts, with one of B's own buying accounts; checks it all again. The
+-- whole lot: it becomes B's (B's account, no request, no mark, no notes; its
+-- order number and Seats stay). Part of it: a new lot p_new_lot for B with
+-- those tickets (or that many), the same price, event, seller and day, and
+-- its share of what the lot cost (Spent); A's lot keeps the rest. The tickets
+-- go with it, unmarked, unpinned, off A's listings (ended ones: history).
+-- -> B's lot id
+create or replace function public.accept_transfer(p_id text, p_account text, p_new_lot text) returns text
+language plpgsql security definer set search_path = public as $$
+declare v_me uuid := auth.uid(); t record; p record; v_n int; v_all text[]; v_pick text[]; v_whole boolean;
+  v_lot text; v_spent numeric; v_total int; v_serial text;
+begin
+  if not public.is_member() then raise exception 'not_member: only the team'; end if;
+  select * into t from public.transfers where id = p_id for update;
+  if not found or t.to_user <> v_me then raise exception 'transfer_gone: that offer is gone (taken back, or not to you)'; end if;
+  if not exists (select 1 from public.buy_accounts where id = p_account and user_id = v_me) then
+    raise exception 'transfer_account: pick one of your own buying accounts';
+  end if;
+  select * into p from public.purchases where id = t.purchase_id for update;
+  if not found or p.user_id <> t.user_id then raise exception 'transfer_gone: that lot is gone'; end if;
+  v_n := public.transfer_check(p.id, t.ticket_ids, t.qty);
+  select coalesce(array_agg(id), '{}') into v_all from public.tickets where purchase_id = p.id;
+  v_pick := case when cardinality(t.ticket_ids) = 0 then v_all else t.ticket_ids end;
+  v_whole := case when cardinality(v_all) > 0 then v_all <@ v_pick and p.qty <= cardinality(v_all) else v_n >= p.qty end;
+  if not v_whole and (coalesce(btrim(p_new_lot), '') = '' or exists (select 1 from public.purchases where id = p_new_lot)) then
+    raise exception 'transfer_lot: part of a lot becomes a new lot: it needs a new id';
+  end if;
+  select k.serial into v_serial from public.tickets k
+  where k.id = any(v_pick) and k.serial <> '' and exists (select 1 from public.tickets m where m.user_id = v_me and m.serial = k.serial)
+  limit 1;
+  if v_serial is not null then raise exception 'transfer_serial: you have a ticket numbered % already', v_serial; end if;
+  delete from public.listing_tickets where ticket_id = any(v_pick);
+  if v_whole then
+    update public.purchases set user_id = v_me, account_id = p_account, request_id = null, for_user = null, for_name = '', notes = '',
+      assigned = jsonb_build_object('listings', '{}'::jsonb, 'sales', '{}'::jsonb, 'other', '[]'::jsonb,
+        'seats', case when jsonb_typeof(p.assigned->'seats') = 'string' then p.assigned->'seats' else '""'::jsonb end, 'notes', '{}'::jsonb)
+    where id = p.id;
+    v_lot := p.id;
+  else
+    v_total := greatest(p.qty, cardinality(v_all));
+    v_spent := case when p.spent_all is null then null else round(p.spent_all * v_n / v_total, 2) end;
+    insert into public.purchases (id, user_id, account_id, event_key, request_id, sector_id, qty, price, currency, bought_on, order_ref, notes,
+      assigned, vg_event_id, event_title, section, spent_all, spent_auto, frozen, bought_from)
+    values (p_new_lot, v_me, p_account, p.event_key, null, p.sector_id, v_n, p.price, p.currency, p.bought_on, p.order_ref, '',
+      '{"listings": {}, "sales": {}, "other": [], "seats": "", "notes": {}}'::jsonb, p.vg_event_id, p.event_title, p.section,
+      v_spent, p.spent_auto, false, p.bought_from);
+    update public.purchases set qty = greatest(1, qty - v_n), spent_all = case when spent_all is null then null else spent_all - v_spent end
+    where id = p.id;
+    v_lot := p_new_lot;
+  end if;
+  update public.tickets set user_id = v_me, purchase_id = v_lot, for_user = null, for_name = '', reservation_id = null,
+    status_pin = null, pinned_over = null
+  where id = any(v_pick);
+  delete from public.transfers where id = p_id;
+  return v_lot;
+end $$;
+
+-- The offers you made and the ones made to you, with what the teammate needs
+-- to decide (the lot's event, section, price and the seats): read only.
+create or replace view public.transfer_offers as
+  select t.id, t.user_id, t.to_user, t.purchase_id, t.ticket_ids, t.qty, t.created_at, t.updated_at,
+         p.event_key, p.vg_event_id, p.event_title, p.section, p.sector_id, p.price, p.currency, p.bought_on, p.bought_from,
+         case when cardinality(t.ticket_ids) > 0 then cardinality(t.ticket_ids)
+              when exists (select 1 from public.tickets k where k.purchase_id = p.id)
+                then (select count(*)::int from public.tickets k where k.purchase_id = p.id)
+              else coalesce(t.qty, p.qty) end as tickets,
+         coalesce((select string_agg(concat_ws(' ', nullif('row ' || k.row_label, 'row '), nullif('seat ' || k.seat, 'seat ')), ', ' order by k.page, k.id)
+                   from public.tickets k
+                   where k.purchase_id = p.id and (cardinality(t.ticket_ids) = 0 or k.id = any(t.ticket_ids))), '') as seats
+  from public.transfers t join public.purchases p on p.id = t.purchase_id
+  where public.is_member() and (t.user_id = auth.uid() or t.to_user = auth.uid());
+
+-- PDFs of tickets handed over: a ticket's file is named after it
+-- (<folder>/<ticket id>.pdf), so whoever holds the ticket now may read it and
+-- delete it wherever it is, while their app moves it into their own folder
+create or replace function public.holds_file(p_name text) returns boolean
+language sql stable security definer set search_path = public as $$
+  select split_part(p_name, '/', 3) = '' and p_name ~ '/[^/]+\.pdf$' and exists (
+    select 1 from public.tickets t where t.id = regexp_replace(split_part(p_name, '/', 2), '\.pdf$', '') and t.user_id = auth.uid()) $$;
+
+-- which of these files of your folder a ticket still points at (anyone's: one
+-- you handed over keeps its file with you until the new owner's app moves
+-- it), so the app's sweep of PDFs none of your tickets point at keeps them
+create or replace function public.file_in_use(p_names text[]) returns text[]
+language sql stable security definer set search_path = public as $$
+  select coalesce(array_agg(n), '{}') from unnest(coalesce(p_names, '{}'::text[])) n
+  where public.is_member() and split_part(n, '/', 1) = auth.uid()::text
+    and exists (select 1 from public.tickets t where t.file_path = n) $$;
+
+do $$ begin
+  if exists (select 1 from pg_namespace where nspname = 'storage') then
+    execute 'drop policy if exists tickets_holder_read on storage.objects';
+    execute $p$create policy tickets_holder_read on storage.objects for select to authenticated
+      using (bucket_id = 'tickets' and public.is_member() and public.holds_file(name))$p$;
+    execute 'drop policy if exists tickets_holder_drop on storage.objects';
+    execute $p$create policy tickets_holder_drop on storage.objects for delete to authenticated
+      using (bucket_id = 'tickets' and public.is_member() and public.holds_file(name))$p$;
+  end if;
+end $$;
+
 -- --------------------------------------------------------------- triggers
 drop trigger if exists tickets_check on public.tickets;
 create trigger tickets_check before insert or update on public.tickets
@@ -1655,7 +2999,7 @@ create trigger requests_num before insert on public.requests
 do $$
 declare t text;
 begin
-  foreach t in array array['team_settings', 'profiles', 'events', 'requests', 'request_state', 'event_health', 'catalog', 'leases', 'listings', 'sales', 'fx_rates', 'buy_accounts', 'purchases', 'sector_prices', 'vg_last_sales', 'tickets', 'listing_tickets', 'deposits', 'deposit_sales', 'reservations', 'shares'] loop
+  foreach t in array array['team_settings', 'profiles', 'events', 'requests', 'request_state', 'event_health', 'catalog', 'leases', 'listings', 'sales', 'fx_rates', 'buy_accounts', 'purchases', 'sector_prices', 'vg_last_sales', 'tickets', 'listing_tickets', 'deposits', 'deposit_sales', 'reservations', 'shares', 'venues', 'handovers', 'transfers'] loop
     execute format('drop trigger if exists touch on public.%I', t);
     execute format('create trigger touch before update on public.%I for each row execute function public.touch_updated_at()', t);
   end loop;
@@ -1692,6 +3036,7 @@ returns jsonb language sql stable as $$
     'team',     (select concat(max(updated_at), '|', count(*)) from public.team_settings),
     'profiles', (select concat(max(updated_at), '|', count(*)) from public.profiles),
     'events',   (select concat(max(updated_at), '|', count(*)) from public.events),
+    'venues',   (select concat(max(updated_at), '|', count(*)) from public.venues),
     'requests', (select concat(max(updated_at), '|', count(*)) from public.requests),
     'state',    (select concat(max(updated_at), '|', count(*)) from public.request_state),
     'scans',    (select concat(max(scanned_at), '|', count(*)) from public.scans),
@@ -1722,6 +3067,18 @@ returns jsonb language sql stable as $$
     'sharedListings', (select concat(max(updated_at), '|', count(*)) from public.shared_listings),
     'sharedSales', (select concat(max(updated_at), '|', round(coalesce(sum(banked_all), 0), 2), '|', count(*)) from public.shared_sales),
     'sharedReservations', (select concat(max(updated_at), '|', count(*)) from public.shared_reservations),
+    -- selling for someone (2026-12-05): the money passed on (yours, and to you),
+    -- and what a teammate holds or sells for you (a sale's lek in the bank
+    -- changes with no change to the sale itself)
+    'handovers', (select concat(max(updated_at), '|', count(*)) from public.handovers),
+    'handoverItems', (select concat(max(created_at), '|', count(*)) from public.handover_items),
+    'heldLots', (select concat(max(updated_at), '|', count(*)) from public.held_lots),
+    'heldTickets', (select concat(max(updated_at), '|', count(*)) from public.held_tickets),
+    'heldLinks', (select concat(max(updated_at), '|', count(*)) from public.held_links),
+    'heldListings', (select concat(max(updated_at), '|', count(*)) from public.held_listings),
+    'heldSales', (select concat(max(updated_at), '|', round(coalesce(sum(banked_all), 0), 2), '|', count(*)) from public.held_sales),
+    -- transfer (phase 2): offers you made, and the ones made to you
+    'transfers', (select concat(max(updated_at), '|', count(*)) from public.transfer_offers),
     'alerts',   (select coalesce(max(id), 0) from public.alerts where user_id = auth.uid())
   )
 $$;
@@ -1755,15 +3112,28 @@ $$;
 do $$
 declare t text;
 begin
-  foreach t in array array['team_settings', 'profiles', 'event_numbers', 'events', 'user_counters', 'requests',
+  foreach t in array array['team_settings', 'profiles', 'event_numbers', 'user_counters', 'requests',
                            'request_state', 'scans', 'event_health', 'catalog', 'catalog_sites', 'devices',
-                           'leases', 'alerts', 'handled_commands', 'fx_rates', 'sector_prices', 'vg_last_sales'] loop
+                           'leases', 'alerts', 'handled_commands', 'fx_rates', 'sector_prices', 'vg_last_sales', 'venues'] loop
     execute format('alter table public.%I enable row level security', t);
     execute format('drop policy if exists team_members on public.%I', t);
     -- (select …): asked once per query, not once per row (is_member also checks the PC's version)
     execute format('create policy team_members on public.%I for all to authenticated using ((select public.is_member())) with check ((select public.is_member()))', t);
   end loop;
 end $$;
+
+-- events: read, added and changed by the team, never deleted straight (no
+-- policy for it): delete_event checks nobody's lots, listings, sales or open
+-- requests are on it first (2026-12-04)
+alter table public.events enable row level security;
+drop policy if exists team_members on public.events;
+drop policy if exists events_read on public.events;
+drop policy if exists events_add on public.events;
+drop policy if exists events_edit on public.events;
+create policy events_read on public.events for select to authenticated using ((select public.is_member()));
+create policy events_add on public.events for insert to authenticated with check ((select public.is_member()));
+create policy events_edit on public.events for update to authenticated
+  using ((select public.is_member())) with check ((select public.is_member()));
 
 alter table public.members enable row level security;
 drop policy if exists members_read on public.members;
@@ -1803,6 +3173,25 @@ drop policy if exists shares_read on public.shares;
 create policy shares_read on public.shares for select to authenticated
   using (public.is_member() and public.share_has(id, auth.uid()));
 
+-- handovers (money passed on) and what they cover: read by the seller and by
+-- the teammate it went to; written only through save_handover / drop_handover
+alter table public.handovers enable row level security;
+drop policy if exists handovers_read on public.handovers;
+create policy handovers_read on public.handovers for select to authenticated
+  using (public.is_member() and (user_id = auth.uid() or to_user = auth.uid()));
+alter table public.handover_items enable row level security;
+drop policy if exists handover_items_read on public.handover_items;
+create policy handover_items_read on public.handover_items for select to authenticated
+  using (public.is_member() and (user_id = auth.uid()
+    or exists (select 1 from public.handovers h where h.id = handover_id and h.to_user = auth.uid())));
+
+-- transfer offers: read by who made them and who they are to; written only
+-- through offer_transfer / cancel_transfer / decline_transfer / accept_transfer
+alter table public.transfers enable row level security;
+drop policy if exists transfers_read on public.transfers;
+create policy transfers_read on public.transfers for select to authenticated
+  using (public.is_member() and (user_id = auth.uid() or to_user = auth.uid()));
+
 -- viagogo stored scans (each person's own before 2026-12-01) and their daily
 -- records: the whole team reads them; nobody writes them straight (no policy
 -- for it, and the grants below take the right away): only save_vg_scan,
@@ -1831,6 +3220,11 @@ revoke insert, update, delete on public.shared_lots, public.shared_tickets, publ
   public.shared_listings, public.shared_sales, public.shared_reservations from authenticated;
 -- viagogo stored scans and daily records change only through their functions (the app included)
 revoke insert, update, delete on public.vg_scans, public.vg_scan_days from authenticated;
+-- what a teammate holds for you is read only, and handovers change only through their functions
+revoke insert, update, delete on public.held_lots, public.held_tickets, public.held_links,
+  public.held_listings, public.held_sales, public.handovers, public.handover_items from authenticated;
+-- and transfer offers only through theirs
+revoke insert, update, delete on public.transfers, public.transfer_offers from authenticated;
 grant usage, select on all sequences in schema public to authenticated;
 grant execute on function public.version_key(text), public.required_update(), public.client_version(),
   public.client_outdated(), public.check_client() to authenticated;
@@ -1846,6 +3240,24 @@ grant execute on function public.is_member(), public.claim_lease(text, text, int
   public.sees_sale(text), public.banked(text), public.shared_file(text),
   public.save_vg_scan(jsonb, bigint, boolean), public.delete_vg_scan(bigint),
   public.compact_vg_day(text, date, bigint[], jsonb) to authenticated;
+grant execute on function public.norm_key(text), public.match_venue(text), public.check_venue(), public.check_event(),
+  public.check_request_event(), public.delete_event(text), public.vg_ids_of(jsonb), public.event_of_vg(text),
+  public.sector_of_text(text, text), public.link_event_items(text, boolean, text[], text[]),
+  public.merge_into_site_event(text, text, boolean) to authenticated;
+-- selling for someone: the "held for me" questions, the mark's check and the
+-- handovers' functions. The helpers that answer for anyone (whose a ticket
+-- is, by key) are for the functions and views above alone, never asked
+-- straight (Supabase gives new functions to authenticated by default: taken back)
+grant execute on function public.mark_key(uuid, text), public.held_ticket(text), public.held_lot(text), public.held_listing(text),
+  public.held_sale(text), public.check_for(), public.save_handover(text, jsonb, text[]), public.drop_handover(text) to authenticated;
+revoke execute on function public.ticket_key(text), public.lot_for(text, text), public.counted_for(uuid, text, text, text),
+  public.listing_for(text, text), public.sale_for(text, text), public.mark_locked(text, text) from authenticated, anon, public;
+-- transfer (phase 2): its four functions, and the PDF rules (who holds a
+-- file, which files are still in use); the check reads any lot: for them alone
+grant execute on function public.offer_transfer(text, text, uuid, text[], int), public.cancel_transfer(text),
+  public.decline_transfer(text), public.accept_transfer(text, text, text), public.holds_file(text),
+  public.file_in_use(text[]) to authenticated;
+revoke execute on function public.transfer_check(text, text[], int) from authenticated, anon, public;
 
 -- ------------------------------------------------------------ the team
 -- Who is on the team lives in supabase/team.sql, kept off GitHub because it

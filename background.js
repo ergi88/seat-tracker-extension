@@ -14,7 +14,7 @@
 'use strict';
 
 importScripts(
-  'core/util.js', 'core/rules.js', 'core/registry.js', 'core/settings.js', 'core/config.js', 'core/viagogo.js', 'core/profit.js', 'core/team.js', 'core/market.js', 'core/sales.js', 'core/stages.js', 'core/ticketalerts.js', 'core/lastsales.js', 'core/face.js', 'core/update.js',
+  'core/util.js', 'core/events.js', 'core/rules.js', 'core/registry.js', 'core/settings.js', 'core/config.js', 'core/viagogo.js', 'core/profit.js', 'core/team.js', 'core/market.js', 'core/sales.js', 'core/stages.js', 'core/whose.js', 'core/ticketalerts.js', 'core/lastsales.js', 'core/face.js', 'core/update.js',
   'sites/ebileta.js', 'sites/efinity.js', 'sites/posttick.js',
   'bg/net.js', 'bg/store.js', 'bg/supabase.js', 'bg/remote.js',
   'bg/events.js', 'bg/alerts.js', 'bg/notify.js', 'bg/commands.js', 'bg/importer.js', 'bg/fx.js', 'bg/lastsalescan.js', 'bg/scandays.js'
@@ -609,6 +609,13 @@ function updateState(m) {
   };
 }
 
+/* a ticket-site event whose day (its own, or its date text's) is gone by:
+ * no more "Is this #31?" on it */
+function siteDayPast(ev) {
+  const d = SK.events.siteDayOf(ev);
+  return !!d && d < new Date(Date.now() - 864e5).toISOString().slice(0, 10);
+}
+
 async function buildState(msg) {
   const m = await model();
   const me = m.meId;
@@ -633,7 +640,7 @@ async function buildState(msg) {
     previews: await readPreviews(),
     legacy: await Backup.hasLegacy()
   };
-  if (!me) return Object.assign(base, { events: [], requests: [], scans: {}, catalog: [], devices: [], listings: [], teamPrices: [], teamRequests: [], team: [], fx: null, snoozeUntil: 0 });
+  if (!me) return Object.assign(base, { events: [], venues: [], requests: [], scans: {}, catalog: [], devices: [], listings: [], teamPrices: [], teamRequests: [], team: [], fx: null, snoozeUntil: 0 });
 
   const archived = new Set(m.settings.archivedEvents);
   const deviceName = id => ((m.devices.find(d => d.id === id) || {}).name) || 'another PC';
@@ -654,6 +661,7 @@ async function buildState(msg) {
     return w ? Object.assign({}, info, { date: w.date, time: info.time || w.time, venue: info.venue || w.venue }) : info;
   };
 
+  const E = SK.events;
   const events = Object.values(m.events).map(ev => {
     const site = SK.site(ev.site);
     const all = m.requests.filter(r => r.eventKey === ev.key);
@@ -661,11 +669,28 @@ async function buildState(msg) {
     const metas = Object.values(m.scanMeta[ev.key] || {});
     const newest = metas.reduce((a, b) => (!a || b.at > a.at ? b : a), null);
     const lease = m.leases['scan:' + ev.key];
+    const at = E.startsAt(ev);
     return {
-      key: ev.key, num: ev.num || 0, site: ev.site, siteLabel: site ? site.label : ev.site,
+      key: ev.key, num: ev.num || 0, site: ev.site, siteLabel: site ? site.label : (ev.site || E.kindLabel(ev.kind)),
       siteId: ev.siteId, title: ev.title || ev.key, date: ev.date || '', url: eventUrlOf(ev),
       info: infoOf(ev),
+      /* 2026-12-04 (core/events.js): a hand-made event has no site; both kinds
+       * carry type, venue, local day and time, status and links */
+      hasSite: !!ev.site, kind: ev.kind || 'other', kindLabel: E.kindLabel(ev.kind), details: ev.details || {}, titleAuto: !!ev.titleAuto,
+      status: ev.status || 'scheduled', venueId: ev.venueId || null, venue: ev.venue || null,
+      startsOn: ev.startsOn || '', startsTime: ev.startsTime || '', startsAt: at ? at.at : 0, tba: !!(at && at.tba),
+      whenText: ev.startsOn ? E.whenText(ev) : '', over: !!(ev.startsOn && E.isOver(ev, undefined, Date.now())),
+      links: E.linksOf(ev).map(l => Object.assign({}, l, { href: E.linkUrl(l) })),
+      ticketUrl: ev.ticketUrl || '', faceCurrency: ev.faceCurrency || '', notes: ev.notes || '',
+      /* what the form would warn about (no viagogo link…): on hand-made events,
+       * where links are typed; not on a ticket-site event (schema.sql fills its viagogo links from what it carries) */
+      warnings: ev.site ? [] : E.check(Object.assign(E.formOf(ev), { links: E.linksOf(ev) }), { events: m.events, venues: m.venues, key: ev.key, now: Date.now() }).warnings,
       viagogo: (ev.extra && ev.extra.viagogo) || null,
+      /* phase 3 (plan 2.8): the hand-made events this ticket-site event looks
+       * like, for "Is this #31? Merge / Keep apart", while it is to come */
+      twins: ev.site && !siteDayPast(ev) ? E.lookAlikes(ev, m.events).map(x => ({
+        key: x.event.key, num: x.event.num || 0, title: x.event.title || x.event.key, why: x.why, text: E.lookAlikeText(ev, x.event, x.why)
+      })) : [],
       archived: archived.has(ev.key), currency: currencyOf(ev), cats: ev.cats || {},
       autoMin: ev.autoMin === undefined ? null : ev.autoMin,
       autoEvery: autoMinutesOf(ev, m.team),
@@ -754,7 +779,9 @@ async function buildState(msg) {
   }));
 
   /* this person's viagogo listings, joined with their requests */
-  const sales = salesOf(m, me);
+  const parts = partsOf(m, me);
+  const names = teamNames(m);
+  const sales = salesOf(m, me, parts);
   /* the tickets on a listing of yours: yours, and teammates' shared with you */
   const TA = SK.ticketAlerts;
   const ticketById = id => (m.tickets || {})[id] || (m.sharedTickets || {})[id] || null;
@@ -802,6 +829,10 @@ async function buildState(msg) {
         : [],
       /* it holds tickets shared with teammates: a sale of them alerts everyone */
       shared: sharedWith(l.id),
+      /* selling for someone (core/whose.js): the part of what it lists that is
+       * someone else's (null: all yours), and who for ("for Ana"); the totals
+       * count your own share only */
+      part: parts.listings[l.id] || null, forTag: SK.whose.partTag(parts.listings[l.id], names),
       buy, money: moneyOf(m, l, buy)
     };
   });
@@ -821,8 +852,13 @@ async function buildState(msg) {
     .sort((a, b) => Number(b.me) - Number(a.me) || a.name.localeCompare(b.name));
   const today = ratesAt(m, Date.now());
 
+  /* the team's venues, by name, each with how many events are at it */
+  const venues = Object.values(m.venues || {})
+    .map(v => Object.assign({}, v, { events: Object.values(m.events).filter(ev => ev.venueId === v.id).length }))
+    .sort((a, b) => String(a.name).localeCompare(String(b.name)));
+
   return Object.assign(base, {
-    events, requests, scans, catalog, devices, listings, teamPrices, teamRequests, team,
+    events, venues, requests, scans, catalog, devices, listings, teamPrices, teamRequests, team,
     /* the double-sale alarm: the popup's and the sidebar's red banner */
     vital: vitalState(m, me),
     compares: await liveCompares(),
@@ -871,6 +907,35 @@ function sectorPriceOf(m, ev, sec, me) {
   return paid ? { amount: paid.price, currency: paid.currency, source: 'paid', range: null } : null;
 }
 
+/* Selling for someone (core/whose.js): which part of each sale and listing
+ * of yours is someone else's, by the app's own rule (lib/lots.js), from your
+ * rows and what teammates share with you, put together as the app puts them
+ * (yours first). -> { sales: { id: part }, listings: { id: part } } */
+function partsOf(m, me) {
+  const own = o => Object.values(o || {}).filter(x => x.userId === me);
+  return SK.whose.partsAll({
+    purchases: own(m.purchases).concat(Object.values(m.sharedLots || {})),
+    tickets: Object.values(m.tickets || {}).concat(Object.values(m.sharedTickets || {})),
+    links: (m.ticketLinks || []).concat(m.sharedLinks || []),
+    listings: own(m.listings).concat(Object.values(m.sharedListings || {})),
+    sales: own(m.sales).concat(Object.values(m.sharedSales || {})),
+    reservations: own(m.reservations).concat(Object.values(m.sharedReservations || {}))
+  });
+}
+
+/* the team's names by user id, for "for Ana" (someone no longer on the team: a former teammate) */
+function teamNames(m) {
+  const ids = (m.members || []).length ? m.members.map(x => x.userId) : Object.keys(m.profiles || {});
+  return Object.fromEntries(ids.map(u => [u, ((m.profiles || {})[u] || {}).displayName || 'someone']));
+}
+
+/* the money passed on, each handover with the items it covers */
+function handoversOf(m) {
+  const items = {};
+  for (const i of m.handoverItems || []) (items[i.handoverId] = items[i.handoverId] || []).push(i);
+  return Object.values(m.handovers || {}).map(h => Object.assign({}, h, { items: items[h.id] || [] }));
+}
+
 /* This person's sales, each with what one ticket cost and the profit in lek.
  * What a sale paid: once it reached the bank, its share of the deposit (as
  * typed in the app, settled); until then, at today's rate (live). The buy
@@ -879,9 +944,14 @@ function sectorPriceOf(m, ev, sec, me) {
  * the sales sidebar. With no lot behind it, it is an estimate: today's rate too.
  * Each sale's stage (core/stages.js): sold, awaiting payout once its event
  * is over, paid out once viagogo says Complete, done once a deposit pays it;
- * its event's time found as the app finds it. */
-function salesOf(m, me) {
+ * its event's time found as the app finds it. A sale that is all someone
+ * else's (part, core/whose.js) is To pass on once in the bank, until it is
+ * handed over; its totals count your own share only (core/sales.js). */
+function salesOf(m, me, parts) {
   const now = Date.now();
+  parts = parts || partsOf(m, me);
+  const names = teamNames(m);
+  const cover = SK.whose.coverOf(handoversOf(m));
   const live = ratesAt(m, now);
   const mine = Object.values(m.sales || {}).filter(s => s.userId === me);
   const got = SK.sales.depositShares(m.deposits, m.depositSales, mine);
@@ -895,11 +965,15 @@ function salesOf(m, me) {
     if (!buy && Number(s.buyPrice) > 0) buy = { amount: s.buyPrice, currency: s.buyCurrency || 'ALL', source: 'typed on the section' };
     const g = got[s.id] || null;
     const eventAt = ev && times[ev.key] !== undefined ? times[ev.key] : SK.stages.eventTime(s.when, now);
+    const part = parts.sales[s.id] || null;
+    /* all of it someone else's: its stage is theirs (To pass on until handed over) */
+    const held = part && !(part.own > 0) ? { forOther: true, handed: part.parts.every(p => SK.whose.isHanded(cover, 's:' + s.id, p.key)) } : null;
     return Object.assign({}, s, {
       eventNum: ev ? ev.num : null, eventTitle: ev ? SK.util.eventInfo(ev).name : '', requestNum: r ? r.num : null,
       /* when its event is (ms, or null): the sales drawer dates the event by it when viagogo's text has no date */
       time: Number.isFinite(eventAt) ? eventAt : null,
-      stage: SK.stages.saleStage(s, { eventAt, deposited: !!g, now }),
+      stage: SK.stages.saleStage(s, { eventAt, deposited: !!g, now, held }),
+      part, forTag: SK.whose.partTag(part, names),
       buy, money: Object.assign(SK.sales.saleMoney(s, buy, live.rates, g), { rateDay: g ? g.on : live.day })
     });
   });
@@ -1158,6 +1232,19 @@ const HANDLERS = {
   ensureEvent: msg => me().then(() => ensureEvent(msg.key, { force: !!msg.force })).then(ev => ({ key: ev.key })),
   archiveEvent: msg => me().then(m => setArchived(m.meId, msg.key, msg.archived)),
   forgetEvent: msg => me().then(() => forgetEvent(msg.key)),
+  /* hand-made events and venues (bg/events.js, core/events.js) */
+  /* { confirm, text } back: viagogo links would move things (plan 2.7); the
+   * same message again with confirmed: true links and saves */
+  createEvent: msg => me().then(m => createEvent(msg.fields, m.meId, { confirmed: !!msg.confirmed, purchases: msg.purchases })),
+  updateEventInfo: msg => me().then(m => updateEventInfo(msg.key, msg.fields, m.meId, { confirmed: !!msg.confirmed, purchases: msg.purchases })),
+  saveVenue: msg => me().then(m => saveVenue(msg.fields, m.meId)),
+  /* a ticket site on a hand-made event (phase 3): the question, then Merge,
+   * Back or Keep apart (bg/events.js) */
+  mergePreview: msg => me().then(() => mergePreview(msg.from, { url: msg.url, into: msg.into })),
+  mergeEvents: msg => me().then(() => mergeEvents(msg.from, msg.into)),
+  mergeBack: msg => me().then(() => mergeBack(msg.into, !!msg.created)),
+  keepApart: msg => me().then(() => keepApart(msg.into, msg.from)),
+  deleteVenue: msg => me().then(() => deleteVenue(msg.id)),
   learnViagogo: msg => me().then(() => learnViagogo(msg)),
 
   async setEventSweep(msg) {
@@ -1252,7 +1339,9 @@ const HANDLERS = {
   /* { scan (with summary and currency), replaceId, auto } -> { answer, list } */
   saveVgScan: msg => model().then(m => {
     if (!m.meId) return { answer: { stored: false, reason: 'signed-out' }, list: null };
-    const ev = msg.eventKey ? m.events[msg.eventKey] : null;
+    /* the event that links this viagogo event first (exact); else the drawer's
+     * pick. save_vg_scan does the same on the database's side. */
+    const ev = SK.viagogo.eventOfVg(m.events, msg.scan && msg.scan.eventId) || (msg.eventKey ? m.events[msg.eventKey] : null);
     const row = SK.market.scanToRow(msg.scan, { eventKey: ev ? ev.key : null, by: m.device.name || m.device.id });
     return Remote.saveVgScan(row, msg.replaceId || null, !!msg.auto);
   }),

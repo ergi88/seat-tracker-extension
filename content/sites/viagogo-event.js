@@ -351,17 +351,133 @@
 
   /* ---------------- what Seat Tracker knows about this event ----------- */
 
+  /* The event this page is: the one whose viagogo links hold it (exact,
+   * plan 2.7); else the event a listing of yours here is on; else the guess
+   * among events with no viagogo link. */
   function trackedEvent() {
     if (!state || !state.events) return null;
+    const linked = linkedEvent();
+    if (linked) return linked;
     const own = (state.listings || []).find(
       (l) => l.vgEventId === eventId && l.eventKey,
     );
     if (own) return state.events.find((e) => e.key === own.eventKey) || null;
     const pick = VG.pickEvent(
-      { title: info.name, when: info.start },
+      { vgEventId: eventId, title: info.name, when: info.start },
       state.events.filter((e) => !e.archived),
     );
     return pick ? state.events.find((e) => e.key === pick.key) || null : null;
+  }
+
+  /* ---------------- which event this page is on (plan 2.7) ------------ */
+
+  /* the event whose viagogo links hold this page's event, or null */
+  const linkedEvent = () =>
+    state && state.events ? VG.eventOfVg(state.events, eventId) : null;
+  /* this page's address as an event's viagogo link: no query, no hash */
+  const pageLink = () => `${location.origin}${location.pathname}`;
+  let linkAsk = null; // { key, text }: Add to #n would move things, asked
+  let linkHidden = ""; // the event id the bar was closed for, this page load
+  let createDraft = null; // Create event from this page: the form's draft
+  let createEl = null; // and its box, kept across redraws
+  let addressFilled = ""; // the event id whose link address was filled, this page load
+
+  /* A page that belongs to no event: Create event from this page, or Add
+   * to the event the guess finds. */
+  function linkPanel(guess) {
+    const box = ui.el("div", "dr-link" + (linkAsk ? " warn" : ""));
+    if (linkAsk) {
+      const go = ui.button("Link and save", "", () => addLink(linkAsk.key, true, go));
+      box.append(ui.el("span", null, linkAsk.text), go,
+        ui.button("Back", "ghost", () => { linkAsk = null; render(); }));
+      return box;
+    }
+    box.append(ui.el("span", null, "No event has this viagogo event yet."));
+    if (guess) {
+      const add = ui.button(`Add to #${guess.num} ${guess.title}?`, "", () => addLink(guess.key, false, add),
+        "Adds this page as a viagogo link of that event. Listings, sales and last sales of it move onto the event.");
+      box.append(add);
+    }
+    box.append(
+      ui.button("Create event from this page", "", () => openCreate(),
+        "New event filled from this page: name, date and time, venue, and this page as its viagogo link"),
+      ui.button("✕", "ghost icon", () => { linkHidden = eventId; render(); }, "Not now (until the page is opened again)"),
+    );
+    return box;
+  }
+
+  function openCreate() {
+    const E = SK.events;
+    const d = E.draftFromViagogo(
+      { name: info.name, start: info.start, venue: info.venue, vgEventId: eventId, url: pageLink() },
+      (state && state.venues) || [],
+    );
+    if (!d.venueId && d.venueName)
+      d.newVenue = { name: d.venueName, city: d.venueCity || "", country: "", tz: E.DEFAULT_TZ, kind: "other", capacity: "", aliases: "", notes: "" };
+    createDraft = d;
+    createEl = null;
+    render();
+  }
+
+  function createBox() {
+    const box = ui.el("div", "dr-create");
+    box.append(
+      ui.el("div", "dr-create-head", "Create event from this page"),
+      ui.eventForm(
+        { state, notice: (text, err) => note(text, err), refresh: () => refresh() },
+        {
+          draft: createDraft,
+          onSaved: () => { createDraft = null; createEl = null; },
+          onCancel: () => { createDraft = null; createEl = null; render(); },
+        },
+      ),
+    );
+    return box;
+  }
+
+  /* Add to #n: this page's link onto that event; { confirm } = ask first */
+  async function addLink(key, confirmed, btn) {
+    const E = SK.events;
+    const ev = state && state.events ? state.events.find((e) => e.key === key) : null;
+    if (!ev) return;
+    const d = E.formOf(ev);
+    if (!d.viagogo.some((x) => E.parseLink(x, "viagogo").id === eventId)) d.viagogo.push(pageLink());
+    if (btn) btn.disabled = true;
+    try {
+      const out = await ui.send("updateEventInfo", { key, fields: E.formFields(d), confirmed: !!confirmed });
+      if (out && out.confirm) {
+        linkAsk = { key, text: out.text };
+      } else {
+        linkAsk = null;
+        const n = out && out.moved && out.moved.total ? ` ${U.plural(out.moved.total, "item")} moved onto it.` : "";
+        note(`This page is now on #${out.event.num} ${out.event.title}.${n}`);
+        await refresh();
+      }
+    } catch (e) {
+      linkAsk = null;
+      note(e.message, true);
+    }
+    if (btn) btn.disabled = false;
+    render();
+  }
+
+  /* An event linked to this page by its number alone (filled in from what
+   * was already paired, schema.sql) gets this page's address, once: it is
+   * the same viagogo event, so nothing is asked and nothing moves. */
+  async function fillAddress() {
+    const E = SK.events;
+    const ev = E ? linkedEvent() : null;
+    if (!ev || addressFilled === eventId) return;
+    const l = (ev.links || []).find((x) => x.market === "viagogo" && String(x.id) === eventId);
+    if (!l || l.url) return;
+    addressFilled = eventId;
+    const d = E.formOf(ev);
+    d.viagogo = d.viagogo.map((x) => (String(x) === eventId ? pageLink() : x));
+    try {
+      await ui.send("updateEventInfo", { key: ev.key, fields: E.formFields(d) });
+    } catch (e) {
+      /* quietly: the next visit fills it */
+    }
   }
 
   function freeSeats(ev, label) {
@@ -3242,6 +3358,15 @@
     if (pasteOpen) top.append(pasteEl || (pasteEl = pasteBox()));
     else pasteEl = null;
     if (saveAsk && view.open) top.append(askPanel());
+    /* no event has this viagogo event: create one from the page, or add it
+     * to the event the guess finds (plan 2.7) */
+    if (view.open && signedIn() && SK.events && eventId && !linkedEvent()) {
+      if (createDraft) top.append(createEl || (createEl = createBox()));
+      else if (linkHidden !== eventId || linkAsk) top.append(linkPanel(tracked));
+    } else if (createDraft && linkedEvent()) {
+      createDraft = null;
+      createEl = null;
+    }
     if (notice && Date.now() - notice.at < 8000)
       top.append(
         ui.el("div", "dr-notice" + (notice.isError ? " err" : ""), notice.text),
@@ -3440,6 +3565,7 @@
     } catch (e) {
       return;
     }
+    if (signedIn() && SK.events) fillAddress();
     render();
   }
 

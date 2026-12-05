@@ -648,11 +648,15 @@
     for (const r of matched) {
       const m = r.saved.money;
       if (!m || m.missing !== null) continue;
-      counted++;
-      total += m.total;
-      got += m.payoutL * m.tickets;
-      cost += m.costL * m.tickets;
       if (m.perTicket < 0) losing++;
+      /* tickets it sells for someone else (core/whose.js): their money is theirs */
+      const p = r.saved.part && r.saved.part.parts && r.saved.part.parts.length ? r.saved.part : null;
+      const f = p ? p.own : 1;
+      if (!(f > 0)) continue;
+      counted++;
+      total += m.total * f;
+      got += m.payoutL * m.tickets * f;
+      cost += m.costL * m.tickets * f;
     }
     const tiles = ui.el('div', 'vg-tiles');
     const tile = (value, label, cls) => {
@@ -1159,6 +1163,7 @@
       (SCANNED.includes(avail) && seen.options !== null && seen.options !== undefined ? ` · ${SK.util.plural(Number(seen.options), 'option')}` : '') +
       (rate ? ` · win rate ${rate}: what you get ÷ what the tickets cost` : m.missing === 'buy' ? ' · no buy price, so no win rate' : '') +
       (stand ? ` · event scan ${SK.util.ago(stand.c.at)}: ${standingText(stand)}` : '') +
+      (l.forTag ? ` · sold ${l.forTag}: their money is theirs` : '') +
       `\n${on ? 'Click to clear the search' : 'Click to search for this listing'}`;
     b.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); searchListing(on ? '' : l.id); });
     return b;
@@ -1456,12 +1461,20 @@
       get.title = `Spent ${lek(t.costL)} + profit ${lek(t.profitL, true)} = ${lek(t.costL + t.profitL)}${t.counted < t.sales ? `, over the ${t.counted} of ${t.sales} sales with a buy price` : ''}${t.unpaid ? ` · ${t.unpaid} sale${t.unpaid === 1 ? '' : 's'} not paid yet` : ''}`;
       money.append(ui.el('span', null, '·'), get);
     }
+    /* tickets sold for someone else (core/whose.js): theirs, left out of the money above */
+    if (t.others && t.others.tickets) {
+      const o = ui.el('span', 'money-others', `+ ${t.others.tickets} for others`);
+      o.title = `${t.others.tickets} ticket${t.others.tickets === 1 ? '' : 's'} sold for someone else (marked in the app): ${lek(t.others.payoutL)} of the payout is theirs, not in these totals`;
+      money.append(ui.el('span', null, '·'), o);
+    }
     box.append(top, money);
     return box;
   }
 
   function saleRow(s, withSection) {
-    const li = ui.el('li', SK.sales.isPaid(s) ? '' : 'unpaid');
+    /* sold for someone else (core/whose.js): all theirs greys its money out */
+    const p = s.part && s.part.parts && s.part.parts.length ? s.part : null;
+    const li = ui.el('li', [SK.sales.isPaid(s) ? '' : 'unpaid', p && !(p.own > 0) ? 'others' : ''].filter(Boolean).join(' '));
     const m = s.money || {};
     /* when it sold, short in the row ("04 Oct 08:17", the year only when it is not this one), in full on hover */
     const sd = ui.el('span', 'sd', soldDate(s));
@@ -1486,10 +1499,14 @@
       sg.title = 'In lek: what the tickets cost you, plus the profit, is what this sale pays you';
       li.append(sg);
     }
-    /* where its money stands (core/stages.js): Sold, Awaiting payout, Paid out, Done */
+    /* who it was sold for, when not all you */
+    if (s.forTag) li.append(ui.el('span', 'pill for-other', s.forTag));
+    /* where its money stands (core/stages.js): Sold, Awaiting payout, Paid out, To pass on, Done */
     if (s.stage) li.append(ui.stagePill(s.stage));
     li.title = [
       `Sale ${s.id}${s.listingId ? ` · listing ${s.listingId}` : ''}${s.requestNum ? ` · request #${s.requestNum}` : ''}`,
+      p ? (p.own > 0 ? `Sold ${s.forTag} too: ${p.total - p.ownUnits} of its ${p.total} tickets are theirs, and only your share is in the totals`
+        : `Sold ${s.forTag}: its money is theirs, not in your totals${s.stage === 'to_pass_on' ? '. In your bank: to pass on (a handover in the app)' : ''}`) : '',
       s.buy ? `Bought at ${P.formatMoney(s.buy.amount, s.buy.currency)} a ticket (${s.buy.source})` : 'No buy price known',
       m.missing === null ? `Sold ${lek(m.payoutL)} − spent ${lek(m.costL)} = ${lek(m.profitL, true)}` : '',
       m.deposited ? `In the bank on ${m.rateDay}, at ${P.rateText(s.amount, m.payoutL, s.currency) || 'its deposit\'s rate'} (fees included)`
@@ -1641,6 +1658,7 @@
       tile(t.counted ? lek(t.costL + t.profitL) : '—', 'you get · spent + profit', '', `Spent ${lek(t.costL)} + profit ${lek(t.profitL, true)}, over the sales with a buy price${t.unpaid ? ` · ${lek(t.unpaidL)} of all sales not paid yet` : ''}`)
     );
     slot.append(tiles);
+    if (t.others.tickets) slot.append(ui.el('p', 'note', `${t.others.tickets} ticket${t.others.tickets === 1 ? ' was' : 's were'} sold for someone else (marked in the app): their money is theirs, left out of these totals.`));
     if (t.noBuy) slot.append(ui.el('p', 'note', `${t.noBuy} sale${t.noBuy === 1 ? ' has' : 's have'} no buy price, so ${t.noBuy === 1 ? 'it is' : 'they are'} left out of the profit. Open the section to type one.`));
 
     /* the search box is made once, so typing in it is never redrawn away */

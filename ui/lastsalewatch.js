@@ -110,7 +110,7 @@
       for (const n of L.EVENT_EVERY) opt(String(n), n < 60 ? `Every ${n} min` : `Every ${n / 60} h`);
       sel.addEventListener('change', () => send({ every: sel.value ? Number(sel.value) : null }, sel));
       const stop = ui.button(e.source === 'added' ? 'Remove from the scan' : 'Leave this event out', 'mini', function () { send({ on: false }, this); },
-        e.source === 'added' ? 'Stop asking viagogo about this event' : 'Stop asking viagogo about this event, though the team lists on it');
+        e.source === 'added' ? 'Stop asking viagogo about this event' : 'Stop asking viagogo about this event, though ' + (L.SOURCE_TEXT[e.source] || 'the team lists on it'));
       row.append(getNow, sel, stop);
       box.append(row);
     } else {

@@ -164,3 +164,16 @@ details.adv > summary { font-size: 11px; color: var(--muted); cursor: pointer; }
 .up-pc .ver { font-variant-numeric: tabular-nums; }
 .up-pc.old .ver { color: var(--bad); font-weight: 600; }
 .up-form label { display: grid; gap: 2px; }
+
+/* events with no ticket site (core/events.js): status, link chips, the forms */
+.chip.status.postponed { color: var(--low); background: var(--lowbg); }
+.chip.status.cancelled { color: var(--bad); background: var(--badbg); }
+.event.hand.cancelled .event-title { text-decoration: line-through; }
+.event-extras { margin: 4px 0 6px; }
+/* phase 3: a hand-made event and a ticket-site event that look the same; the question before Merge */
+.merge-pairs { border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; margin: 4px 0 10px; display: grid; gap: 8px; }
+.merge-title { font-size: 11px; font-weight: 600; color: var(--muted); }
+.merge-ask, .merge-confirm, .merge-link { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+.merge-ask > .note, .merge-confirm > .note, .merge-link > .note { flex-basis: 100%; font-size: 11px; margin: 0; }
+.merge-url { flex: 1; min-width: 160px; font-size: 11px; }
+.event-extras .event-health button { margin-left: 4px; }

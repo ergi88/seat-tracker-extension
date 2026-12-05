@@ -188,6 +188,14 @@ const STUB = `(() => {
           const data = code ? { sectorId: extra[extra.length - 1].id, code, how: 'twin', price: Number(msg.amount) > 0 ? { amount: Number(msg.amount), currency: msg.currency } : null } : { amount: msg.amount, currency: msg.currency };
           return setTimeout(() => cb({ ok: true, data }), 10);
         }
+        /* phase 2: New event / Edit event from the drawer (plan 2.7) */
+        if (msg.type === 'updateEventInfo' || msg.type === 'createEvent') {
+          (window.__evSent = window.__evSent || []).push(JSON.parse(JSON.stringify(msg)));
+          const ask = msg.type === 'updateEventInfo' && !msg.confirmed && localStorage.getItem('__askLink');
+          const data = ask ? { confirm: { total: 3 }, text: 'Moving onto #1 Shqiperi - Bjellorusi: your 2 listings; 1 last sale.' }
+            : { event: { key: msg.key || 'ev:new', num: msg.key ? 1 : 9, title: msg.key ? 'Shqiperi - Bjellorusi' : 'Albania vs Belarus' }, warnings: [], moved: msg.confirmed ? { total: 3 } : null };
+          return setTimeout(() => cb({ ok: true, data }), 10);
+        }
         if (msg.type === 'notifyTeam') { (window.__sent = window.__sent || []).push(msg); return setTimeout(() => cb({ ok: true, data: { sent: [{ userId: 'u2', name: 'Ana Krasniqi' }] } }), 10); }
         const cmp = () => { try { return JSON.parse(localStorage.getItem('__compares') || '{}'); } catch (e) { return {}; } };
         /* the last-sales scan: this event is not in it until Scan is pressed */
@@ -255,6 +263,7 @@ const STUB = `(() => {
           const ev = { key: 'ebileta:2153', num: 1, site: 'ebileta', siteLabel: 'eBileta', siteId: '2153', title: 'Shqiperi - Bjellorusi',
             date: 'Sht 26 sht 2026 20:45', archived: false, open: 1, total: 1, teamOpen: 1, teamTotal: 1, otherOwners: [], worst: 'OK',
             cats: {}, currency: '', autoMin: null, autoEvery: 5, lastScanAt: 0, lastScanBy: '', scanner: '', health: null, url: '', viagogo: null,
+            links: JSON.parse(localStorage.getItem('__links') || '[]'), kind: 'football', status: 'scheduled',
             sectors: [sec('1601', 'E101', 58, 1045), sec('1602', 'N102', 440, 545), sec('1603', 'E106', 331, 1045)].concat(JSON.parse(localStorage.getItem('__extraSectors') || '[]')) };
           const listing = { price: 50, payout: 270, tickets: 6, currency: 'USD', recommended: null, seenAt: Date.now() };
           const money = Object.assign(SK.profit.profitOf(listing, { amount: 1500, currency: 'ALL' }, { USD: 83.36 }), { rateDay: '2026-09-17', manualRates: [], listing });
@@ -262,6 +271,7 @@ const STUB = `(() => {
             auth: { signedIn: !localStorage.getItem('__signedOut'), email: 'you@example.com', userId: 'me' }, settings: SK.settings.normalize({
               /* scanning and storing by themselves: off for the checks that press the buttons, on in their own section */
               vgAutoScan: !!localStorage.getItem('__auto') }),
+            venues: [{ id: 'air-albania', name: 'Air Albania Stadium', city: 'Tirana', country: 'AL', tz: 'Europe/Tirane', kind: 'stadium', aliases: ['Air Albania'], sections: [] }],
             sites: [], events: [ev, { key: 'posttick:maxamini2027/show', num: 2, site: 'posttick', siteId: 'maxamini2027/show', title: 'Max Amini', date: '27.11.2026', archived: false, sectors: [], cats: {} }], requests: [], scans: {}, catalog: [], devices: [], snoozeUntil: 0, meta: {},
             team: [{ userId: 'me', name: 'Sam Rivers', me: true }, { userId: 'u2', name: 'Ana Krasniqi', me: false }],
             teamPrices: [
@@ -291,7 +301,7 @@ const STUB = `(() => {
   };
 })();`;
 
-const FILES = ['core/util.js', 'core/rules.js', 'core/registry.js', 'core/settings.js', 'core/profit.js', 'core/help.js',
+const FILES = ['core/util.js', 'core/events.js', 'core/rules.js', 'core/registry.js', 'core/settings.js', 'core/profit.js', 'core/help.js',
   'sites/ebileta.js', 'sites/efinity.js', 'sites/posttick.js', 'core/viagogo.js', 'core/market.js', 'core/team.js', 'core/face.js', 'core/lastsales.js', 'ui/components.js',
   'ui/lastsalewatch.js', 'content/sites/viagogo-event.js'];
 /* like a content script at document_idle: after the page's own scripts, on every load */
@@ -1146,6 +1156,46 @@ const tableRows = t => t.eval(`[...${D}.querySelectorAll('.dr-table tr.sec')].ma
     expect(await t.eval(`!${D}.querySelector('.dr-results')`), 'the tab replaces the listings, which stay untouched');
     console.log('  screenshot:', await t.shot('vg-event-last-sales.png'));
     await clickButton(t, /^Listings$/);
+
+    console.log('\n== a page no event has (phase 2: plan 2.7)');
+    const PAGE_LINK = 'https://www.viagogo.com' + EVENT_PATH;
+    const linkBar = () => t.eval(`(${D}.querySelector('.dr-link') || {}).textContent || ''`);
+    const barText = await until(async () => { const x = await linkBar(); return /No event has this viagogo event yet/.test(x) ? x : null; }, 4000);
+    expect(!!barText && /Add to #1 Shqiperi - Bjellorusi\?/.test(barText) && /Create event from this page/.test(barText),
+      'the bar offers Create event from this page, and Add to the event the page is guessed to be', barText);
+    await clickButton(t, /^Create event from this page$/);
+    const evForm = await until(() => t.eval(`(() => { const f = ${D}.querySelector('.dr-create .ev-form'); if (!f) return null;
+      const inputs = [...f.querySelectorAll('input')];
+      return { title: (inputs.find(i => i.placeholder === 'built from the fields above') || {}).value,
+        day: (f.querySelector('input[type=date]') || {}).value, time: (f.querySelector('input[type=time]') || {}).value,
+        venue: (f.querySelector('.ev-venue b') || {}).textContent || '', link: (inputs.find(i => /E-123456789/.test(i.placeholder)) || {}).value }; })()`), 4000);
+    expect(!!evForm && evForm.title === 'Albania vs Belarus' && evForm.day === '2026-09-26' && evForm.time === '20:45' && /Air Albania Stadium/.test(evForm.venue) && evForm.link === PAGE_LINK,
+      'Create: the form is filled from the page: home and away, the date and time, the venue matched, this page as the viagogo link', evForm);
+    console.log('  screenshot:', await t.shot('vg-event-create.png'));
+    await t.eval(`[...${D}.querySelectorAll('.dr-create button')].find(b => b.textContent === 'Cancel').click()`);
+    expect(!!(await until(async () => /No event has this viagogo event yet/.test(await linkBar()), 2000)), 'Cancel brings the bar back');
+    await t.eval("localStorage.setItem('__askLink', '1')");
+    await clickButton(t, /^Add to #1 Shqiperi - Bjellorusi\?$/);
+    const linkAsked = await until(async () => { const x = await linkBar(); return /Moving onto #1/.test(x) ? x : null; }, 3000);
+    const sent1 = await t.eval('window.__evSent || []');
+    expect(!!linkAsked && /Link and save/.test(linkAsked) && /Back/.test(linkAsked) && sent1.length === 1 && sent1[0].type === 'updateEventInfo' && sent1[0].key === 'ebileta:2153'
+      && sent1[0].confirmed === false && sent1[0].fields.viagogo.includes(PAGE_LINK),
+      'Add to: this page\'s link onto that event; what would move is asked first', { linkAsked, sent1 });
+    await clickButton(t, /^Link and save$/);
+    const added = await until(async () => { const x = await noticeText(t); return /This page is now on #1 Shqiperi - Bjellorusi\. 3 items moved onto it\./.test(x) ? x : null; }, 3000);
+    const sent2 = await t.eval('window.__evSent || []');
+    expect(!!added && sent2.length === 2 && sent2[1].confirmed === true, 'Link and save: sent again, confirmed, and it says what moved', { added, sent2 });
+    await t.eval("localStorage.removeItem('__askLink')");
+    /* now linked by its number alone (schema.sql filled it in): the page's address fills in, nothing asked */
+    await t.eval(`localStorage.setItem('__links', ${JSON.stringify(JSON.stringify([{ market: 'viagogo', id: '161613516', url: '' }]))})`);
+    await t.eval('window.__evSent = []');
+    await t.reload();
+    await openDrawer(t);
+    const filled = await until(async () => { const s = await t.eval('window.__evSent || []'); return s.length ? s : null; }, 4000);
+    expect(!!filled && filled.length === 1 && filled[0].key === 'ebileta:2153' && !filled[0].confirmed && JSON.stringify(filled[0].fields.viagogo) === JSON.stringify([PAGE_LINK]),
+      'an event linked by the number alone gets this page\'s address, once', filled);
+    expect(await linkBar() === '', 'a page an event links has no bar');
+    await t.eval("localStorage.removeItem('__links')");
     expect(t.errors.length === 0, 'no errors on the page', t.errors);
   } catch (e) {
     console.log('  ✗ crashed:', e.message);

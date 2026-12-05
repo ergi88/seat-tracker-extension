@@ -24,7 +24,8 @@ const getPaid = { id: 'S1', status: 'Get Paid' };
 const complete = { id: 'S2', status: 'Complete' };
 
 test('the stages, in order, with the Purchased group', () => {
-  assert.deepEqual(S.KEYS, ['awaiting_tickets', 'ready', 'listed', 'reserved', 'sold', 'awaiting_payout', 'paid_out', 'done', 'sold_elsewhere', 'unsold']);
+  assert.deepEqual(S.KEYS, ['awaiting_tickets', 'ready', 'listed', 'reserved', 'sold', 'awaiting_payout', 'paid_out', 'to_pass_on', 'done', 'sold_elsewhere', 'unsold']);
+  assert.deepEqual(S.MONEY, ['sold', 'awaiting_payout', 'paid_out', 'to_pass_on', 'done']);
   assert.deepEqual(S.keysOf('purchased'), ['awaiting_tickets', 'ready']);
   assert.deepEqual(S.keysOf('listed'), ['listed']);
   assert.deepEqual(S.keysOf('nope'), []);
@@ -171,4 +172,21 @@ test('a sale is matched when its Seats name exactly its tickets, in its row', ()
   assert.deepEqual(S.autoSellPlan([pick({ seats: '' })]), [], 'no Seats: ask');
   assert.deepEqual(S.autoSellPlan([pick({ seats: '8-9' })]), [], 'not on this listing: ask');
   assert.deepEqual(S.autoSellPlan([pick({ seats: '3-4' }, { matched: 1 })]), [], 'one already picked by hand: left alone');
+});
+
+test('sold for someone else: To pass on once its money is in the bank, Done once it is handed over (2026-12-05)', () => {
+  const held = { forOther: true, handed: false };
+  assert.equal(S.saleStage(getPaid, { eventAt: EVENT, now: BEFORE, held }), 'sold', 'not in the bank yet: as any sale');
+  assert.equal(S.saleStage(complete, { eventAt: EVENT, now: BEFORE, held }), 'paid_out');
+  assert.equal(S.saleStage(complete, { eventAt: EVENT, now: BEFORE, deposited: true, held }), 'to_pass_on', 'in the bank of the seller, not handed over');
+  assert.equal(S.saleStage(complete, { eventAt: EVENT, now: BEFORE, deposited: true, held: { forOther: true, handed: true } }), 'done', 'handed over: done');
+  assert.equal(S.saleStage(complete, { eventAt: EVENT, now: BEFORE, deposited: true, held: { forOther: false } }), 'done', 'the seller keeps it: done as before');
+  const st = f => S.ticketStatus(Object.assign({ eventAt: EVENT, now: BEFORE, received: true }, f)).key;
+  assert.equal(st({ sold: true, sale: complete, deposited: true, held }), 'to_pass_on', 'a ticket sold for someone');
+  assert.equal(st({ elsewhere: { lek: 9000 }, held }), 'to_pass_on', 'sold outside viagogo for someone, its lek known');
+  assert.equal(st({ elsewhere: { lek: 9000 }, held: { forOther: true, handed: true } }), 'done');
+  assert.equal(st({ elsewhere: {}, held }), 'sold_elsewhere', 'what it brought not known yet');
+  assert.equal(S.label('to_pass_on'), 'To pass on');
+  const pinned = S.ticketStatus({ received: true, sold: true, sale: complete, deposited: true, held, pin: 'done', pinnedOver: 'to_pass_on', now: BEFORE });
+  assert.equal(pinned.key, 'done', 'it can be pinned by hand, like any status');
 });

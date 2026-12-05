@@ -114,6 +114,12 @@
   color: var(--low);
 }
 .dr-older { margin: 6px 0 0; font-size: 11.5px; color: var(--muted); }
+/* a page no event has (plan 2.7): Create event from this page / Add to #n */
+.dr-link { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 0 14px 6px; padding: 6px 9px; border-radius: 6px; font-size: 12px; background: var(--soft, #f3f4f6); }
+.dr-link > span { flex: 1 1 260px; }
+.dr-link.warn { background: var(--lowbg); color: var(--low); }
+.dr-create { flex: none; margin: 0 14px 6px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; max-height: 60vh; overflow: auto; font-size: 12px; }
+.dr-create-head { font-weight: 600; margin-bottom: 6px; }
 
 .dr-body {
   flex: 1;

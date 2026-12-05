@@ -853,6 +853,14 @@
       sp.title = `Tickets shared with ${l.shared.with.join(' and ')}. Whoever sells them first, everyone hears at once and the others take theirs down.`;
       top.append(sp);
     }
+    /* some or all of its tickets are sold for someone else (marked in the app,
+     * core/whose.js): their money is theirs, left out of your totals */
+    if (l.forTag) {
+      const fp = el('span', 'pill for-other', l.forTag);
+      fp.title = (l.part && l.part.own > 0 ? `${U.plural(l.part.total - l.part.ownUnits, 'ticket')} of these are` : 'These tickets are')
+        + ` sold ${l.forTag}: their money is theirs, not in your totals. Marked in the app.`;
+      top.append(fp);
+    }
     /* what viagogo calls it, in viagogo's own word, matching the stripe */
     if (l.status) {
       const sp = el('span', 'pill ' + listingClass(l), l.status);
@@ -1028,6 +1036,7 @@
     sold: 'Sold. Its event has not happened yet: 3 hours after it starts, it is awaiting payout.',
     awaiting_payout: 'Its event is over and viagogo has not paid it out yet.',
     paid_out: 'viagogo paid it out (Complete): in PayPal, not in the bank yet.',
+    to_pass_on: 'Its money reached your bank, but it was sold for someone else: hand it over (in the app) and it is done.',
     done: 'Its money reached the bank: a deposit in the app pays it.'
   };
   function stagePill(key) {
@@ -1127,18 +1136,26 @@
   }
 
   /* One viagogo event, as the popup heads a group of listings. */
+  /* A listing holding tickets sold for someone else (l.part, core/whose.js)
+   * counts its own share only: the rest is in others, money and all. */
   function listingTotals(items) {
     let tickets = 0, cost = 0, got = 0, total = 0, priced = 0;
+    const others = { tickets: 0, got: 0 };
     for (const l of items) {
-      tickets += Number(l.tickets) || 0;
+      const p = l.part && l.part.parts && l.part.parts.length ? l.part : null;
+      const f = p ? p.own : 1;
+      tickets += p ? p.ownUnits : Number(l.tickets) || 0;
+      if (p) others.tickets += p.total - p.ownUnits;
       const m = l.money;
       if (!m || m.missing !== null) continue;
+      if (p) others.got += m.payoutL * m.tickets * (1 - f);
+      if (!(f > 0)) continue;
       priced++;
-      cost += m.costL * m.tickets;
-      got += m.payoutL * m.tickets;
-      total += m.total;
+      cost += m.costL * m.tickets * f;
+      got += m.payoutL * m.tickets * f;
+      total += m.total * f;
     }
-    return { tickets, cost, got, total, priced, winRate: cost > 0 ? got / cost : 0 };
+    return { tickets, cost, got, total, priced, others, winRate: cost > 0 ? got / cost : 0 };
   }
 
   /* Listings split the way the popup shows them: by the viagogo event each one
@@ -1299,9 +1316,10 @@
     if (!Array.isArray(d.cats)) d.cats = [];
     if (opts.fixedEventKey) d.eventKey = opts.fixedEventKey;
 
-    const live = st.events.filter(e => !e.archived || e.key === d.eventKey);
+    /* requests only on events with a ticket site to scan (a hand-made one has none) */
+    const live = st.events.filter(e => e.hasSite !== false && (!e.archived || e.key === d.eventKey));
     /* emptyEvent: never guess an event, show "pick the event" instead */
-    if (!eventOf(st, d.eventKey)) d.eventKey = opts.emptyEvent ? '' : ((live.find(e => e.open) || live[0]) || {}).key || '';
+    if (!live.some(e => e.key === d.eventKey)) d.eventKey = opts.emptyEvent ? '' : ((live.find(e => e.open) || live[0]) || {}).key || '';
 
     const wrap = el('div', 'add');
 
@@ -1460,6 +1478,315 @@
     form.append(add);
 
     wrap.append(form);
+    return wrap;
+  }
+
+  /* ---------------- events and venues (core/events.js) --------------- *
+   * An event with no ticket site is made here (popup; the viagogo drawer in
+   * phase 2); a ticket-site event's type, venue, day, links… are edited
+   * here too. Pages that use these load core/events.js (SK.events).       */
+
+  /* the link chips of an event: each market it is on, a missing one in the
+   * warning colour (listings, sales and scans pair by the viagogo link) */
+  function linkChips(ctx, ev) {
+    const E = SK.events;
+    const box = el('span', 'ev-links');
+    for (const market of Object.keys(E.MARKETS)) {
+      const list = (ev.links || []).filter(l => l.market === market);
+      if (!list.length) {
+        const c = el('span', 'chip missing', `no ${E.MARKETS[market]} link`);
+        c.title = market === 'viagogo' ? 'No viagogo link: listings, sales and scans of this event won\'t be matched to it.' : 'No StubHub link.';
+        box.append(c);
+        continue;
+      }
+      list.forEach((l, i) => {
+        const href = l.href || E.linkUrl(l);
+        const b = button(`${E.MARKETS[market]}${list.length > 1 ? ' ' + (i + 1) : ''} ↗`, 'chip-btn', () => { if (href) ctx.openUrl(href); });
+        b.title = href || l.id;
+        box.append(b);
+      });
+    }
+    return box;
+  }
+
+  /* every time zone this browser knows, once per page, for the venue form */
+  function zoneList() {
+    const id = 'sk-tz-list';
+    let list = document.getElementById(id);
+    if (list) return id;
+    list = el('datalist');
+    list.id = id;
+    let zones = [];
+    try { zones = Intl.supportedValuesOf('timeZone'); } catch (e) { zones = ['Europe/Tirane', 'Europe/Belgrade', 'Europe/Istanbul', 'Europe/Berlin', 'Europe/London']; }
+    for (const z of zones) list.append(new Option(z, z));
+    (document.body || document.documentElement).append(list);
+    return id;
+  }
+
+  function selectOf(options, value, onChange) {
+    const s = el('select');
+    for (const o of options) {
+      const opt = new Option(o.label, o.key);
+      opt.selected = o.key === value;
+      s.append(opt);
+    }
+    s.addEventListener('change', () => onChange(s.value));
+    return s;
+  }
+
+  /* Search the team's venues by name, city or another spelling; + New venue.
+   * o: { onPick(venue), onNew(typed) } */
+  function venuePicker(st, o) {
+    const E = SK.events;
+    const wrap = el('div', 'picker');
+    const input = textInput('', null, 'search venues: name, city…');
+    const list = el('ul', 'picker-list');
+    list.hidden = true;
+    const close = () => { list.hidden = true; };
+    const draw = () => {
+      list.textContent = '';
+      const hits = E.findVenues(input.value, st.venues || []).slice(0, 40);
+      for (const v of hits) {
+        const li = el('li');
+        const hint = [v.country, E.venueKindLabel(v.kind), v.events ? U.plural(v.events, 'event') : ''].filter(Boolean).join(' · ');
+        li.append(el('span', 'code', E.venueLabel(v)), el('span', 'hint', hint));
+        li.addEventListener('mousedown', e => { e.preventDefault(); close(); o.onPick(v); });
+        list.append(li);
+      }
+      const add = el('li', 'new');
+      add.append(el('span', 'code', `+ New venue${input.value.trim() ? ` "${input.value.trim()}"` : ''}`));
+      add.addEventListener('mousedown', e => { e.preventDefault(); close(); o.onNew(input.value.trim()); });
+      list.append(add);
+      list.hidden = false;
+    };
+    input.addEventListener('input', draw);
+    input.addEventListener('focus', draw);
+    input.addEventListener('blur', () => setTimeout(close, 120));
+    input.addEventListener('keydown', e => { if (e.key === 'Escape' && !list.hidden) { e.stopPropagation(); close(); } });
+    wrap.append(input, list);
+    return wrap;
+  }
+
+  /* New venue (the popup edits no sections or drawn map: the app does).
+   * o: { draft: { id?, name, city, country, tz, kind, capacity, aliases, notes },
+   *      onSaved(venue), onCancel() } */
+  function venueForm(ctx, o) {
+    const E = SK.events;
+    const st = ctx.state;
+    const d = o.draft;
+    const box = el('div', 'venue-form form');
+    const msgs = el('div', 'ev-msgs wide');
+    const drawMsgs = () => {
+      const res = E.venueCheck(d, st.venues || []);
+      msgs.textContent = '';
+      for (const e of (d.tried ? res.errors : res.errors.filter(x => !/^Type the venue/.test(x)))) msgs.append(el('div', 'note err', e));
+      for (const w of res.warnings) msgs.append(el('div', 'note warn', w));
+      return res;
+    };
+    const text = (key, placeholder) => {
+      const i = textInput(d[key], null, placeholder);
+      i.addEventListener('input', () => { d[key] = i.value; drawMsgs(); });
+      return i;
+    };
+    const tz = text('tz', E.DEFAULT_TZ);
+    tz.setAttribute('list', zoneList());
+    const cap = numberInput(d.capacity, 1, null, 'optional');
+    cap.addEventListener('input', () => { d.capacity = cap.value; drawMsgs(); });
+    const notes = el('textarea');
+    notes.rows = 2;
+    notes.value = d.notes || '';
+    notes.addEventListener('input', () => { d.notes = notes.value; });
+    box.append(
+      el('strong', 'wide', d.id ? 'Edit venue' : 'New venue'),
+      labelled('Name', text('name', 'Air Albania Stadium'), 'wide'),
+      labelled('City', text('city', 'Tirana')),
+      labelled('Country', text('country', 'AL')),
+      labelled('Time zone', tz),
+      labelled('Type', selectOf(E.VENUE_KINDS, d.kind || 'other', v => { d.kind = v; })),
+      labelled('Capacity', cap),
+      labelled('Other spellings', text('aliases', 'as sites write it, comma between'), 'wide'),
+      labelled('Notes', notes, 'wide'),
+      msgs
+    );
+    const save = button('Save venue', 'primary', () => busy(save, async () => {
+      d.tried = true;
+      const res = drawMsgs();
+      if (res.errors.length) throw new Error(res.errors[0]);
+      const out = await send('saveVenue', { fields: { id: d.id, name: d.name, city: d.city, country: d.country, tz: d.tz || E.DEFAULT_TZ, kind: d.kind, capacity: d.capacity, aliases: d.aliases, notes: d.notes } });
+      ctx.notice(`Venue saved: ${E.venueLabel(out.venue)}.${out.warnings.length ? ' ' + out.warnings[0] : ''}`);
+      await o.onSaved(out.venue);
+    }, ctx));
+    const row = el('div', 'row wide');
+    row.append(save, button('Cancel', 'ghost', () => o.onCancel()));
+    box.append(row);
+    drawMsgs();
+    return box;
+  }
+
+  /* The New event / Edit event form (docs/plans/events-venues.md 2.2): type,
+   * the type's fields, title (built from them until one is typed), venue,
+   * day and time (the venue's local time), status, viagogo and StubHub
+   * links, original ticket link, face-value currency, notes. Checked as you
+   * type with the database's own rules (SK.events.check); the database's
+   * answer shows on Save. A ticket-site event keeps the site's title.
+   * o: { draft: the form, kept by the caller across re-renders (SK.events.formOf),
+   *      event?: the state event being edited, purchases?: your own lot ids to move
+   *      onto it too, onSaved?(event, warnings), onCancel?() } */
+  function eventForm(ctx, o) {
+    const E = SK.events;
+    const st = ctx.state;
+    const d = o.draft;
+    const ev = o.event || null;
+    const site = !!(ev && ev.hasSite);
+    const wrap = el('div', 'ev-form');
+    const REQUIRED = ['Pick the type.', 'Type the title.', 'Pick the date.', 'Pick the venue (+ New venue if it is not there).'];
+    let msgs = null, titleIn = null;
+
+    const verdict = () => E.check(Object.assign({}, d, { site: site ? ev.site : null, links: E.formLinks(d) }),
+      { events: st.events, venues: st.venues || [], key: ev ? ev.key : undefined, now: Date.now() });
+    const drawMsgs = () => {
+      const res = verdict();
+      if (titleIn && d.titleAuto && E.titleOf(d.kind, d.details)) titleIn.value = E.titleOf(d.kind, d.details);
+      if (!msgs) return res;
+      msgs.textContent = '';
+      for (const e of (d.tried ? res.errors : res.errors.filter(x => !REQUIRED.includes(x)))) msgs.append(el('div', 'note err', e));
+      for (const w of res.warnings) msgs.append(el('div', 'note warn', w));
+      return res;
+    };
+
+    /* Save; { confirm } back = ask (draw shows the question) */
+    const saveWith = async (fields, confirmed) => {
+      const extra = { confirmed, purchases: o.purchases || [] };
+      let out;
+      try {
+        out = ev ? await send('updateEventInfo', Object.assign({ key: ev.key, fields }, extra)) : await send('createEvent', Object.assign({ fields }, extra));
+      } catch (e) {
+        d.asking = null;
+        draw();
+        msgs.append(el('div', 'note err', e.message));
+        throw e;
+      }
+      if (out.confirm) { d.asking = { fields, text: out.text }; draw(); return; }
+      d.asking = null;
+      const n = out.moved && out.moved.total ? ` ${SK.util.plural(out.moved.total, 'item')} moved onto it.` : '';
+      ctx.notice(`${ev ? 'Saved' : 'Created'} #${out.event.num} ${out.event.title}.${n}${out.warnings.length ? ' ' + out.warnings[0] : ''}`);
+      if (o.onSaved) await o.onSaved(out.event, out.warnings);
+      await ctx.refresh(true);
+    };
+
+    const draw = () => {
+      wrap.textContent = '';
+      const form = el('div', 'form');
+      msgs = el('div', 'ev-msgs wide');
+
+      /* 1-2: the type and its own fields */
+      form.append(labelled('Type', selectOf(E.KINDS, d.kind, v => { d.kind = v; draw(); }), 'wide'));
+      d.details = d.details || {};
+      for (const f of E.kindOf(d.kind).fields) {
+        const i = textInput(d.details[f], null, f === 'competition' ? 'optional' : '');
+        i.addEventListener('input', () => { d.details[f] = i.value; drawMsgs(); });
+        form.append(labelled(E.fieldLabel(f), i, f === 'lineup' ? 'wide' : ''));
+      }
+
+      /* 3: the title, built while none is typed */
+      if (site) {
+        form.append(fieldBox('Title', el('div', 'note', `${ev.title} (the ticket site's title stays)`), 'wide'));
+      } else {
+        const built = E.titleOf(d.kind, d.details);
+        titleIn = textInput(d.titleAuto && built ? built : d.title, null, E.kindOf(d.kind).builds ? 'built from the fields above' : 'the event\'s name');
+        titleIn.addEventListener('input', () => { d.title = titleIn.value; d.titleAuto = false; drawMsgs(); });
+        const t = el('div', 'row');
+        t.append(titleIn);
+        if (!d.titleAuto && E.kindOf(d.kind).builds) t.append(button('Build from fields', 'ghost mini', () => { d.titleAuto = true; draw(); }));
+        form.append(fieldBox('Title', t, 'wide'));
+      }
+
+      /* 4: the venue */
+      const vbox = el('div', 'ev-venue');
+      const venue = (st.venues || []).find(x => x.id === d.venueId) || null;
+      if (d.newVenue) {
+        vbox.append(venueForm(ctx, {
+          draft: d.newVenue,
+          onSaved: async v => { d.venueId = v.id; d.newVenue = null; await ctx.refresh(true); },
+          onCancel: () => { d.newVenue = null; draw(); }
+        }));
+      } else if (venue && !d.venueSearch) {
+        vbox.append(el('b', null, E.venueLabel(venue)), el('span', 'note', venue.tz),
+          button('Change', 'ghost mini', () => { d.venueSearch = true; draw(); }));
+      } else {
+        vbox.append(venuePicker(st, {
+          onPick: v => { d.venueId = v.id; d.venueSearch = false; draw(); },
+          onNew: typed => { d.newVenue = { name: typed, city: '', country: '', tz: E.DEFAULT_TZ, kind: 'other', capacity: '', aliases: '', notes: '' }; draw(); }
+        }));
+        if (venue) vbox.append(button('Keep ' + venue.name, 'ghost mini', () => { d.venueSearch = false; draw(); }));
+      }
+      form.append(fieldBox(site ? 'Venue' : 'Venue (its time zone sets the time)', vbox, 'wide'));
+
+      /* 5-6: day, time (empty: TBA), status */
+      const day = el('input');
+      day.type = 'date';
+      day.value = d.startsOn || '';
+      day.addEventListener('input', () => { d.startsOn = day.value; drawMsgs(); });
+      const time = el('input');
+      time.type = 'time';
+      time.value = d.startsTime || '';
+      time.title = 'Empty: time TBA';
+      time.addEventListener('input', () => { d.startsTime = time.value; drawMsgs(); });
+      form.append(labelled('Date', day), labelled('Time (empty: TBA)', time),
+        labelled('Status', selectOf(E.STATUSES, d.status || 'scheduled', v => { d.status = v; drawMsgs(); }), 'wide'));
+
+      /* 7: the links, a list each */
+      for (const market of Object.keys(E.MARKETS)) {
+        const list = d[market] = Array.isArray(d[market]) ? d[market] : [];
+        if (!list.length) list.push('');
+        const lbox = el('div', 'ev-linklist');
+        list.forEach((text, i) => {
+          const row = el('div', 'row');
+          const inp = textInput(text, null, market === 'viagogo' ? 'https://www.viagogo.com/…/E-123456789' : 'https://www.stubhub.com/…/event/123456');
+          inp.addEventListener('input', () => { list[i] = inp.value; drawMsgs(); });
+          row.append(inp);
+          if (list.length > 1) row.append(button('✕', 'ghost icon', () => { list.splice(i, 1); draw(); }, 'Remove this link'));
+          lbox.append(row);
+        });
+        lbox.append(button('+ Add another', 'ghost mini', () => { list.push(''); draw(); }));
+        form.append(fieldBox(`${E.MARKETS[market]} links`, lbox, 'wide'));
+      }
+
+      /* 8-10: original ticket link, face-value currency, notes */
+      const url = textInput(d.ticketUrl, null, 'https://… where the tickets are sold first');
+      url.addEventListener('input', () => { d.ticketUrl = url.value; drawMsgs(); });
+      const cur = textInput(d.faceCurrency, null, 'EUR');
+      cur.maxLength = 3;
+      cur.addEventListener('input', () => { d.faceCurrency = cur.value.toUpperCase(); drawMsgs(); });
+      const notes = el('textarea');
+      notes.rows = 2;
+      notes.value = d.notes || '';
+      notes.addEventListener('input', () => { d.notes = notes.value; drawMsgs(); });
+      form.append(labelled('Original ticket link', url, 'wide'), labelled('Face-value currency', cur), labelled('Notes', notes, 'wide'), msgs);
+
+      const save = button(ev ? 'Save event' : 'Create event', 'primary', () => busy(save, async () => {
+        d.tried = true;
+        const res = drawMsgs();
+        if (res.errors.length) throw new Error(res.errors[0]);
+        await saveWith(E.formFields(d), false);
+      }, ctx));
+      const row = el('div', 'row wide');
+      /* a viagogo link that would move things asks first (plan 2.7):
+       * Link and save moves them all; Back saves nothing */
+      if (d.asking) {
+        const ask = el('div', 'ev-confirm wide');
+        const go = button('Link and save', 'primary', () => busy(go, () => saveWith(d.asking.fields, true), ctx));
+        ask.append(el('div', 'note warn', d.asking.text), go, button('Back', 'ghost', () => { d.asking = null; draw(); }));
+        row.append(ask);
+      } else {
+        row.append(save);
+        if (o.onCancel) row.append(button('Cancel', 'ghost', () => o.onCancel()));
+      }
+      form.append(row);
+      wrap.append(form);
+      drawMsgs();
+    };
+    draw();
     return wrap;
   }
 
@@ -1763,6 +2090,7 @@
     button, dot, labelled, checkbox, numberInput, textInput, segmented, busy,
     helpButton, openHelp, priceChips, fieldBox, sectorPicker, requestCard, requestList, addForm, sectorCard, sectorLabel, sectorHintText,
     listingCard, listingGroups, forgetListingsButton, listingTotals, listingStateHint, trackToggle, sortRequests, sortListings,
-    stagePill, stageCounts, vitalBanner
+    stagePill, stageCounts, vitalBanner,
+    linkChips, venuePicker, venueForm, eventForm
   };
 })(globalThis);

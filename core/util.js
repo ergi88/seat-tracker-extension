@@ -302,11 +302,23 @@
   }
 
   /* What the lists show for an event: the split saved on it when it was
-   * created or last loaded, else split now (an event older than the split). */
+   * created or last loaded, else split now (an event older than the split).
+   * The fields of 2026-12-04 come first when set: a hand-made event's name
+   * is its title, the local day and time are startsOn / startsTime, and the
+   * venue is the one both mirrors attach (ev.venue, SK.events.withVenues).
+   * An event without them reads as before. */
   function eventInfo(ev) {
     const saved = ev && ev.extra && ev.extra.info;
-    if (saved && saved.name) return saved;
-    return splitEventTitle(ev && ev.title, { date: ev && ev.date });
+    const base = saved && saved.name ? saved : splitEventTitle(ev && ev.title, { date: ev && ev.date });
+    if (!ev || !(ev.startsOn || (ev.venue && ev.venue.name))) return base;
+    const out = Object.assign({}, base);
+    if (!ev.site && ev.title) out.name = ev.title;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(ev.startsOn || '')) {
+      out.date = ev.startsOn;
+      out.time = /^\d{2}:\d{2}/.test(ev.startsTime || '') ? String(ev.startsTime).slice(0, 5) : '';
+    }
+    if (ev.venue && ev.venue.name) out.venue = ev.venue.name;
+    return out;
   }
 
   SK.util = {

@@ -116,6 +116,19 @@ test('groupSales: by event, newest first, then by section, with totals at every 
   assert.equal(Math.round(g.total.winRate * 100) / 100, Math.round(((8640 + 17280) / (6000 + 4000)) * 100) / 100);
 });
 
+test('groupSales: a sale sold for someone counts the seller\'s share only; one all someone else\'s counts in others alone', () => {
+  const sale = (id, o) => Object.assign({ id, vgEventId: 'e1', title: 'Ev', section: 'A', tickets: 2, amount: 100, currency: 'USD', status: 'Complete', soldOn: '2026-11-10' }, o);
+  const money = { missing: null, payoutL: 10000, costL: 6000, profitL: 4000, deposited: true };
+  const half = { total: 2, ownUnits: 1, own: 0.5, parts: [{ who: { user: 'b' }, key: 'b', units: 1, frac: 0.5 }] };
+  const all = { total: 2, ownUnits: 0, own: 0, parts: [{ who: { name: 'Tom' }, key: 'n:tom', units: 2, frac: 1 }] };
+  const g = S.groupSales([sale('s1', { money }), sale('s2', { money, part: half }), sale('s3', { money, part: all })]);
+  const t = g.total;
+  assert.deepEqual([t.sales, t.tickets, t.payoutL, t.costL, t.profitL, t.banked, t.bankedL, t.sold.USD], [2, 3, 15000, 9000, 6000, 2, 15000, 150]);
+  assert.deepEqual(t.others, { sales: 2, tickets: 3, payoutL: 15000 });
+  assert.equal(g.events[0].sections[0].sales.length, 3, 'every sale is still listed');
+  assert.deepEqual(g.events[0].total.others, t.others, 'at every level');
+});
+
 test('stopRule: stop at the first saved sale, unless a saved one is still unpaid', () => {
   const saved = { 554045892: { id: '554045892', status: 'Complete', soldOn: '2025-02-09' } };
   const stop = S.stopRule(saved);

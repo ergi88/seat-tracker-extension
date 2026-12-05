@@ -88,7 +88,9 @@ const STUB = `(() => {
         : s.section === 'N105' ? { amount: 2000, currency: 'ALL', source: 'typed on the listing' } : null;
       const eventAt = SK.stages.eventTime(s.when);
       return Object.assign({}, s, { buy, money: Object.assign(SK.sales.saleMoney(s, buy, rates), { rateDay: '2026-10-04' }),
-        time: Number.isFinite(eventAt) ? eventAt : null, stage: SK.stages.saleStage(s, { eventAt, deposited: false }) });
+        time: Number.isFinite(eventAt) ? eventAt : null, stage: SK.stages.saleStage(s, { eventAt, deposited: false }) },
+        /* sold all for Ana (background.js salesOf: part, forTag), once a check asks for it */
+        String(s.id) === window.__forAna ? { part: { total: 4, ownUnits: 0, own: 0, parts: [{ who: { user: 'u-ana' }, key: 'u-ana', units: 4, frac: 1 }] }, forTag: 'for Ana' } : {});
     });
     return { auth: { signedIn: true, email: 'you@example.com' }, settings: SK.settings.normalize({}),
       sites: SK.siteList().map(x => ({ id: x.id, label: x.label, can: x.can, pages: x.pages, badges: x.badges, pushSelectors: x.pushSelectors })),
@@ -326,6 +328,21 @@ async function load(t) {
     expect(t.api.length <= 2, 'and stops at the sales already saved, without reading every page', t.api);
     const paidNow = await t.eval(`__saved['656096343'].status`);
     expect(paidNow === 'Complete', 'reading past the unpaid sale, it picks up that it was paid', paidNow);
+
+    console.log('\n== a sale sold for someone else');
+    await t.eval(`(() => { window.__forAna = '655666275'; window.__changed.forEach(f => f({ mirror: {} }, 'local')); return true; })()`);
+    const forNote = await until(() => t.eval(`(() => { const n = [...${R}.querySelectorAll('p.note')].find(x => /sold for someone else/.test(x.textContent)); return n ? n.textContent : null; })()`), 4000);
+    expect(forNote === '4 tickets were sold for someone else (marked in the app): their money is theirs, left out of these totals.',
+      'S102\'s sale, all Ana\'s: My Sales says its tickets are left out of the totals', forNote);
+    const forEv = await t.eval(`[...${R}.querySelectorAll('.sl-event')].map(e => e.innerText.replace(/\\s+/g, ' '))[0]`);
+    expect(/\b8 tickets · 3 sales\b/.test(forEv) && /\+ 4 for others/.test(forEv), 'its event counts your 8 tickets in 3 sales, Ana\'s 4 apart', forEv);
+    await t.eval(`(() => { const e = ${R}.querySelector('.sl-event'); if (!e.classList.contains('open')) e.querySelector('.top').click(); return true; })()`);
+    await until(() => t.eval(`(() => [...${R}.querySelectorAll('.sl-sec-head')].some(h => /S102/.test(h.textContent)) || null)()`), 3000);
+    await t.eval(`(() => { const s = [...${R}.querySelectorAll('.sl-sec')].find(x => /S102/.test(x.querySelector('.sl-sec-head').textContent)); if (!s.classList.contains('open')) s.querySelector('.sl-sec-head').click(); return true; })()`);
+    const anaRow = await until(() => t.eval(`(() => { const li = ${R}.querySelector('.sl-sales li.others'); const p = li && li.querySelector('.pill.for-other'); return p ? [p.textContent, li.title.split('\\n')[1]] : null; })()`), 3000);
+    expect(!!anaRow && anaRow[0] === 'for Ana' && /^Sold for Ana: its money is theirs, not in your totals$/.test(anaRow[1]),
+      'and its row says for Ana, greyed, and why on hover', anaRow);
+    await t.eval(`(() => { window.__forAna = ''; window.__changed.forEach(f => f({ mirror: {} }, 'local')); return true; })()`);
 
     console.log('\n== sell.viagogo.com, setting the price');
     await t.go('https://sell.viagogo.com/Secure/Pipeline/Sell/PriceDetails?ListingId=0&EventId=161613551');

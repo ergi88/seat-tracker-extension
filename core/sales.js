@@ -147,24 +147,40 @@
 
   function emptySum() {
     /* sold: what the sales paid, in the currency viagogo paid it in — { USD: 162 }
-     * banked: sales whose payout is in the bank (a deposit), bankedL its lek */
-    return { sales: 0, tickets: 0, payoutL: 0, costL: 0, profitL: 0, counted: 0, noBuy: 0, noRate: 0, unpaid: 0, unpaidL: 0, banked: 0, bankedL: 0, sold: {} };
+     * banked: sales whose payout is in the bank (a deposit), bankedL its lek
+     * others: the part of the sales that is someone else's (sold for them,
+     *   core/whose.js), left out of everything above */
+    return { sales: 0, tickets: 0, payoutL: 0, costL: 0, profitL: 0, counted: 0, noBuy: 0, noRate: 0, unpaid: 0, unpaidL: 0, banked: 0, bankedL: 0, sold: {},
+      others: { sales: 0, tickets: 0, payoutL: 0 } };
   }
+  /* A sale added in. s.part (core/whose.js, null or none: all the seller's):
+   * only its own share counts, its money and tickets alike; a sale that is
+   * all someone else's counts in others alone. */
   function addTo(sum, s) {
     const m = s.money || {};
+    const p = s.part && s.part.parts && s.part.parts.length ? s.part : null;
+    const f = p ? p.own : 1;
+    const pay = Number.isFinite(m.payoutL) ? m.payoutL : null;
+    if (p) {
+      sum.others.sales++;
+      sum.others.tickets += p.total - p.ownUnits;
+      if (pay !== null) sum.others.payoutL += pay * (1 - f);
+    }
+    if (!(f > 0)) return;
     sum.sales++;
-    sum.tickets += Number(s.tickets) || 0;
-    if (Number(s.amount) > 0) { const c = s.currency || 'USD'; sum.sold[c] = Math.round(((sum.sold[c] || 0) + Number(s.amount)) * 100) / 100; }
-    if (Number.isFinite(m.payoutL)) sum.payoutL += m.payoutL;
-    if (m.deposited) { sum.banked++; sum.bankedL += m.payoutL; }
-    if (!isPaid(s)) { sum.unpaid++; if (Number.isFinite(m.payoutL)) sum.unpaidL += m.payoutL; }
-    if (m.missing === null) { sum.counted++; sum.costL += m.costL; sum.profitL += m.profitL; }
+    sum.tickets += p ? p.ownUnits : Number(s.tickets) || 0;
+    if (Number(s.amount) > 0) { const c = s.currency || 'USD'; sum.sold[c] = Math.round(((sum.sold[c] || 0) + Number(s.amount) * f) * 100) / 100; }
+    if (pay !== null) sum.payoutL += pay * f;
+    if (m.deposited) { sum.banked++; sum.bankedL += pay * f; }
+    if (!isPaid(s)) { sum.unpaid++; if (pay !== null) sum.unpaidL += pay * f; }
+    if (m.missing === null) { sum.counted++; sum.costL += m.costL * f; sum.profitL += m.profitL * f; }
     else if (m.missing === 'buy') sum.noBuy++;
     else if (m.missing === 'rate') sum.noRate++;
   }
 
   /* Sales grouped by event, then by section, with totals at every level.
-   * Each sale carries .money from saleMoney.
+   * Each sale carries .money from saleMoney, and .part when some of it is
+   * someone else's (core/whose.js): the totals count the seller's own share.
    * -> { total, events: [{ key, title, when, venue, lastSold, total, sections: [{ section, total, sales }] }] } */
   function groupSales(sales) {
     const events = new Map();

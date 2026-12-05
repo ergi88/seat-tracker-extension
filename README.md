@@ -146,6 +146,72 @@ purchases:
 | `shares`, `tickets.share_id`, `tickets.sold_at` | **shared tickets**: teammates who bought together. One share per lot: the buyer and the others (`members`, the buyer first, each with how many of the shared tickets are theirs), made and changed only by the buyer in the app (`save_share`, `drop_share`), locked once one of them sold. `sold_at`: when a sale took a ticket (set by the database), the order sold tickets are shared out in |
 | `shared_lots`, `shared_tickets`, `shared_links`, `shared_listings`, `shared_sales`, `shared_reservations` | read-only views: the partners' part of what is shared with you (their lot without its account or notes; their listings and sales of shared tickets, a sale with only its own share of the deposit that paid it, `banked_all`). Written only through `share_sell`, `share_reserve`, `share_unlink`, `share_sold_elsewhere`, `share_drop_elsewhere`, which check you are in the share |
 
+### Events and venues in the database
+
+An event no longer needs a ticket site (2026-12-04, [the plan](docs/plans/events-venues.md)). What
+`schema.sql` holds for it, **shared by the team**:
+
+| | |
+|---|---|
+| `venues` | the team's venues: name, city, country, time zone (default Europe/Tirane), type (stadium, arena, theatre, club, other), capacity, other spellings (how sites write the name), the app's drawn map, its sections (`[{ code, name }]`) and notes. The same name in the same city is refused (`venue_taken:`). Filled on the first run with the app's 6 drawn venues and every venue an event already named. A venue an event is at cannot be deleted |
+| `events.site`, `site_id` | `null` for an event made with **New event** (key `ev:<id>`); both set for a ticket-site event, as before |
+| `events.venue_id`, `starts_on`, `starts_time` | the venue, and the local day and time there (no time: TBA). A ticket-site event gets them by itself, from the site's venue and date text, while that slot is free |
+| `events.kind`, `details`, `title_auto` | the type (football, basketball, other sport, concert, festival, theatre / comedy, other), its own fields (home and away team, competition; artist, tour; lineup), and whether the title is built from them |
+| `events.status`, `links`, `ticket_url`, `face_currency`, `notes` | scheduled, postponed or cancelled; the viagogo and StubHub event pages it is sold on (`[{ market, id, url }]`); the page its tickets are sold on first; what its face value is printed in |
+| `purchases.bought_from` | where a lot was bought: Ticketmaster, Eventim, AXS, See Tickets, eBileta, eFinity, Posttick, Official site, or a name typed for Other |
+| `delete_event(key)` | the only way to delete an event: refused while anyone on the team has an open request, a lot, a listing or a sale on it, and says what and whose (`in_use`) |
+
+The database refuses, with words the extension and the app show as they are: a viagogo event already
+on another event (`link_taken:`), a second event at the same venue, day and time (two with no time
+on the same day count as the same; a cancelled one doesn't count; `slot_taken:`), a hand-made event
+with no title, day or venue, a link that is not a viagogo or StubHub event page, and a request on an
+event with no ticket site (`no_site:`). A lot keeps its event: an event with lots cannot be deleted,
+even by an older build. Run `schema.sql` in Supabase **before any PC updates to 7.15.0**.
+
+**viagogo links pair exactly** (phase 2 of [the plan](docs/plans/events-venues.md), same release). A
+viagogo event belongs to the one event whose `links` hold its number (the database keeps it to
+one). What `schema.sql` adds for it:
+
+| | |
+|---|---|
+| filling the links, once | every event with no links gets the viagogo events its listings, sales, last sales and stored scans are on. A viagogo event found on two events goes on neither: the query below lists them, to add by hand. Safe to run again |
+| `link_event_items(key, apply, purchases, ids)` | what carries an event's viagogo events but sits elsewhere: everyone's lots, listings and sales, the team's last sales, stored scans and days. Dry run (`ids`: the numbers the form has) or `apply` (moves it all in one step: a lot's sector from its section text, matched to the event's sectors or venue sections; a listing's, sale's or last sale's sector read again). A listing a request on another event holds stays with its request, and so do its sales. `purchases`: the caller's own lots to move too. Members only |
+| `event_of_vg(id)` | the event a viagogo event belongs to; `save_vg_scan` stores a scan on it, whatever the PC sent |
+
+The viagogo events found on two events (after running `schema.sql`), to add to the right one by hand:
+
+```sql
+with found as (
+  select event_key k, vg_event_id id from public.listings where event_key is not null and vg_event_id ~ '^\d{5,}$'
+  union select event_key, vg_event_id from public.sales where event_key is not null and vg_event_id ~ '^\d{5,}$'
+  union select event_key, vg_event_id from public.vg_last_sales where event_key is not null and vg_event_id ~ '^\d{5,}$'
+  union select event_key, vg_event_id from public.vg_scans where event_key is not null and vg_event_id ~ '^\d{5,}$')
+select id, array_agg(distinct k) events from found group by id having count(distinct k) > 1
+   and not exists (select 1 from public.events e where e.links @> jsonb_build_array(jsonb_build_object('market', 'viagogo', 'id', id)));
+```
+
+**A ticket site on a hand-made event** (phase 3 of [the plan](docs/plans/events-venues.md), same
+release): `merge_into_site_event(from, into, dry)`, members only. `from` must be a hand-made event
+and `into` a ticket-site event a PC has added. In one step:
+
+- the site event gets what it lacks from the hand-made one: venue, type and its fields, local day
+  and time (left as they were if they would clash with a third event), status (while its own is
+  Scheduled), original ticket link and currency. Notes and links are put together. The title
+  stays the site's;
+- everyone's lots (with their tickets), listings, sales, the price list, last sales, stored scans
+  and days, and alerts move onto it. So do each person's "archived" mark and the team's buy limit
+  for the event;
+- a sector that was a venue section code becomes the site's sector with the same code, else the
+  one its text names, else none (the text is kept). A price with no such sector, or one the site
+  event has already, is dropped;
+- the site event takes the hand-made event's #number when it has no requests, lots, listings or
+  sales of its own. The two numbers swap, so neither is given out again;
+- the hand-made event is deleted.
+
+`dry` says what it would do (the number, what moves) and changes nothing: the question before
+**Merge**. A refusal comes back as `{ merged: false, reason }` (`gone`, `same`, `not_hand_made`,
+`no_site`).
+
 **Ticket statuses** are worked out, never stored, by `core/stages.js` (the app uses the same file, so
 PC and phone always agree): Awaiting tickets and Ready to list (together: **Purchased**), Listed,
 Reserved, Sold, Awaiting payout (3 hours after the event starts, viagogo has not paid), Paid out (the
@@ -166,7 +232,7 @@ Everyone signs in with their own account. What that changes:
 
 | Shared by everyone | Yours alone | This PC only |
 |---|---|---|
-| events, their sectors and titles | your requests and their numbers (`#1` starts again per person) | theme (light / dark) |
+| events (both kinds), their sectors, titles, venues, links | your requests and their numbers (`#1` starts again per person) | theme (light / dark) |
 | every scan and its seats | your alerts, mute and quiet hours | sidebar push / overlay |
 | event numbers `[1]`, `[2]` | your ntfy and shortcuts topics | on-site panels and badges |
 | auto-check intervals | your defaults for new requests | the PC's name |
@@ -190,6 +256,34 @@ where you are signed in — once each, whichever PC ran the scan. Other people's
 you and are not listed for you; the popup only tells you an event has *someone's* open requests, so
 you don't delete it by accident. The one exception is viagogo's price step: it shows who on the team has
 how many tickets in the section you are listing, and at what price — never their client, buy price or payout.
+
+**Selling for someone else.** You can sell tickets that are not yours: a teammate's, or someone's
+outside the team (by name). In the app, mark a lot, a ticket, a listing or a sale as theirs (**Whose
+tickets** on a lot, **Whose** on a ticket, and on a listing only for the tickets no lot covers). A
+ticket's own mark comes first, then its lot's, then the sale's or the listing's; with none it is yours.
+
+| | What it changes |
+|---|---|
+| Your totals | their part leaves everything you count: profit, sold, spent, the pipeline, Inventory, Spent by seller and your bank (`+ 2 for others` says how many). A sale with your tickets and theirs counts your share |
+| Your bank | a deposit says `of which 18,000 L is Ana's · to pass on` until a **handover** (Money → Bank → **Hand over**) records what you passed on, less a fee you keep. A sale all theirs is **To pass on** until then |
+| The teammate | sees those lots, tickets, listings and sales in the app, read-only and marked *sold by you*, counted as theirs; the money is **With Sam** until handed over, then in their bank. **They gave it to me** records it when you forget |
+| Someone outside the team | sees nothing: their money is left out of your totals, owed by name |
+
+The extension shows it too: a listing or sale holding someone else's tickets says **for Ana** and its
+totals count your share. Nobody is told an amount: the teammate hears *which event*, never a price.
+
+**Handing tickets to a teammate for good (Transfer).** When a teammate should own tickets you bought
+(they sell them, they keep the money), open the lot in the app and tap **Transfer → to a teammate**:
+pick who, and the tickets (a lot with no tickets yet: how many). Only free tickets go: not sold,
+reserved, shared, sold elsewhere, nor on a listing that is up (take them off first, or sell them for
+the teammate instead). Never a frozen lot or a shared one, and one offer per lot at a time.
+
+| | What happens |
+|---|---|
+| While it waits | the lot says *waiting for Ana*; you can change the offer or **Take back** (they are not told) |
+| The teammate | gets a message (*which event and how many tickets*, never an amount) and an Inbox card: **Accept** with one of their own buying accounts, or **Decline** (you are told) |
+| Accepted | the whole lot becomes theirs; part of a lot becomes a new lot of theirs with its share of Spent (Spent × tickets ÷ the lot's size), and yours keeps the rest. The order number goes with it; your notes stay with you. It leaves your totals and enters theirs, on every PC and phone |
+| The PDFs | follow the tickets: their app moves each into their own folder; until then they can open it where it is |
 
 **Account** (in the popup) shows your display name, this PC's name and the other PCs signed in with
 their last-seen time, plus **Sign out**.
@@ -240,17 +334,74 @@ sold out, exactly as Scan all does. The answer stays **on this PC** for an hour 
 the team — the shared scans belong to an event, and there is no event yet. Track it to keep the
 numbers.
 
-Every event has a permanent number `[1]`, `[2]` … used in phone commands. Nothing is added just
-because you looked at a page. An event is added when you:
+Every event has a permanent number `[1]`, `[2]` … used in phone commands. There are two kinds, in
+one list:
+
+- **Ticket-site event**: from an eBileta, eBileta Kosovo, eFinity or Posttick page. Its seats are
+  scanned and it takes requests.
+- **Hand-made event**: made with **New event**, for anything sold elsewhere (Ticketmaster, a club's
+  shop…). It has no ticket site, so it is never scanned and takes no requests; lots, tickets,
+  listings, sales, viagogo scans, last sales, the price list and the money work on it like on any
+  event. Its sectors are its venue's sections.
+
+Nothing is added just because you looked at a page. A ticket-site event is added when you:
 
 - press **Track this event** in the sidebar on its page, or
-- paste its link into **Add a request → Track** in the popup, or
+- paste its link into **Add → Request → Track** in the popup, or
 - pick it from the **"not tracked yet"** group in the event list (eBileta's own list) and confirm, or
 - send `add site=ebileta eid=2160 …` from the phone (`site=ebileta-ks` for eBileta Kosovo).
 
-An event **nobody on the team** still has open requests on can be **deleted** (⋯ → Delete event, or
-the "events without requests" list in the popup, or `del event=4`); its done requests go with it.
-While someone else still has one open, the popup says so instead of offering the delete.
+**New event** (popup **Add → New event**, or the app): type; the type's fields (home and away team
+and competition for sports, artist and tour for a concert, lineup for a festival); the title, built
+from them until you type one (**Build from fields** turns that back on); the venue (search by name,
+city or another spelling, or **+ New venue**); the date (required) and time (empty: time TBA), in the
+venue's local time; status; viagogo and StubHub links (paste one, **+ Add another**); the original
+ticket link; the face-value currency (a new lot's default currency in the app) and notes. A
+hand-made event needs a type, title, date and venue. The form checks as you type, with the
+database's own rules: a viagogo event already on another event, or a second event at the same
+venue, day and time, is refused; no viagogo link, no StubHub link and an event that is over are only
+warned about. **Edit event** (⋯ on a hand-made event) is the same form; on a ticket-site event ⋯ →
+**Edit event info** changes everything but the site's title, which viagogo matching and the phone
+commands read. Anyone on the team can edit either.
+
+**viagogo links pair exactly.** A listing, sale, last sale or stored scan whose viagogo event is in
+an event's viagogo links belongs to that event, with no guessing; guessing (title and date) is left
+for events with no viagogo link yet. An event can hold several viagogo events, a viagogo event only
+one event. When Save would give an event a viagogo link it did not have, it first asks what already
+carries it: "Moving onto #31 Albania vs Serbia: your 2 lots, 3 listings and 1 sale; 4 lots and
+listings of teammates; 12 last sales and 3 saved scans. 2 of them were on #12 …". **Link and save**
+moves them all at once; **Back** saves nothing. Taking a link away moves nothing back. In the popup's
+listings, a group whose viagogo event no event has offers **Make this an event**: New event filled
+from it (name, date, viagogo event; "A vs B" goes to home and away).
+
+**A ticket site on a hand-made event.** ⋯ on a hand-made event → **Add ticket-site link**: paste its
+eBileta, Posttick or eFinity page and press **Load**. The PC loads the event there (with its
+sectors), then asks: "Make #31 Albania vs Italy the eBileta event SHQIPERI - ITALI? Everything on it
+stays with it: 3 lots and 1 listing (the whole team's). It keeps #31. Then it can have requests and
+seat scans." **Merge** makes them one event: the site's, so every page of the site finds it, with
+everything that was on the hand-made one. **Back** merges nothing, and takes away the site event if
+it was loaded only for the question and nothing is on it. The event keeps the #number people know,
+unless the site event already had requests, lots, listings or sales (then it keeps its own).
+The other way round: when a tracked ticket-site event looks like a hand-made one (the same venue on
+the same day, or a viagogo event they share), **Same event?** on top of Events asks "Is #12
+SHQIPERI - ITALI (eBileta) the same event as #31 Albania vs Italy?" with **Merge…** (the same
+question first) and **Keep apart** (remembered on the site event, for the whole team). It asks
+until the site event's day is gone by, whichever way the event was added (its page, a pasted link,
+the catalog, the phone). In the app: **Same as a tracked event…** on a hand-made event's page.
+
+**Venues** are the team's: name, city, country, time zone (Europe/Tirane unless you say otherwise),
+type, capacity, other spellings and notes; sections and the drawn map are edited in the app. The
+time zone turns an event's local day and time into a real moment, so a match in Düsseldorf and one
+in Tirana sort and count down correctly. The same name in the same city is refused; a similar name is
+warned about. A ticket-site event gets its venue by itself, matched from the site's venue text (a
+venue nobody has yet is added with the site's spelling and the default time zone), and its day and
+time from the site's date, unless another event already holds that venue, day and time.
+
+**Deleting an event** (⋯ → Delete event, the "events without requests" list, or `del event=4`)
+works only when nobody on the team has an open request, a lot, a listing or a sale on it; its done
+requests, scans and health go with it. Otherwise it says what is there and whose ("Can't delete: 2
+lots and 3 listings are on it (Ardit, Ergi)") and offers **Archive**, which hides the event for you
+only.
 
 On Posttick a request can take **several prices**: click more than one price chip (`price=65/55` by
 phone). Seats at any of the picked prices may sit together; other prices break a block.
@@ -293,7 +444,11 @@ own timer.
   PayPal), **Done** (the money reached the bank: a deposit in the app). The same stages as the app's
   Money tab.
 - **Events** — one group per event with requests: number, title, site, worst-status dot, last scan,
-  a red line if its scans are failing. **↻** scans it, **⋯** has Scan all, Open event page and Archive.
+  a red line if its scans are failing. **↻** scans it, **⋯** has Scan all, Open event page, Edit
+  event info and Archive. Below them, **Events with no ticket site**: each with its type, venue, local
+  day and time (or time TBA), a status badge when postponed or cancelled, and its viagogo and StubHub
+  link chips (a missing one in orange). No scan or auto-check; **⋯** has Edit event, Open ticket link,
+  Archive and Delete event.
 - **Request cards** — the status colour is the stripe on the left. First row: `#n`, sector, price
   (Posttick), status, client, `Listing ↗` (opens your viagogo listing in a new tab) and a − qty +
   stepper. Second row: `485 free · 36 options` on the left and the profit `+13,812 L (x1.6)` on the
@@ -301,8 +456,9 @@ own timer.
   by side, see how the profit is worked out, open its sector, mark it done or delete it.
 - **Listing ID** — your viagogo listing for the request. Alerts about that one request get a
   listing button on the phone and the desktop.
-- **Add a request** — track an event by link, pick the event, sector (autocomplete shows free seats),
-  price, tickets, warns, client, side by side.
+- **Add** — two tabs. **Request**: track an event by link, pick the event (only events with a ticket
+  site), sector (autocomplete shows free seats), price, tickets, warns, client, side by side. **New
+  event**: an event with no ticket site (see [Events](#events)).
 - **viagogo last sales** — the scan that reads viagogo's latest sale per event: its interval, this
   PC's switch, the last and next request, the bot-check log, and every event with its last and next
   turn and **Get now**. See [viagogo last sales](#viagogo-last-sales).
@@ -422,6 +578,10 @@ Buyer names, emails and phone numbers in that list are never saved.
   before 7.12.0 have only their day until they are read again: **Rescan all** once gives every sale
   its time. Run `schema.sql` again first; until then sales still save, without the time.
 
+- **Sold for someone else.** A sale holding tickets that are someone else's (marked in the app, see
+  [The team](#the-team)) says **for Ana** and counts your share only; one all theirs is greyed, and a
+  line under the tiles says how many tickets were sold for others.
+
 Sales are saved for you alone, so every PC you sign in on, and the app, sees them.
 
 ---
@@ -432,6 +592,15 @@ On **any** `www.viagogo.com` event page — tracked in Seat Tracker or not — a
 reads the listings and ranks every section by **viagogo's display price**. viagogo shows each seller
 a different "relative" price, so the drawer never tries to work out real prices: it ranks what the
 page shows, against every listing in the section, whatever the quantity.
+
+**Which event the page is.** The event whose viagogo links hold this page's event, exactly; else the
+event one of your listings here is on; else the guess. A page no event has gets a bar: **Create
+event from this page** (the New event form filled from the page: the name to the title, or to home
+and away for "A vs B"; viagogo's start to the date and time; viagogo's venue matched by name or
+another spelling, else a new venue with its name; this page as the viagogo link) or **Add to #12 …?**
+when the guess finds one (the page's link goes onto that event, after the same question as Save);
+✕ hides the bar until the page is opened again. An event linked by the number alone (filled in by
+`schema.sql`) gets this page's address the first time someone opens it.
 
 **Before scanning**, remove viagogo's filters (quantity, price, features) and leave **no section
 picked on the map** — with a section picked, the same list shows only that section, so **Scan** stays
@@ -649,8 +818,9 @@ has open), each wording it a little differently; this is what keeps it to one ro
 
 **The scan.** One PC at a time (it takes a lease) asks viagogo for each event's latest sale, from the
 service worker with the browser's own cookies: no window opens. Which events: those you or a teammate
-have a listing in, plus the ones added by hand in the popup or the drawer (and minus the ones switched
-off there). It is slow on purpose:
+have a listing in, every viagogo event an upcoming, not cancelled event links ("an event links it"),
+plus the ones added by hand in the popup or the drawer (and minus the ones switched off there). It is
+slow on purpose:
 
 | | |
 |---|---|
@@ -680,6 +850,10 @@ pay. **Add purchase** records the order in the buy tracker: the account, one pur
 the price paid with the fee, the order code, and the request it fills; and **each ticket** of it, with
 its sector as printed, row, seat and price, waiting for its PDF (the drawer says so). Its **Spent** (what it cost in
 lek) is filled at today's rate, marked auto; type what the bank really charged on the lot in the app.
+Its **Bought on** is eBileta. A lot anywhere else says where it was bought too (Ticketmaster, Eventim,
+AXS, See Tickets, eBileta, eFinity, Posttick, Official site, or Other with a name): it defaults to the
+event's ticket site, else the last one you used, and the app's Money tab adds it up as **Spent by
+seller**. A lot can be on any event, a hand-made one included.
 
 **The buy tracker** itself (accounts, lots, tickets left per account against the site's limit,
 the price list, and the inventory: lots put on listings, tickets still to buy) lives in the app; see [the app's README](../seat-tracker-app/README.md#buying).
@@ -831,8 +1005,8 @@ Phone setup: install the **ntfy** app, subscribe to a long, hard-to-guess topic,
   last good scan is kept. Don't scan while you're mid-checkout on eBileta in the same browser.
 - **Posttick prices** come from a checked price table for the Max Amini Tirana show and from each event
   page for other shows, in the currency the page sells in (its schema.org `priceCurrency`): euro in
-  Tirana and Düsseldorf, dollars for Max Amini in Istanbul. The buy price and the face values carry
-  that currency.
+  Tirana, Düsseldorf and Hamburg, dollars for Max Amini in Istanbul. The buy price and the face values
+  carry that currency.
 - **Posttick seats re-priced for one show.** posttick can move seats to another price for one event
   without redrawing the chart, and its map colours and prices them by that. Every scan reads those
   changes and prices each seat as the map does. In Düsseldorf, 73 seats of D (and some of C, 2, 3,
@@ -844,6 +1018,11 @@ Phone setup: install the **ntfy** app, subscribe to a long, hard-to-guess topic,
   **Sperrsitz rechts**, is two pieces (seats 91–116 and 1–90 on the left). The pieces are one sector,
   scanned whole, and the bench runs end to end, so seats together are found across both. A layout
   read before 7.13.1 is read again once.
+- **Posttick halls drawn on floors.** A hall with a balcony can be drawn as floors, which posttick's map
+  shows stacked. In Hamburg (CCH - Congress Center Hamburg, 11.01.2027) the **Parkett** floor holds
+  Parkett Links/Mitte/Rechts and Hochparkett Links/Mitte/Rechts, and the **Rang** floor holds Rang
+  Links/Mitte/Rechts and Seitenrang Links/Rechts. All 11 sections are sectors, scanned like any other.
+  Before 7.15.0 a chart on floors read as no sectors at all, so its layout is read again once.
 - **Posttick dates.** The older pages put the day and time in the title, day first
   (`11.12.2026 - 7:00 PM`); the newer ones only the day, month first (`12/15/2026`). So the start is read
   from the page itself (its schema.org `startDate`, on the venue's clock) and saved as the event's date.
@@ -877,14 +1056,14 @@ the popup and the sidebar all work unchanged. The contract is documented at the 
 
 | Command | What it checks |
 |---|---|
-| `node --test tests/*.test.js` | also: ticket statuses (each stage from its fact, when an event is over, badges, a status set by hand holding until the facts move, a reservation reserved and then sold once confirmed, a ticket come, when an event is from its title or your listings), the alerts about your tickets (none 7 days and 2 days before, worse when listed or sold, counted and frozen lots, a reservation unconfirmed after 48 hours, a sold ticket still on another listing, never from a guess, and what each says), the checkout drawer's tickets (one per seat, waiting for its PDF), sales, last sales and their scan, face values, the required version (from a Store copy only, its own version, Update now, the restart into a downloaded version), removed eBileta sectors, stored-scan rows, stored scans listed without their rows and merged with the copy that has them, three or more stored scans as a timeline (each listing followed by ID, or by look signed out) · viagogo market: your pinned listings kept out of other sections, ranks with ties, verdicts, sold listings, sections without a map id, event page addresses, viagogo's filters in the address · the team's stored scans (`tests/scandays.test.js` and `market.test.js`): a scan's kind and currency, its summary (stats, gone / fewer / new / more and their value, per section), the skip rule on both sides of each line (2 vs 3 listings, 1.9% vs 2% tickets, 2.9% vs 3% cheapest, a section come or gone, a day old, another kind), a day's record (first and last, low and high, sold from the deltas, gaps, two kinds), the UTC day; the gate (signed out, recent, a lease held, this PC's too, a claim lost, go), holds, and the roll-up (the 168-hour cutoff, grouping, a full page, summaries worked out for old scans, changed and exists skipped, 30 days a run) · seat rules: the status table from the original spec (both row-ordering modes), aisles, backwards seat numbers, rotated rows, price filters · viagogo: dates as each site writes them, matching a listing to its event and sector, remembered pairings · money: prices as the sites write them, eBileta's price block, rates per day, buy price per site, the profit example above · eBileta Kosovo: its own site next to eBileta, its sector list (from real markup), seat pages with euro prices |
-| `node tests/db/schema.test.mjs` | `supabase/schema.sql` on a real Postgres: runs twice without losing data, members only, numbering, leases, "alert once", commands handled once (an alert about your tickets kept sent for 60 days, a command for 2), listings, sales, accounts and purchases private to their owner, the team's stored viagogo scans (the old per-person rule, index and newest-two trigger dropped, duplicates collapsed, the currency filled from the rows, the market tables gone; read by the team, written only through `save_vg_scan`: add, automatic `recent`, replace the newest, `stale`, `older`, `duplicate`, the `bad_scan` cases; `delete_vg_scan` the newest only; `compact_vg_day`: not due, empty, changed, done with the newest scan's name, exists; `sync_status` counting the team's), team prices without payouts, tickets (frozen lots set once, a ticket number once per person, a status set by hand only from the known ones and always with what it was set over, a ticket coming as a PDF or a mobile transfer and counting as come once its PDF is in, reservations (their owner's alone, joined to their sale when it is read and is the only one, left for you to pick otherwise, gone without a trace when cancelled), one active listing per market, no more unsold tickets than a listing lists, links and PDFs their owner's alone, a private bucket with a folder each), cascades |
+| `node --test tests/*.test.js` | also: a ticket site on a hand-made event (phase 3): the hand-made events a site event looks like (a shared viagogo event first, then the same venue and day; Keep apart; never another site event), the question and the answers in words, Add ticket-site link loading the site event and asking with the dry run, Back taking a loaded one away, Merge with a full pull after, Keep apart written once · viagogo links pairing exactly (phase 2): a listing, sale or last sale to the event that links its viagogo event before any guess (a request still first), linked events left out of the guess, the last-sales scan list from links (cancelled, over and left out not scanned), the question before Save in words, New event filled from a viagogo event, Save asking first and Link and save moving, a link taken away moving nothing · events with no ticket site (`events.test.js`, `handmade.test.js`): titles built per type, viagogo and StubHub links, the form's checks (required fields, warnings, a taken link, a taken slot, TBA against TBA, cancelled ignored), local times in Tirana, Istanbul and Düsseldorf across a clock change, venue sections and ranges, matching a site's venue text; never scanned, swept or timed, no requests, lots with Bought on, Delete refused with what is on it, a ticket-site event given its venue and time while the slot is free; a viagogo listing paired with a hand-made event and its venue section (`listings.test.js`) · ticket statuses (each stage from its fact, when an event is over, badges, a status set by hand holding until the facts move, a reservation reserved and then sold once confirmed, a ticket come, when an event is from its title or your listings), the alerts about your tickets (none 7 days and 2 days before, worse when listed or sold, counted and frozen lots, a reservation unconfirmed after 48 hours, a sold ticket still on another listing, never from a guess, and what each says), the checkout drawer's tickets (one per seat, waiting for its PDF), sales, last sales and their scan, face values, the required version (from a Store copy only, its own version, Update now, the restart into a downloaded version), removed eBileta sectors, stored-scan rows, stored scans listed without their rows and merged with the copy that has them, three or more stored scans as a timeline (each listing followed by ID, or by look signed out) · viagogo market: your pinned listings kept out of other sections, ranks with ties, verdicts, sold listings, sections without a map id, event page addresses, viagogo's filters in the address · the team's stored scans (`tests/scandays.test.js` and `market.test.js`): a scan's kind and currency, its summary (stats, gone / fewer / new / more and their value, per section), the skip rule on both sides of each line (2 vs 3 listings, 1.9% vs 2% tickets, 2.9% vs 3% cheapest, a section come or gone, a day old, another kind), a day's record (first and last, low and high, sold from the deltas, gaps, two kinds), the UTC day; the gate (signed out, recent, a lease held, this PC's too, a claim lost, go), holds, and the roll-up (the 168-hour cutoff, grouping, a full page, summaries worked out for old scans, changed and exists skipped, 30 days a run) · seat rules: the status table from the original spec (both row-ordering modes), aisles, backwards seat numbers, rotated rows, price filters · viagogo: dates as each site writes them, matching a listing to its event and sector, remembered pairings · money: prices as the sites write them, eBileta's price block, rates per day, buy price per site, the profit example above · eBileta Kosovo: its own site next to eBileta, its sector list (from real markup), seat pages with euro prices |
+| `node tests/db/schema.test.mjs` | handing tickets to a teammate (Transfer): `offer_transfer`, taken back, declined, accepted; the whole lot and part of one (a new lot with its share of Spent, the rest left on yours), what never goes (a frozen or shared lot, sold, reserved, listed or sold-elsewhere tickets, more than are free), one offer per lot, the teammate's own account, a ticket number they have already, the moved PDFs the new owner may read and delete, `file_in_use` for the sweep, `sync_status` · a ticket site on a hand-made event (phase 3): `merge_into_site_event` refusing the wrong pair, a stranger and a gone event; its dry run; two people's lots, tickets, listings, sales, last sales, scans, days, alerts and prices moving, sector codes mapped (unknown ones none), the number kept or swapped, links put together, archived marks and buy limits following, a third event's slot left alone · viagogo links (phase 2): the links filled in once (one found on two events skipped, a second run changing nothing), link_event_items dry run against apply across two users (sector from the section text, a held listing staying, named lots only your own), a scan stored on the event that links it · `supabase/schema.sql` on a real Postgres: runs twice without losing data, members only, numbering, leases, "alert once", commands handled once (an alert about your tickets kept sent for 60 days, a command for 2), listings, sales, accounts and purchases private to their owner, the team's stored viagogo scans (the old per-person rule, index and newest-two trigger dropped, duplicates collapsed, the currency filled from the rows, the market tables gone; read by the team, written only through `save_vg_scan`: add, automatic `recent`, replace the newest, `stale`, `older`, `duplicate`, the `bad_scan` cases; `delete_vg_scan` the newest only; `compact_vg_day`: not due, empty, changed, done with the newest scan's name, exists; `sync_status` counting the team's), team prices without payouts, tickets (frozen lots set once, a ticket number once per person, a status set by hand only from the known ones and always with what it was set over, a ticket coming as a PDF or a mobile transfer and counting as come once its PDF is in, reservations (their owner's alone, joined to their sale when it is read and is the only one, left for you to pick otherwise, gone without a trace when cancelled), one active listing per market, no more unsold tickets than a listing lists, links and PDFs their owner's alone, a private bucket with a folder each), venues (the seed, one name per city, `check_venue`), events with no ticket site (`site` null only with `site_id` null, the hand-made required fields, the slot rule with TBA and cancelled, links bad, taken and tidied, `delete_event` counting other people's lots through their privacy, the purchases key that restricts, ticket-site events given their venue and day on a rerun), cascades |
 | `node tests/browser/ebileta-ks.mjs` | eBileta Kosovo's event page built from its real markup: the sidebar on `listaEventiPub.do`, Track this event as idSM 1215 with its 14 sectors, pills and map badges (`L2|2`), the sidebar's sector search, a sector opening on `eu.ebileta.al` |
-| `node tests/browser/viagogo-event.mjs` | the event drawer on a stand-in event page built from real viagogo markup: Scan off while a section is picked, one scan pressing "Show more" to the end with no reloads, every listing sorted into its section, ranks, gaps, verdicts, eBileta seats, profit, graphs, the table's search box, By price and its filters, stands, scanning and storing by themselves (not with a filter on, the team gate asked once it is cleared, stored with its summary and the event let go, not scanned again on that page, a refresh with nothing new not stored and the event held for the hour, a gate closed by a recent scan or another PC with one quiet note, Stop letting the event go, a Scan pressed by hand stored only when the gate is open, nothing while the bot check has paused the PC or with the switch off), Save scan (stored at once when nothing is stored yet, with the tracked event and a summary; replace the latest or add; the warning and the second question when almost nothing changed, Cancel at each; a newer scan stored meanwhile; off for a partial or filtered scan and signed out; this PC keeping the listings of the newest 2), Changes (every stored scan with a box and its PC; two ticked listing by listing; three ticked as a timeline, the oldest's listings fetched once from Supabase; unticking back to two; no Reset), × on the newest only (asking first, refused when another PC stored a newer one), a scan gone from Supabase dropped here, the Last sales tab, Stop, and a refresh clearing the scan on screen |
+| `node tests/browser/viagogo-event.mjs` | the bar on a page no event has (Create event from this page filled from the page, Cancel, Add to #n asking first, Link and save), the page address filled into an event linked by number · the event drawer on a stand-in event page built from real viagogo markup: Scan off while a section is picked, one scan pressing "Show more" to the end with no reloads, every listing sorted into its section, ranks, gaps, verdicts, eBileta seats, profit, graphs, the table's search box, By price and its filters, stands, scanning and storing by themselves (not with a filter on, the team gate asked once it is cleared, stored with its summary and the event let go, not scanned again on that page, a refresh with nothing new not stored and the event held for the hour, a gate closed by a recent scan or another PC with one quiet note, Stop letting the event go, a Scan pressed by hand stored only when the gate is open, nothing while the bot check has paused the PC or with the switch off), Save scan (stored at once when nothing is stored yet, with the tracked event and a summary; replace the latest or add; the warning and the second question when almost nothing changed, Cancel at each; a newer scan stored meanwhile; off for a partial or filtered scan and signed out; this PC keeping the listings of the newest 2), Changes (every stored scan with a box and its PC; two ticked listing by listing; three ticked as a timeline, the oldest's listings fetched once from Supabase; unticking back to two; no Reset), × on the newest only (asking first, refused when another PC stored a newer one), a scan gone from Supabase dropped here, the Last sales tab, Stop, and a refresh clearing the scan on screen |
 | `node --test tests/preview.test.js` | reading a stadium before tracking it: it goes through the same adapter, refuses on an event that is already tracked, skips the sold-out sectors, writes nothing at all to Supabase, and the map's three badges say wanted / free-but-unasked / nothing, with silence for a sector nobody has read |
 | `node --test tests/pcnotify.test.js` | desktop alerts per PC: a fresh PC is silent for every kind and says why, "follow mine" reproduces the old behaviour exactly, "its own" overrides the account in both directions, per-PC quiet hours still let "tickets available now" through, and both places a notification can appear ask the same question |
 | `node --test tests/act.test.js` | the write boundary: only the two named files may act on a ticket site (a third one appearing fails the test), holding seats is off by default and per PC, and the acting file has no fetch, no submit and no way to run without a real click |
-| `node tests/browser/popup.mjs` | the popup opened in Chrome against a stand-in service worker: it loads without throwing (a name used before it is declared, or a `core/*.js` missing from its script tags, only shows when someone opens it), every listing is drawn in its own group, the Active / Pending / Deactivated / Sold chips count and filter, the search box narrows and says which reason it found nothing, **Revalidate all** asks for a sweep, a reservation shows on its listing with Confirm and Cancel (Reserved… only on active and pending ones), a listing's sales counted by stage in their colours, and Events still works |
+| `node tests/browser/popup.mjs` | Same event? (Merge… asking first, Back, Keep apart) and Add ticket-site link (Load, the question, Back taking the loaded event away, Merge) · Make this an event on a listing group no event has (filled from it; Save asks, Back, Link and save) · the popup opened in Chrome against a stand-in service worker: it loads without throwing (a name used before it is declared, or a `core/*.js` missing from its script tags, only shows when someone opens it), every listing is drawn in its own group, the Active / Pending / Deactivated / Sold chips count and filter, the search box narrows and says which reason it found nothing, **Revalidate all** asks for a sweep, a reservation shows on its listing with Confirm and Cancel (Reserved… only on active and pending ones), a listing's sales counted by stage in their colours, Events still works, a hand-made event's card and menu, Delete refused with Archive, Add → Request listing only events with a site, and **New event** (what is missing, the title built, a venue found by city, a taken slot and a taken viagogo link refused as you type, what is sent) |
 | `node tests/browser/viagogo-sales.mjs` | the sales page in Chrome against a stand-in of `/sales/getSales`: the full scan, no buyer data leaving the page, sales grouped by event and section, the profit and what you get, a buy price typed on a section, each sale's stage and each event's count of them, and Scan new sales stopping at what is already saved |
 | `node tests/browser/viagogo-lastsale.mjs` | a sell page in Chrome: the "just sold" toast read and saved, the price split per ticket, the same toast again skipped and a different one saved, Reload this tab staying on across reloads, and viagogo's bot page switching it off |
 | `node tests/browser/ebileta-checkout.mjs` | eBileta's confirmation page in Chrome (captured, personal data replaced): every ticket's names filled from an account, one ticket edited, the order added as a purchase with each of its tickets (sector, row, seat, price), a new buying account saved |
@@ -907,9 +1086,12 @@ PRIVACY.md                 the privacy policy the Store listing links to
 docs/
   webstore.md              the Store listing: texts, permission reasons, privacy answers, review notes
   plans/team-scans.md      the plan the team's stored scans were built from
+  plans/events-venues.md   the plan for events with no ticket site and venues (phase 1 built)
 core/
   config.js                the Supabase project URL, the publishable key, the version
   util.js                  helpers
+  events.js                events and venues: types, titles, links, local times, sections, the form's
+                           checks (the database's rules), rows (also in the app)
   rules.js                 packing scans, blocks, options, status, the one-line format
   registry.js              the site adapter contract and sector lookup
   settings.js              defaults, validation, notification types, team/user/PC scope
@@ -936,7 +1118,8 @@ bg/
   supabase.js              sign in / out, tokens, the REST calls
   remote.js                pull and push the shared data, leases, the alert fan-out
   store.js                 this PC's copy of the shared data, with serialized writes
-  events.js                events, requests, scanning, health, new-event check
+  events.js                events, requests, scanning, health, new-event check, hand-made events
+                           and venues (create, edit, delete)
   alerts.js                what changed → which alert; the double-sale alarm and the shared
                            sale alert, to you and your partners
   notify.js                desktop + ntfy delivery, quiet hours, mute, buttons
@@ -947,7 +1130,8 @@ bg/
   scandays.js              the team's stored scans: the once-an-hour gate, holds, daily records
 ui/
   app.css                  the shared look (light + dark)
-  components.js            request cards, add form, sector card, help drawer
+  components.js            request cards, add form, sector card, help drawer, the New event / Edit
+                           event form, venue picker and form
   lastsalewatch.js         one event's place in the last-sales scan (drawer tab, sell sidebar)
 popup/                     popup.html / .css / .js
 content/
@@ -965,7 +1149,8 @@ icons/
 supabase/
   schema.sql               the shared database: tables, access rules, leases, numbering, listings,
                            sales, last sales, accounts, purchases, tickets and the listings they are
-                           on, the tickets' PDF bucket, the price list, stored scans and their daily records
+                           on, the tickets' PDF bucket, the price list, stored scans and their daily records,
+                           venues and events with no ticket site
   team.example.sql         who is on the team; copy to team.sql (not in git) with the real emails
 tests/
   *.test.js                unit tests (node --test)

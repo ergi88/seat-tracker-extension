@@ -47,7 +47,20 @@ const STUB = `(() => {
     const ev = { key: 'ebileta-ks:1215', num: 1, site: 'ebileta-ks', siteLabel: 'eBileta Kosovo', siteId: '1215',
       title: 'Kosova - Austria - October 4, 2026, 6:00 PM - FADIL VOKRRI STADIUM', date: '', archived: false, open: 1, total: 1, teamOpen: 1, teamTotal: 1,
       otherOwners: [], worst: 'OK', cats: {}, currency: 'EUR', autoMin: null, autoEvery: 5, lastScanAt: Date.now() - 60000,
-      lastScanBy: 'this PC', scanner: '', health: null, url: '', viagogo: null, sectors: [sec('444', 'J2'), sec('445', 'E106')] };
+      lastScanBy: 'this PC', scanner: '', health: null, url: '', viagogo: null, hasSite: true, kind: 'other', status: 'scheduled', links: [], sectors: [sec('444', 'J2'), sec('445', 'E106')],
+      /* phase 3: a hand-made event it looks like (the worker's lookAlikes), until Keep apart */
+      twins: window.__apart ? [] : [{ key: 'ev:e1', num: 2, title: 'Albania vs Serbia', why: 'day', text: 'Is #1 Kosova - Austria (eBileta Kosovo) the same event as #2 Albania vs Serbia? Same venue and day.' }] };
+    /* an event made with New event: no ticket site, so no requests (core/events.js) */
+    const venue = { id: 'air-albania', name: 'Air Albania Stadium', city: 'Tirana', country: 'AL', tz: 'Europe/Tirane', kind: 'stadium',
+      aliases: ['AIR ALBANIA STADIUM'], sections: [{ code: 'N101', name: 'North lower' }], events: 1 };
+    const hand = { key: 'ev:e1', num: 2, site: null, siteLabel: 'Football', siteId: null, hasSite: false, kind: 'football', kindLabel: 'Football',
+      details: { home: 'Albania', away: 'Serbia' }, titleAuto: true, title: 'Albania vs Serbia', date: '25.03.2027 20:45', archived: false,
+      open: 0, total: 0, teamOpen: 0, teamTotal: 0, otherOwners: [], worst: null, cats: {}, currency: '', autoMin: null, autoEvery: 0,
+      lastScanAt: 0, lastScanBy: '', scanner: '', health: null, url: 'https://fshf.org/bileta', viagogo: null,
+      sectors: [{ id: 'N101', code: 'N101', name: 'North lower', meta: {}, hint: '', summary: null, url: null }],
+      status: 'scheduled', venueId: 'air-albania', venue, startsOn: '2027-03-25', startsTime: '20:45', tba: false,
+      whenText: 'Thu 25 Mar 2027 · 20:45', over: false, links: [{ market: 'viagogo', id: '159000001', url: '', href: 'https://www.viagogo.com/E-159000001' }],
+      ticketUrl: 'https://fshf.org/bileta', faceCurrency: 'EUR', notes: '', warnings: ['No StubHub link.'] };
     const req = { id: 'r7', num: 7, eventKey: ev.key, sec: '445', code: 'E106', qty: 6, listing: '13988951528', done: false,
       cats: [], client: '', eval: { status: 'OK', options: 12 }, free: 331, buy: null, teamPrices: [], muffled: false,
       listingTrack: 'auto', sectorName: 'TRIBUNA E106', priceTag: '', line: '', scanNote: '', pendingGone: false,
@@ -84,7 +97,7 @@ const STUB = `(() => {
       sites: SK.siteList().map(x => ({ id: x.id, label: x.label, can: x.can, pages: x.pages, badges: x.badges, pushSelectors: x.pushSelectors })),
       notifyTypes: SK.settings.NOTIFY_TYPES, meta: {}, pushLog: [], legacy: false,
       /* three requests in the event, minus the ones deleted */
-      events: [ev], requests: [req, Object.assign({}, req, { id: 'r8', num: 8, code: 'J2', sec: '444', listing: '', listingUrl: null }),
+      events: [ev, hand], venues: [venue], requests: [req, Object.assign({}, req, { id: 'r8', num: 8, code: 'J2', sec: '444', listing: '', listingUrl: null }),
         Object.assign({}, req, { id: 'r9', num: 9, listing: '', listingUrl: null })].filter(r => !(window.__deleted || []).includes(r.id)),
       scans: {}, catalog: [], listings, teamPrices: [],
       devices: [{ id: 'pc1', name: 'This PC', owner: 'Sam Rivers', lastSeen: Date.now(), online: true, thisPc: true }],
@@ -114,7 +127,23 @@ const STUB = `(() => {
         (window.__log = window.__log || []).push(JSON.parse(JSON.stringify(msg)));
         if (msg.type === 'deleteRequests') window.__deleted = (window.__deleted || []).concat(msg.ids);
         window.__sent = (window.__sent || []).concat([JSON.parse(JSON.stringify(msg))]);
-        setTimeout(() => cb({ ok: true, data: msg.type === 'state' ? window.__state() : msg.type === 'deleteDevices' ? { removed: msg.ids.length } : null }), 10);
+        const answers = {
+          /* phase 2: a viagogo event something already carries asks first (plan 2.7) */
+          createEvent: () => (msg.fields && msg.fields.viagogo.includes('161780042') && !msg.confirmed
+            ? { confirm: { total: 2 }, text: 'Moving onto the new event Shqiperi - Serbia: your 1 listing; 1 last sale.' }
+            : { event: { key: 'ev:new', num: 3, title: 'Albania vs Kosovo' }, warnings: ['No StubHub link.'], moved: msg.confirmed ? { total: 2 } : null }),
+          forgetEvent: () => ({ deleted: false, reason: 'in_use', counts: { requests: 0, lots: 2, listings: 0, sales: 0 }, by: ['Ardit'] }),
+          /* phase 3: the question (a site event tracked before, or one loaded from its link), Merge, Back, Keep apart */
+          mergePreview: () => (msg.into
+            ? { from: msg.from, created: false, into: { key: msg.into, num: 1, title: 'Kosova - Austria', siteLabel: 'eBileta Kosovo' },
+                text: 'Make #2 Albania vs Serbia the eBileta Kosovo event Kosova - Austria? Nothing is on it yet. It keeps #2. Then it can have requests and seat scans.' }
+            : { from: msg.from, created: true, into: { key: 'ebileta:2200', num: 9, title: 'Shqiperi - Serbi', siteLabel: 'eBileta' },
+                text: "Make #2 Albania vs Serbia the eBileta event Shqiperi - Serbi? Everything on it stays with it: 2 lots (the whole team's). It keeps #2. Then it can have requests and seat scans." }),
+          mergeEvents: () => ({ merged: true, key: msg.into, num: 2, text: '#2 is now the eBileta event Shqiperi - Serbi: requests and seat scans work on it.' }),
+          mergeBack: () => ({ removed: true }),
+          keepApart: () => { window.__apart = true; return { changed: true }; }
+        };
+        setTimeout(() => cb({ ok: true, data: msg.type === 'state' ? window.__state() : msg.type === 'deleteDevices' ? { removed: msg.ids.length } : answers[msg.type] ? answers[msg.type]() : null }), 10);
       }
     },
     tabs: {
@@ -381,6 +410,152 @@ const READ = `window.__t = {
     const sentDel = await until(() => t.eval(`(() => { const m = (window.__log || []).find(x => x.type === 'deleteRequests'); return m ? m.ids.join(',') : null; })()`), 3000);
     expect(sentDel === 'r7,r8,r9' || (sentDel && sentDel.split(',').sort().join(',') === 'r7,r8,r9'), 'yes deletes all 3 in one message', sentDel);
 
+    console.log('\n== events with no ticket site (core/events.js)');
+    const handCard = await t.eval(`(() => { const e = document.querySelector('#events .event.hand'); return e ? { text: e.innerText.replace(/\\s+/g, ' ').trim(), scan: [...e.querySelectorAll('button')].some(b => b.textContent === '↻'), missing: [...e.querySelectorAll('.chip.missing')].map(x => x.textContent) } : null; })()`);
+    expect(!!handCard && /\[2\] Albania vs Serbia/.test(handCard.text) && /Football/.test(handCard.text) && /20:45/.test(handCard.text) && /Air Albania Stadium · Tirana/.test(handCard.text),
+      'a hand-made event has its own card: type, local time, venue', handCard);
+    expect(!!handCard && !handCard.scan && handCard.missing.join() === 'no StubHub link', 'no scan button, and the missing StubHub link in the warning colour', handCard);
+    const reqEvents = await t.eval(`[...document.querySelectorAll('#addForm select option')].map(o => o.value)`);
+    expect(reqEvents.includes('ebileta-ks:1215') && !reqEvents.includes('ev:e1'), 'Add → Request lists only events with a ticket site', reqEvents);
+    await t.eval(`(() => { const e = document.querySelector('#events .event:not(.hand)'); [...e.querySelectorAll('button')].find(b => b.textContent === '⋯').click(); return true; })()`);
+    await sleep(120);
+    expect(await t.eval(`[...document.querySelectorAll('#events .event:not(.hand) .event-menu button')].some(b => b.textContent === 'Edit event info')`), 'a ticket-site event\'s menu has Edit event info');
+    await t.eval(`(() => { const e = document.querySelector('#events .event.hand'); [...e.querySelectorAll('button')].find(b => b.textContent === '⋯').click(); return true; })()`);
+    await sleep(120);
+    const handMenu = await t.eval(`[...document.querySelectorAll('#events .event.hand .event-menu button')].map(b => b.textContent)`);
+    expect(handMenu.join('|') === 'Edit event|Add ticket-site link|Open ticket link ↗|Archive|Delete event', 'its menu: Edit event, Add ticket-site link, Open ticket link, Archive, Delete event', handMenu);
+    await t.eval(`(() => { window.confirm = () => true; [...document.querySelectorAll('#events .event.hand .event-menu button')].find(b => b.textContent === 'Delete event').click(); return true; })()`);
+    const refused = await until(() => t.eval(`(() => { const w = document.querySelector('#events .event.hand .event-extras .event-health'); return w ? w.innerText.replace(/\\s+/g, ' ') : null; })()`), 3000);
+    expect(!!refused && /^Can't delete: 2 lots are on it \(Ardit\)\./.test(refused) && /Archive/.test(refused), 'Delete on an event in use says what is there and offers Archive', refused);
+
+    console.log('\n== New event');
+    await t.eval('window.__t.press("#addForm .seg button", "New event")');
+    await sleep(150);
+    expect(await t.eval('!!document.querySelector("#addForm .ev-form")'), 'Add → New event opens the form');
+    const setField = (label, value) => `(() => { const l = [...document.querySelectorAll('#addForm .ev-form label, #addForm .ev-form .field')].find(x => x.firstChild && x.firstChild.textContent === ${JSON.stringify(label)}); const i = l.querySelector('input, textarea'); i.value = ${JSON.stringify(value)}; i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`;
+    const formErrors = () => t.eval(`[...document.querySelectorAll('#addForm .ev-msgs .note.err')].map(x => x.textContent)`);
+    const formWarnings = () => t.eval(`[...document.querySelectorAll('#addForm .ev-msgs .note.warn')].map(x => x.textContent)`);
+    await t.eval(`[...document.querySelectorAll('#addForm .ev-form button')].find(b => b.textContent === 'Create event').click()`);
+    const errs = await until(async () => { const l = await formErrors(); return l.length ? l : null; }, 2000);
+    expect(!!errs && errs.includes('Type the title.') && errs.includes('Pick the date.') && errs.some(x => /^Pick the venue/.test(x)), 'Create with nothing says what is missing', errs);
+    expect(!(await t.eval(`(window.__log || []).some(m => m.type === 'createEvent')`)), 'and sends nothing');
+    await t.eval(setField('Home team', 'Albania'));
+    await t.eval(setField('Away team', 'Kosovo'));
+    const built = await t.eval(`[...document.querySelectorAll('#addForm .ev-form .field')].find(x => x.firstChild.textContent === 'Title').querySelector('input').value`);
+    expect(built === 'Albania vs Kosovo', 'the title builds itself from the teams', built);
+    await t.eval(`(() => { const i = document.querySelector('#addForm .ev-venue .picker input'); i.focus(); i.value = 'tirana'; i.dispatchEvent(new Event('input')); document.querySelector('#addForm .ev-venue .picker-list li').dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); return true; })()`);
+    await sleep(120);
+    const picked = await t.eval(`(document.querySelector('#addForm .ev-venue b') || {}).textContent || ''`);
+    expect(picked === 'Air Albania Stadium · Tirana', 'a venue is found by its city and picked', picked);
+    await t.eval(setField('Date', '2027-03-25'));
+    await t.eval(setField('Time (empty: TBA)', '20:45'));
+    const clash = await formErrors();
+    expect(clash.includes('#2 Albania vs Serbia is already at this venue on that day and time.'), 'the same venue, day and time is refused as you type', clash);
+    await t.eval(setField('Time (empty: TBA)', '18:00'));
+    await t.eval(setField('viagogo links', 'https://www.viagogo.com/E-159000001'));
+    const taken = await formErrors();
+    expect(taken.includes('viagogo event 159000001 is already on #2 Albania vs Serbia.') && taken.length === 1, 'a viagogo event already on another event is refused', taken);
+    await t.eval(setField('viagogo links', 'https://www.viagogo.com/Football/E-159000777'));
+    expect((await formErrors()).length === 0 && (await formWarnings()).includes('No StubHub link.'), 'a free slot and a new link: no error, the missing StubHub link warned', { e: await formErrors(), w: await formWarnings() });
+    await t.eval(`[...document.querySelectorAll('#addForm .ev-form button')].find(b => b.textContent === 'Create event').click()`);
+    const made = await until(() => t.eval(`(window.__log || []).find(m => m.type === 'createEvent') || null`), 3000);
+    expect(!!made && made.fields.kind === 'football' && made.fields.titleAuto === true && made.fields.details.home === 'Albania' && made.fields.venueId === 'air-albania'
+      && made.fields.startsOn === '2027-03-25' && made.fields.startsTime === '18:00' && made.fields.viagogo.join() === 'https://www.viagogo.com/Football/E-159000777',
+    'Create event sends the form to the service worker', made);
+    const said = await until(() => t.eval(`(() => { const s = document.getElementById('statusbar'); return s && !s.hidden && /Created/.test(s.textContent) ? s.textContent : null; })()`), 3000);
+    expect(!!said && /Created #3 Albania vs Kosovo\. No StubHub link\./.test(said), 'and says what it made', said);
+    console.log('  screenshot:', await t.shot('popup-new-event.png'));
+    expect(t.errors.length === 0, 'nothing thrown', t.errors);
+    await t.eval('window.__t.press("#addForm .seg button", "Request")');
+
+    console.log('\n== Make this an event (phase 2: plan 2.7)');
+    await t.eval('window.__t.press("#viewswitch button", "Listings")');
+    await sleep(150);
+    const makeBtns = await t.eval(`[...document.querySelectorAll('#listings .group-head')].map(h => [h.querySelector('.group-title').textContent, [...h.querySelectorAll('button')].map(b => b.textContent).join('|')])`);
+    expect(makeBtns.some(([title, b]) => title === 'Shqiperi - Serbia' && b === 'Make this an event') && makeBtns.filter(([, b]) => b === 'Make this an event').length === 1,
+      'the listing group no event has offers Make this an event; the others do not', makeBtns);
+    await t.eval(`[...document.querySelectorAll('#listings .group-head button')].find(b => b.textContent === 'Make this an event').click()`);
+    const draftForm = await until(() => t.eval(`(() => { const f = document.querySelector('#addForm .ev-form'); if (!f) return null;
+      const field = n => [...f.querySelectorAll('label, .field')].find(x => x.firstChild && x.firstChild.textContent === n);
+      return { title: field('Title').querySelector('input').value, day: field('Date').querySelector('input').value,
+        link: field('viagogo links').querySelector('input').value }; })()`), 3000);
+    expect(!!draftForm && draftForm.title === 'Shqiperi - Serbia' && draftForm.day === '2026-11-12' && draftForm.link === '161780042',
+      'New event opens filled from the group: its name, its date, its viagogo event', draftForm);
+    await t.eval(`(() => { const i = document.querySelector('#addForm .ev-venue .picker input'); i.focus(); i.value = 'tirana'; i.dispatchEvent(new Event('input')); document.querySelector('#addForm .ev-venue .picker-list li').dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); return true; })()`);
+    await sleep(120);
+    await t.eval(`window.__log = []`);
+    await t.eval(`[...document.querySelectorAll('#addForm .ev-form button')].find(b => b.textContent === 'Create event').click()`);
+    const confirmBox = await until(() => t.eval(`(() => { const c = document.querySelector('#addForm .ev-confirm'); return c ? c.innerText.replace(/\\s+/g, ' ') : null; })()`), 3000);
+    expect(!!confirmBox && /Moving onto the new event Shqiperi - Serbia: your 1 listing; 1 last sale\./.test(confirmBox) && /Link and save/.test(confirmBox) && /Back/.test(confirmBox),
+      'Save first says what the link would move: Link and save, or Back', confirmBox);
+    await t.eval(`[...document.querySelectorAll('#addForm .ev-confirm button')].find(b => b.textContent === 'Back').click()`);
+    await sleep(120);
+    expect(await t.eval(`!document.querySelector('#addForm .ev-confirm') && [...document.querySelectorAll('#addForm .ev-form button')].some(b => b.textContent === 'Create event')`),
+      'Back: nothing saved, the form as it was');
+    await t.eval(`[...document.querySelectorAll('#addForm .ev-form button')].find(b => b.textContent === 'Create event').click()`);
+    await until(() => t.eval(`!!document.querySelector('#addForm .ev-confirm')`), 3000);
+    await t.eval(`[...document.querySelectorAll('#addForm .ev-confirm button')].find(b => b.textContent === 'Link and save').click()`);
+    const linked = await until(() => t.eval(`(() => { const s = document.getElementById('statusbar'); return s && !s.hidden && /moved onto it/.test(s.textContent) ? s.textContent : null; })()`), 3000);
+    const sentMake = await t.eval(`(window.__log || []).filter(m => m.type === 'createEvent')`);
+    expect(!!linked && /Created #3 .*\. 2 items moved onto it\./.test(linked) && sentMake.length === 3 && sentMake[2].confirmed === true && sentMake[0].confirmed === false,
+      'Link and save sends it again, confirmed, and says what moved', { linked, sentMake: sentMake.map(m => m.confirmed) });
+    expect(t.errors.length === 0, 'nothing thrown', t.errors);
+    await t.eval('window.__t.press("#addForm .seg button", "Request")');
+    await t.eval('window.__t.press("#viewswitch button", "Events")');
+
+    console.log('\n== a ticket site on a hand-made event (phase 3: plan 2.8)');
+    const pairs = await t.eval(`(() => { const b = document.querySelector('#events .merge-pairs'); return b ? { text: b.innerText.replace(/\\s+/g, ' ').trim(), buttons: [...b.querySelectorAll('button')].map(x => x.textContent) } : null; })()`);
+    expect(!!pairs && /^Same event\? Is #1 Kosova - Austria \(eBileta Kosovo\) the same event as #2 Albania vs Serbia\? Same venue and day\./.test(pairs.text) && pairs.buttons.join('|') === 'Merge…|Keep apart',
+      'a site event that looks like a hand-made one asks on top of the events: Merge… or Keep apart', pairs);
+    await t.eval(`window.__log = []`);
+    await t.eval(`[...document.querySelectorAll('#events .merge-pairs button')].find(b => b.textContent === 'Merge…').click()`);
+    const pairAsk = await until(() => t.eval(`(() => { const c = document.querySelector('#events .merge-pairs .merge-confirm'); return c ? c.innerText.replace(/\\s+/g, ' ').trim() : null; })()`), 3000);
+    const prev = await t.eval(`(window.__log || []).filter(m => m.type === 'mergePreview')`);
+    expect(!!pairAsk && /^Make #2 Albania vs Serbia the eBileta Kosovo event Kosova - Austria\?/.test(pairAsk) && /Merge/.test(pairAsk) && /Back/.test(pairAsk)
+      && prev.length === 1 && prev[0].from === 'ev:e1' && prev[0].into === 'ebileta-ks:1215' && !prev[0].url,
+      'Merge… first shows what the merge would do (the database\'s dry run): Merge or Back', { pairAsk, prev });
+    await t.eval(`[...document.querySelectorAll('#events .merge-confirm button')].find(b => b.textContent === 'Back').click()`);
+    await sleep(150);
+    expect(await t.eval(`!document.querySelector('#events .merge-confirm') && (window.__log || []).every(m => m.type !== 'mergeBack' && m.type !== 'mergeEvents')`),
+      'Back on a site event tracked before: nothing merged, nothing taken away');
+    await t.eval(`[...document.querySelectorAll('#events .merge-pairs button')].find(b => b.textContent === 'Keep apart').click()`);
+    const apartSent = await until(() => t.eval(`(window.__log || []).find(m => m.type === 'keepApart')`), 3000);
+    await sleep(150);
+    expect(!!apartSent && apartSent.from === 'ev:e1' && apartSent.into === 'ebileta-ks:1215' && await t.eval(`!document.querySelector('#events .merge-pairs')`),
+      'Keep apart is sent for the whole team, and the question goes', apartSent);
+
+    await t.eval(`(() => { const e = document.querySelector('#events .event.hand'); [...e.querySelectorAll('button')].find(b => b.textContent === '⋯').click(); return true; })()`);
+    await sleep(120);
+    await t.eval(`[...document.querySelectorAll('#events .event.hand .event-menu button')].find(b => b.textContent === 'Add ticket-site link').click()`);
+    await sleep(120);
+    expect(await t.eval(`!!document.querySelector('#events .event.hand .merge-link input') && !document.querySelector('#events .event.hand .event-menu')`),
+      'Add ticket-site link opens a box for the site\'s page');
+    const typeLink = `(() => { const i = document.querySelector('#events .event.hand .merge-link input'); i.value = 'https://www.ebileta.al/event/2200'; i.dispatchEvent(new Event('input')); return true; })()`;
+    await t.eval(typeLink);
+    await t.eval(`window.__log = []`);
+    await t.eval(`[...document.querySelectorAll('#events .event.hand .merge-link button')].find(b => b.textContent === 'Load').click()`);
+    const cardAsk = await until(() => t.eval(`(() => { const c = document.querySelector('#events .event.hand .merge-confirm'); return c ? c.innerText.replace(/\\s+/g, ' ').trim() : null; })()`), 3000);
+    console.log('  screenshot:', await t.shot('popup-merge.png'));
+    const prev2 = await t.eval(`(window.__log || []).filter(m => m.type === 'mergePreview')`);
+    expect(!!cardAsk && /^Make #2 Albania vs Serbia the eBileta event Shqiperi - Serbi\? Everything on it stays with it: 2 lots \(the whole team's\)\. It keeps #2\./.test(cardAsk)
+      && prev2.length === 1 && prev2[0].url === 'https://www.ebileta.al/event/2200' && prev2[0].from === 'ev:e1',
+      'Load: the PC loads the site event, then asks before anything is merged', { cardAsk, prev2 });
+    await t.eval(`[...document.querySelectorAll('#events .event.hand .merge-confirm button')].find(b => b.textContent === 'Back').click()`);
+    const backSent = await until(() => t.eval(`(window.__log || []).find(m => m.type === 'mergeBack')`), 3000);
+    await sleep(150);
+    expect(!!backSent && backSent.into === 'ebileta:2200' && backSent.created === true && await t.eval(`!!document.querySelector('#events .event.hand .merge-link input')`),
+      'Back takes away the site event loaded only for the question, and goes back to the link', backSent);
+    await t.eval(typeLink);
+    await t.eval(`[...document.querySelectorAll('#events .event.hand .merge-link button')].find(b => b.textContent === 'Load').click()`);
+    await until(() => t.eval(`!!document.querySelector('#events .event.hand .merge-confirm')`), 3000);
+    await t.eval(`[...document.querySelectorAll('#events .event.hand .merge-confirm button')].find(b => b.textContent === 'Merge').click()`);
+    const merged = await until(() => t.eval(`(() => { const s = document.getElementById('statusbar'); return s && !s.hidden && /is now the eBileta event/.test(s.textContent) ? s.textContent : null; })()`), 3000);
+    const mergeSent = await t.eval(`(window.__log || []).filter(m => m.type === 'mergeEvents')`);
+    expect(!!merged && mergeSent.length === 1 && mergeSent[0].from === 'ev:e1' && mergeSent[0].into === 'ebileta:2200'
+      && await t.eval(`!document.querySelector('#events .merge-confirm, #events .merge-link')`),
+      'Merge merges, says so, and the boxes close', { merged, mergeSent });
+    expect(t.errors.length === 0, 'nothing thrown', t.errors);
+
     console.log('\n== viagogo last sales: its own section, every event with its last and next turn');
     const lsCard = await t.eval(`[...document.querySelectorAll('#lastSales .ls-card .ls-line')].map(x => x.textContent.trim())`);
     expect(lsCard.length >= 3 && /^Scan: Running on this PC · 2 events, each every 30 min .*about 3 requests an hour.*half speed/.test(lsCard[0])
@@ -592,6 +767,9 @@ const READ = `window.__t = {
       const base = window.__state;
       window.__state = () => { const st = base();
         st.listings[0].shared = { with: ['Alex'] };
+        /* 2 of its 6 tickets are sold for Ana (background.js buildState: part, forTag) */
+        st.listings[0].part = { total: 6, ownUnits: 4, own: 4 / 6, parts: [{ who: { user: 'u-ana' }, key: 'u-ana', units: 2, frac: 2 / 6 }] };
+        st.listings[0].forTag = 'for Ana';
         st.vital = { tickets: 1, groups: [
           { key: 'sh:77', market: 'stubhub', listingName: 'StubHub listing 77', status: 'Active', where: 'Kosova - Austria · Sun 4 Oct 18:00',
             url: '', mine: true, ownerName: '', shared: true, items: [{ key: 'takeoff:t1:sh:77', ticketId: 't1', seat: 'E106 row 5 seat 1', sold: 'sold on viagogo (sale 7001)', maybe: false }] },
@@ -611,6 +789,10 @@ const READ = `window.__t = {
     await t.eval('window.__t.press("#viewswitch button", "Listings")');
     const pill = await until(() => t.eval(`(() => { const p = document.querySelector('#listings .pill.shared'); return p ? p.textContent + ' | ' + p.title : null; })()`), 3000);
     expect(!!pill && /^Shared \| Tickets shared with Alex\./.test(pill), 'a listing holding shared tickets says so', pill);
+    const forPill = await t.eval(`(() => { const p = document.querySelector('#listings .pill.for-other'); return p ? p.textContent + ' | ' + p.title : null; })()`);
+    expect(!!forPill && /^for Ana \| 2 tickets of these are sold for Ana: their money is theirs/.test(forPill), 'a listing selling tickets for Ana says so', forPill);
+    const forSums = await t.eval('[...document.querySelectorAll("#listings .group-sum")].map(n => n.innerText.replace(/\\s+/g, " "))');
+    expect(forSums.some(x => /^3 listings · 16 tickets\b/.test(x) && x.includes('+ 2 tickets for others')), 'and its group counts your tickets (18 less Ana\'s 2), hers apart', forSums);
     await t.eval(`(() => { window.__log = []; [...document.querySelectorAll('#vital .vital-grp')][1].querySelector('button.primary').click(); return true; })()`);
     const off = await until(() => t.eval(`(window.__log || []).find(x => x.type === 'takenOff') || null`), 3000);
     expect(!!off && off.listingId === 'A1' && off.ticketIds.join() === 't1', 'anyone may press Done on Alex\'s listing', off);

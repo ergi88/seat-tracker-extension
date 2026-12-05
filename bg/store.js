@@ -37,7 +37,8 @@ const EMPTY_MIRROR = {
   team: {},
   profiles: {},        // userId -> { displayName, settings, snoozeUntil }
   members: [],         // [{ userId, email }]
-  events: {},          // key -> event
+  events: {},          // key -> event (a hand-made one has no site: core/events.js)
+  venues: {},          // id -> the team's venue { name, city, country, tz, kind, capacity, aliases, mapId, sections, notes }
   requests: [],        // every member's requests
   state: {},           // requestId -> { status, options, free, pendingGone, alertLog, scanAt, version }
   scanMeta: {},        // eventKey -> sectorId -> { at, summary, by }
@@ -67,6 +68,16 @@ const EMPTY_MIRROR = {
   sharedListings: {},  // listingId -> a teammate's listing holding shared tickets (payout too)
   sharedSales: {},     // saleId -> a teammate's sale that took shared tickets (+ named, bankedAll)
   sharedReservations: {}, // id -> a teammate's reservation on a listing holding shared tickets
+  /* selling for someone (2026-12-05, core/whose.js): the money passed on, and
+   * what a teammate holds or sells for you, through the read-only held_* views
+   * (never put in the owner-only maps above either) */
+  handovers: {},       // id -> { userId (the seller), toUser | toName, givenOn, amountAll, feeAll, notes, createdBy }
+  handoverItems: [],   // [{ handoverId, ref, toKey, lek }]: what each handover covers
+  heldLots: {},        // id -> a teammate's lot holding tickets for you (no account, notes or order number)
+  heldTickets: {},     // id -> a teammate's ticket that is yours to sell for
+  heldLinks: [],       // [{ listingId, ticketId }]: their listings holding them
+  heldListings: {},    // listingId -> their listing of them (payout too)
+  heldSales: {},       // saleId -> their sale of them (+ named, bankedAll)
   sectorPrices: {},    // eventKey -> sectorId -> { amount, currency } — the team's price list, typed in the app
   lastSales: {},       // id -> a sale viagogo's "just sold" toast showed on a sell page (the team's)
   fingerprints: {}
@@ -121,6 +132,8 @@ async function ensureDevice() {
 async function model() {
   const s = await readLocal(['auth', 'authProblem', 'device', 'deviceSettings', 'mirror', 'scanCache', 'meta', 'lastAlertId']);
   const m = Object.assign(emptyMirror(), s.mirror || {});
+  /* each event gets its venue row; a hand-made one its venue's sections as sectors */
+  SK.events.withVenues(m.events, m.venues);
   const me = s.auth && s.auth.user ? s.auth.user : null;
   const cache = new Map();
   const settingsFor = uid => {

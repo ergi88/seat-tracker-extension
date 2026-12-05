@@ -93,6 +93,7 @@ const Commands = (() => {
     if (args.event !== undefined) {
       const key = eventByNumber(m, args.event);
       if (!key) throw new CmdError(`There is no event ${args.event}. Send "events" for the numbers.`);
+      if (purpose !== 'get' && !m.events[key].site) throw new CmdError(`${eventTag(m, key)} has no ticket site: nothing to scan or request there.`);
       return key;
     }
     if (args.eid !== undefined) {
@@ -107,10 +108,10 @@ const Commands = (() => {
       const ev = await registerEvent(hit[0].id, eid, { title: c.title, date: c.date, venue: c.venue });
       return ev.key;
     }
-    const withOpen = [...new Set(openRequests(m, null, uid).map(r => r.eventKey))].filter(k => m.events[k]);
+    const withOpen = [...new Set(openRequests(m, null, uid).map(r => r.eventKey))].filter(k => m.events[k] && m.events[k].site);
     if (withOpen.length === 1) return withOpen[0];
     const archived = new Set(m.settingsFor(uid).archivedEvents);
-    const active = Object.keys(m.events).filter(k => !archived.has(k));
+    const active = Object.keys(m.events).filter(k => !archived.has(k) && m.events[k].site);
     if (!withOpen.length && active.length === 1) return active[0];
     const choose = withOpen.length ? withOpen : active;
     if (!choose.length) throw new CmdError('No events yet. Track one on its page first, or: add site=ebileta eid=2154 sec=… qty=…');
@@ -249,7 +250,8 @@ const Commands = (() => {
           const ev = m.events[k];
           const open = openRequests(m, k, c.uid).length;
           const every = autoMinutesOf(ev, m.team);
-          return `${eventTag(m, k)}${ev.date ? ' · ' + ev.date : ''} · ${SK.site(ev.site).label}${open ? ` · ${U.plural(open, 'request')} · auto ${every ? every + ' min' : 'off'}` : ''}${archived.has(k) ? ' · archived' : ''}`;
+          const where = ev.site ? (SK.site(ev.site) || {}).label || ev.site : SK.events.kindLabel(ev.kind);
+          return `${eventTag(m, k)}${ev.date ? ' · ' + ev.date : ''} · ${where}${open ? ` · ${U.plural(open, 'request')} · auto ${every ? every + ' min' : 'off'}` : ''}${archived.has(k) ? ' · archived' : ''}`;
         });
       for (const site of SK.siteList()) {
         const cat = m.catalog[site.id] || {};
@@ -448,6 +450,7 @@ const Commands = (() => {
         if (!key) return fail(`There is no event ${c.args.event}. Send "events" for the numbers.`);
         const tag = eventTag(m, key);
         const res = await forgetEvent(key);
+        if (res && res.deleted === false) return fail(res.reason === 'gone' ? 'That event is already gone.' : SK.events.inUseText(res));
         return { title: 'Event deleted', message: tag + (res.removedRequests ? `\n(${U.plural(res.removedRequests, 'done request')} removed with it)` : ''), tags: ['wastebasket'] };
       }
       const r = requestByNumber(m, c.args.req, c.uid);

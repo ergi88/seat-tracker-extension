@@ -393,3 +393,28 @@ test('requestsPerHour', () => {
   assert.equal(L.requestsPerHour([{ vgEventId: '1' }, { vgEventId: '2', every: 60 }], 30), 3);
   assert.equal(L.requestsPerHour(Array.from({ length: 200 }, (_, i) => ({ vgEventId: String(i) })), 15), 60, 'never more than the gap allows');
 });
+
+test('scanPlan: every viagogo event an upcoming event links joins, with no listing and no 14-day window', () => {
+  require('../core/events.js');
+  const now = Date.UTC(2026, 10, 5, 12);
+  const ev = (key, over) => Object.assign({ key, title: key, site: null, status: 'scheduled', startsOn: '2026-11-20', startsTime: '20:45', venue: { tz: 'Europe/Tirane' }, links: [] }, over);
+  const src = {
+    listings: [{ vgEventId: '161613530', title: 'Albania vs Finland', when: 'Sat 14 Nov', seenAt: now }],
+    events: {
+      a: ev('ev:a', { title: 'Albania vs Finland', links: [{ market: 'viagogo', id: '161613530' }, { market: 'stubhub', id: '9' }] }),
+      b: ev('ev:b', { title: 'Kosovo vs Sweden', links: [{ market: 'viagogo', id: '161600003' }, { market: 'viagogo', id: '161600004' }] }),
+      c: ev('ev:c', { status: 'cancelled', links: [{ market: 'viagogo', id: '161600005' }] }),
+      d: ev('ev:d', { startsOn: '2026-11-01', links: [{ market: 'viagogo', id: '161600006' }] }),
+      e: ev('ev:e', { links: [{ market: 'viagogo', id: '161600007' }] }),
+      f: { key: 'ebileta:1', title: 'Old site event', date: 'Sht 26 sht 2026 20:45', links: [{ market: 'viagogo', id: '161600008' }] }
+    },
+    watch: { '161600007': { mode: 'off' } }
+  };
+  const plan = L.scanPlan(src, now);
+  assert.deepEqual(plan.on.map(x => [x.vgEventId, x.source, x.eventKey]).sort(),
+    [['161600003', 'event', 'ev:b'], ['161600004', 'event', 'ev:b'], ['161613530', 'yours', 'ev:a']], 'cancelled, over and left out are not scanned');
+  assert.deepEqual(plan.off.map(x => [x.vgEventId, x.source]), [['161600007', 'event']], '"Leave out" still leaves one out');
+  assert.equal(plan.on.find(x => x.vgEventId === '161600003').title, 'Kosovo vs Sweden');
+  assert.ok(plan.on.find(x => x.vgEventId === '161600003').when.includes('20:45'));
+  assert.equal(L.SOURCE_TEXT.event, 'an event links it');
+});

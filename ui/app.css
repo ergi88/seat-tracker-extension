@@ -347,6 +347,8 @@
 .sk-app .sl-sales .sg { grid-column: 2 / -1; grid-row: 4; color: var(--ink); font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sk-app .sl-sales .pill { grid-column: 1 / -1; justify-self: start; }
 .sk-app .sl-sales li.unpaid .sp { color: var(--low); }
+/* a sale all someone else's (sold for them, core/whose.js): its money is not yours */
+.sk-app .sl-sales li.others .sp, .sk-app .sl-sales li.others .sr, .sk-app .sl-sales li.others .sg { color: var(--muted); font-weight: 400; }
 .sk-app .sl-buy { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin: 5px 0 2px; font-size: 11.5px; }
 .sk-app .sl-buy input { width: 84px; }
 .sk-app .sl-buy select { width: auto; }
@@ -559,5 +561,25 @@
 .sk-app .pill.market-sh { color: #fff; background: #3f1dcb; }
 /* a listing holding tickets shared with teammates (background.js buildState: shared) */
 .sk-app .pill.shared { color: #fff; background: #0f766e; }
+/* a listing or sale holding tickets sold for someone else (background.js buildState: forTag) */
+.sk-app .pill.for-other { color: #fff; background: #9a3412; }
+.sk-app .money-others { color: var(--muted); }
 .sk-app .shform { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .sk-app .shtick { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; }
+
+/* events and venues (ui/components.js eventForm, venueForm, linkChips) */
+.sk-app .ev-links { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
+.sk-app .chip.missing { color: var(--low); background: var(--lowbg); font-weight: 500; }
+.sk-app .ev-form .row, .sk-app .venue-form .row { display: flex; gap: 6px; align-items: center; }
+.sk-app .ev-form .row > input { flex: 1; min-width: 0; }
+.sk-app .ev-linklist { display: grid; gap: 4px; justify-items: start; }
+.sk-app .ev-linklist .row { width: 100%; }
+.sk-app .ev-venue { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; }
+.sk-app .ev-venue > .picker { flex: 1; min-width: 0; }
+.sk-app .venue-form { border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; flex: 1; }
+.sk-app .ev-msgs .note { margin: 2px 0; }
+.sk-app .ev-confirm { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
+.sk-app .ev-confirm > .note { flex-basis: 100%; margin: 0; }
+.sk-app .note.warn { color: var(--low); }
+.sk-app .picker-list li.new .code { color: var(--accent); }
+.sk-app .ev-form textarea, .sk-app .venue-form textarea { width: 100%; resize: vertical; }

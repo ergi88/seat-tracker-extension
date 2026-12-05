@@ -2,7 +2,15 @@
  * with a stand-in for Supabase's auth schema, then checks who can see and
  * change what — membership, numbering, leases, "alert once", commands handled
  * once, listings kept private, the team's viagogo scans and their daily
- * records, and that the file is safe to run again.
+ * records, venues and events with no ticket site (2026-12-04: check_venue,
+ * check_event, the slot and link rules, delete_event, the purchases key that
+ * restricts; phase 2: the viagogo links filled in once, link_event_items, a
+ * scan stored to the event that links it; phase 3: merge_into_site_event),
+ * selling for someone else (2026-12-05: the marks and check_for, the held_*
+ * views, banked() for the teammate, save_handover / drop_handover, the lock;
+ * phase 2, transfer: offer / cancel / decline / accept_transfer, the whole lot
+ * and part of one, the refusals, the PDFs the new owner may move, file_in_use),
+ * and that the file is safe to run again.
  *
  *   npm install --prefix ~/.cache/seat-tracker-tests @electric-sql/pglite   (once)
  *   node tests/db/schema.test.mjs
@@ -108,7 +116,8 @@ ok(/permission denied/.test(await fails(A, `insert into public.members (user_id)
 console.log('\n== numbering');
 await as(A, `insert into public.events (key, site, site_id) values ('efinity:32286', 'efinity', '32286')`);
 ok((await as(A, `select num from public.events where key = 'efinity:32286'`)).rows[0].num === 2, 'events get [1], [2]');
-await as(A, `delete from public.events where key = 'efinity:32286'`);
+ok((await as(A, `delete from public.events where key = 'efinity:32286' returning 1`)).rows.length === 0, 'nobody deletes an event straight (delete_event is the way)');
+ok((await as(A, `select public.delete_event('efinity:32286') d`)).rows[0].d.deleted === true, 'delete_event deletes an event nothing is on');
 await as(B, `insert into public.events (key, site, site_id) values ('efinity:32286', 'efinity', '32286')`);
 ok((await as(A, `select num from public.events where key = 'efinity:32286'`)).rows[0].num === 2, 'an event tracked again gets its old number back');
 const addReq = (who, id, user) => as(who, `insert into public.requests (id, user_id, event_key, sec, qty) values ($1, $2, 'ebileta:2153', '1637', 4) returning num`, [id, user]);
@@ -198,7 +207,8 @@ console.log('\n== tickets: one per PDF page, their owner\'s alone');
 const err = p => p.then(() => '', e => e.message);
 /* a lot that was there before tickets came is frozen, once */
 await as(A, `insert into public.buy_accounts (id, user_id, email) values ('acc9', $1, 'tickets@example.com')`, [A]);
-await db.exec('alter table public.purchases drop column frozen');
+/* (a database that old had no held_lots view either: it reads frozen) */
+await db.exec('drop view if exists public.held_lots; alter table public.purchases drop column frozen');
 await as(A, `insert into public.purchases (id, user_id, account_id, event_key, qty) values ('pold', $1, 'acc9', 'ebileta:2153', 2)`, [A]);
 await db.exec(SCHEMA);
 await as(A, `insert into public.purchases (id, user_id, account_id, event_key, qty, price) values ('pt1', $1, 'acc9', 'ebileta:2153', 4, 2575)`, [A]);
@@ -824,10 +834,522 @@ ok(!(await isMember('seat-tracker-extension/x')), 'a version it cannot read coun
 await db.query('update public.team_settings set data = $1::jsonb where id = 1', [JSON.stringify(teamBefore)]);
 ok(await isMember(OLD), 'the link taken back: every PC counts again');
 
+console.log('\n== venues (2026-12-04)');
+const seeded = (await db.query(`select id, name, city, country, tz, kind, map_id, aliases, sections from public.venues order by id`)).rows;
+const DRAWN = ['air-albania', 'cch-hamburg', 'istanbul-congress-center', 'kongreseve', 'mitsubishi-electric-halle', 'senidah-arena'];
+ok(DRAWN.every(id => seeded.some(v => v.id === id)), 'the six drawn venues are in the table', seeded.map(v => v.id));
+const airV = seeded.find(v => v.id === 'air-albania') || {};
+ok(airV.sections && airV.sections.length === 60 && airV.map_id === 'air-albania' && airV.tz === 'Europe/Tirane' && airV.city === 'Tirana'
+  && airV.aliases.includes('Air Albania') && airV.sections.some(x => x.code === 'SKYBOX'), 'with their sections (off-map sectors too), drawing, city, time zone and other spellings', airV.sections && airV.sections.length);
+const senV = seeded.find(v => v.id === 'senidah-arena') || {};
+ok(senV.name === 'Senidah arena' && senV.tz === 'Europe/Belgrade' && senV.aliases.includes('Štark Arena'), 'Belgrade keeps the drawing\'s name, Štark Arena as another spelling', senV);
+const cchV = seeded.find(v => v.id === 'cch-hamburg') || {};
+ok(cchV.map_id === 'cch-hamburg' && cchV.city === 'Hamburg' && cchV.tz === 'Europe/Berlin' && cchV.sections && cchV.sections.length === 11
+  && cchV.sections.some(x => x.code === 'Seitenrang Links'), 'Hamburg: both floors\' 11 sections, in Berlin time', cchV);
+ok((await as(B, 'select count(*)::int n from public.venues')).rows[0].n === seeded.length
+  && (await as(X, 'select count(*)::int n from public.venues')).rows[0].n === 0, 'the team reads the venues; a stranger reads none');
+await as(A, `insert into public.venues (id, name, city, country, sections, aliases) values ('v1', '  Arena Kombetare ', 'Tirana', 'al',
+  '[{"code":"A1"}, "A2", {"code":" B ", "name": "Lower"}]', array['', 'Kombetare', 'KOMBETARE'])`);
+const v1 = (await as(B, `select * from public.venues where id = 'v1'`)).rows[0];
+ok(v1.name === 'Arena Kombetare' && v1.country === 'AL' && v1.tz === 'Europe/Tirane' && v1.kind === 'other'
+  && JSON.stringify(v1.sections) === '[{"code":"A1","name":""},{"code":"A2","name":""},{"code":"B","name":"Lower"}]'
+  && JSON.stringify(v1.aliases) === '["Kombetare"]', 'a new venue is tidied: name trimmed, country upper case, default time zone, sections as { code, name }, other spellings once each', v1);
+ok(/venue_taken: Arena Kombetare in Tirana/.test(await fails(B, `insert into public.venues (id, name, city) values ('v2', 'arena kombetare', 'TIRANA')`)), 'the same name in the same city is refused, in words');
+ok(await fails(B, `insert into public.venues (id, name, city) values ('v2', 'Arena Kombetare', 'Durres')`) === '', 'the same name in another city is another venue');
+const badVenue = async (cols, vals) => fails(A, `insert into public.venues (id, ${cols}) values ('vx', ${vals})`);
+ok(/bad_venue: .*name/.test(await badVenue('name', `'  '`)), 'a venue needs a name');
+ok(/bad_venue: Mars\/Olympus is not a time zone/.test(await badVenue('name, tz', `'X', 'Mars/Olympus'`)), 'an unknown time zone is refused');
+ok(/bad_venue: unknown venue type/.test(await badVenue('name, kind', `'X', 'pitch'`)), 'an unknown venue type is refused');
+ok(/bad_venue: the capacity/.test(await badVenue('name, capacity', `'X', 0`)), 'a capacity of 0 is refused');
+ok(/bad_venue: section a 1 is there twice/.test(await badVenue('name, sections', `'X', '[{"code":"A1"},{"code":"a 1"}]'`)), 'two sections that fold the same are refused');
+ok(/bad_venue: every section needs a code/.test(await badVenue('name, sections', `'X', '[{"code":"  ","name":"Lower"}]'`)), 'a section needs a code');
+ok(/bad_venue: the country/.test(await badVenue('name, country', `'X', 'Albania'`)), 'the country is a two-letter code');
+
+console.log('\n== events with no ticket site (2026-12-04)');
+const CASTS = { details: '::jsonb', links: '::jsonb', starts_on: '::date', starts_time: '::time', extra: '::jsonb' };
+const addEvent = (who, ev) => {
+  const cols = Object.keys(ev);
+  return as(who, `insert into public.events (${cols.join(', ')}) values (${cols.map((c, i) => `$${i + 1}${CASTS[c] || ''}`).join(', ')}) returning *`,
+    cols.map(c => (ev[c] !== null && typeof ev[c] === 'object' ? JSON.stringify(ev[c]) : ev[c])));
+};
+const addFails = async (who, ev) => { try { await addEvent(who, ev); return ''; } catch (e) { return e.message; } };
+const game = (key, extra) => Object.assign({ key, title: 'Albania vs Serbia', venue_id: 'air-albania', starts_on: '2027-03-25', starts_time: '20:45', kind: 'football' }, extra);
+const ev1 = (await addEvent(A, game('ev:1', {
+  details: { home: 'Albania', away: 'Serbia', artist: 'not a football field', competition: '  ' },
+  links: [{ url: 'https://www.viagogo.com/Sports-Tickets/Albania-vs-Serbia/E-161600001' },
+          { market: 'stubhub', url: 'https://www.stubhub.com/albania-tickets/event/155555/' },
+          { market: 'viagogo', id: '161600001' }]
+}))).rows[0];
+ok(ev1.site === null && ev1.site_id === null && ev1.num > 0 && ev1.status === 'scheduled', 'anyone on the team makes an event with no ticket site; it gets its #number', { num: ev1.num, site: ev1.site });
+ok(JSON.stringify(ev1.details) === '{"away":"Serbia","home":"Albania"}', 'the details keep only the type\'s own fields, filled ones', ev1.details);
+ok(ev1.links.length === 2 && ev1.links[0].market === 'viagogo' && ev1.links[0].id === '161600001' && ev1.links[0].url.endsWith('/E-161600001')
+  && ev1.links[1].market === 'stubhub' && ev1.links[1].id === '155555', 'links: the market and number read from the address, the same viagogo event once', ev1.links);
+ok(/bad_event: .*title/.test(await addFails(A, game('ev:x', { title: ' ' }))), 'a hand-made event needs a title');
+ok(/bad_event: .*date/.test(await addFails(A, game('ev:x', { starts_on: null }))), 'and a date');
+ok(/bad_event: .*venue/.test(await addFails(A, game('ev:x', { venue_id: null }))), 'and a venue');
+ok(/bad_event: unknown event type/.test(await addFails(A, game('ev:x', { kind: 'chess' }))), 'an unknown type is refused');
+ok(/bad_event: unknown status/.test(await addFails(A, game('ev:x', { status: 'maybe' }))), 'an unknown status is refused');
+ok(/events_site_pair|bad_event/.test(await addFails(A, { key: 'ebileta:9', site: 'ebileta', title: 'X' })), 'a ticket site needs its event number');
+ok(/bad_link: only viagogo and StubHub/.test(await addFails(A, game('ev:x', { starts_on: '2027-01-01', links: [{ url: 'https://www.ticketmaster.com/event/123456' }] }))), 'a link that is not viagogo or StubHub is refused');
+ok(/bad_link: .*https/.test(await addFails(A, game('ev:x', { starts_on: '2027-01-01', links: [{ url: 'http://www.viagogo.com/E-1234567' }] }))), 'a link must be https');
+ok(/bad_link: no viagogo event number/.test(await addFails(A, game('ev:x', { starts_on: '2027-01-01', links: [{ url: 'https://www.viagogo.com/Concert-Tickets' }] }))), 'a viagogo link needs its event number');
+ok(/bad_link: .*is not a viagogo page/.test(await addFails(A, game('ev:x', { starts_on: '2027-01-01', links: [{ market: 'viagogo', url: 'https://viagogo.evil.com/E-1234567' }] }))), 'a look-alike host is refused');
+const taken = await addFails(B, game('ev:2', { venue_id: 'kongreseve', links: [{ market: 'viagogo', id: '161600001' }] }));
+ok(new RegExp(`link_taken: viagogo event 161600001 is already on #${ev1.num} Albania vs Serbia`).test(taken), 'a viagogo event already on another event is refused, naming it', taken);
+ok(/link_taken: StubHub event 155555/.test(await addFails(B, game('ev:2', { venue_id: 'kongreseve', links: [{ url: 'https://www.stubhub.de/event/155555' }] }))), 'so is a StubHub event with its number');
+const slot = await addFails(B, game('ev:3', { title: 'Albania vs Andorra' }));
+ok(new RegExp(`slot_taken: #${ev1.num} Albania vs Serbia is already at this venue on that day and time`).test(slot), 'a second event at the same venue, day and time is refused, naming the first', slot);
+ok(await addFails(B, game('ev:3', { title: 'Albania U21 vs Serbia U21', starts_time: '17:00' })) === '', 'another time that day is fine');
+ok(await addFails(B, game('ev:4', { title: 'Kosovo vs Sweden', venue_id: 'kongreseve' })) === '', 'and so is the same time at another venue');
+await addEvent(A, { key: 'ev:5', title: 'Max Amini', venue_id: 'kongreseve', starts_on: '2027-04-01', kind: 'theatre' });
+const tba = await addFails(B, { key: 'ev:6', title: 'Jerry Seinfeld', venue_id: 'kongreseve', starts_on: '2027-04-01', kind: 'theatre' });
+ok(/slot_taken: .*Max Amini.*no time set/.test(tba), 'two events at one venue on one day, both with no time, are the same slot', tba);
+ok(await addFails(B, { key: 'ev:6', title: 'Jerry Seinfeld', venue_id: 'kongreseve', starts_on: '2027-04-01', starts_time: '21:00', kind: 'theatre' }) === '', 'giving one of them a time saves it');
+ok(await addFails(B, game('ev:7', { title: 'Albania vs Serbia (old date)', status: 'cancelled' })) === '', 'a cancelled event does not take its slot');
+ok(/slot_taken/.test(await fails(B, `update public.events set status = 'scheduled' where key = 'ev:7'`)), 'putting it back on is refused while the slot is taken');
+ok((await as(B, `update public.events set notes = ' Gates open 19:00 ', status = 'postponed' where key = 'ev:1' returning notes`)).rows[0].notes === 'Gates open 19:00', 'anyone on the team edits any event');
+ok((await as(B, `update public.events set details = '{"artist":"x"}', kind = 'concert' where key = 'ev:1' returning details`)).rows[0].details.artist === 'x', 'a new type takes its own fields');
+await as(B, `update public.events set details = '{"home":"Albania","away":"Serbia"}', kind = 'football', status = 'scheduled' where key = 'ev:1'`);
+ok(/no_site: this event has no ticket site to scan/.test(await fails(A, `insert into public.requests (id, user_id, event_key, sec) values ('rq-ev', $1, 'ev:1', 'E106')`, [A])), 'no request on an event with no ticket site');
+ok(/no_site/.test(await fails(A, `update public.requests set event_key = 'ev:1' where id = 'ra1'`)), 'nor moved onto one');
+ok((await as(A, 'select public.sync_status() s')).rows[0].s.venues.endsWith(`|${seeded.length + 2}`), 'sync status tells the PCs and the app when venues change');
+
+console.log('\n== deleting events and venues');
+await db.query(`insert into public.profiles (user_id, display_name) values ($1, 'Ergi'), ($2, 'Aldo') on conflict (user_id) do update set display_name = excluded.display_name`, [A, B]);
+await as(B, `insert into public.buy_accounts (id, user_id, email) values ('acc-ev', $1, 'aldo.buys@example.com')`, [B]);
+await as(B, `insert into public.purchases (id, user_id, account_id, event_key, qty, price, currency, section, bought_from) values ('p-ev', $1, 'acc-ev', 'ev:1', 2, 80, 'EUR', 'E106', 'ticketmaster')`, [B]);
+ok((await as(B, `select bought_from from public.purchases where id = 'p-ev'`)).rows[0].bought_from === 'ticketmaster', 'a lot says where it was bought ("Bought on")');
+ok(/purchases_bought_from_len/.test(await fails(B, `update public.purchases set bought_from = repeat('x', 61) where id = 'p-ev'`)), '60 characters at most');
+const inUse = (await as(A, `select public.delete_event('ev:1') d`)).rows[0].d;
+ok(inUse.deleted === false && inUse.reason === 'in_use' && inUse.counts.lots === 1 && inUse.counts.requests === 0 && JSON.stringify(inUse.by) === '["Aldo"]',
+  'a teammate\'s lot keeps the event: delete_event says what is there and whose (it sees past their privacy only to count)', inUse);
+ok(/purchases_event_key_fkey/.test(await db.query(`delete from public.events where key = 'ev:1'`).then(() => '', e => e.message)), 'even a straight delete cannot take lots with it');
+ok((await as(A, `select public.delete_event('ev:5') d`)).rows[0].d.deleted === true && (await as(A, `select public.delete_event('ev:5') d`)).rows[0].d.reason === 'gone',
+  'an event nothing is on is deleted; asked again, it is gone');
+ok(/not_member/.test(await fails(X, `select public.delete_event('ev:4')`)), 'a stranger cannot delete events');
+ok(/events_venue_id_fkey|foreign key/.test(await fails(A, `delete from public.venues where id = 'kongreseve'`)), 'a venue an event uses cannot be deleted');
+ok((await as(A, `delete from public.venues where id = 'v2' returning 1`)).rows.length === 1, 'one nothing uses can');
+
+console.log('\n== viagogo links pair exactly (phase 2)');
+/* existing events get the viagogo events their items are on, once */
+await addEvent(A, { key: 'posttick:7001', site: 'posttick', site_id: '7001', title: 'Show Seven' });
+await addEvent(A, { key: 'posttick:7002', site: 'posttick', site_id: '7002', title: 'Show Eight' });
+const vgLst = (id, user, ev, vg) => as(user, `insert into public.listings (listing_id, user_id, event_key, vg_event_id, tickets, status) values ($1, $2, $3, $4, 2, 'Active')`, [id, user, ev, vg]);
+const vgSale = (id, user, ev, vg, listing = null) => as(user, `insert into public.sales (sale_id, user_id, event_key, vg_event_id, listing_id, tickets) values ($1, $2, $3, $4, $5, 1)`, [id, user, ev, vg, listing]);
+const vgLast = (key, vg, ev, sector = null) => db.query(`insert into public.vg_last_sales (vg_key, vg_event_id, event_key, tickets, price, sector_id) values ($1, $2, $3, 2, 90, $4)`, [key, vg, ev, sector]);
+const vgScan = (vg, ev) => db.query(`insert into public.vg_scans (user_id, vg_event_id, event_key, scanned_at, rows) values ($1, $2, $3, now() - interval '3 hours', '[]')`, [A, vg, ev]);
+await vgLst('L7001a', A, 'posttick:7001', '170000001');
+await vgSale('S7001b', B, 'posttick:7001', '170000001');
+await vgLast('k7', '170000002', 'posttick:7001');
+await vgLst('L7001c', A, 'posttick:7001', '170000003');
+await vgSale('S7002', B, 'posttick:7002', '170000003');
+await vgScan('170000004', 'posttick:7002');
+await db.exec(SCHEMA);
+const lk = Object.fromEntries((await db.query(`select key, links from public.events where key like 'posttick:700%'`)).rows.map(r => [r.key, r.links]));
+ok(JSON.stringify(lk['posttick:7001'].map(l => l.id)) === '["170000001","170000002"]' && lk['posttick:7001'].every(l => l.market === 'viagogo'),
+  'an event with no links gets the viagogo events its listings, sales and last sales are on', lk['posttick:7001']);
+ok(JSON.stringify(lk['posttick:7002'].map(l => l.id)) === '["170000004"]', 'one found on two events goes on neither (170000003); a stored scan counts too', lk['posttick:7002']);
+const lkAt = (await db.query('select max(updated_at)::text t from public.events')).rows[0].t;
+await db.exec(SCHEMA);
+ok((await db.query('select max(updated_at)::text t from public.events')).rows[0].t === lkAt, 'filling the links again changes nothing');
+
+/* link_event_items: what a new link would move, then moving it */
+await addEvent(A, { key: 'ev:20', title: 'Albania vs Spain', venue_id: 'air-albania', starts_on: '2027-06-01', starts_time: '20:45', kind: 'football' });
+await as(A, `insert into public.buy_accounts (id, user_id, email) values ('acc-a2', $1, 'ergi.buys@example.com')`, [A]);
+const vgLot = (who, id, acc, vg, section) => as(who, `insert into public.purchases (id, user_id, account_id, event_key, vg_event_id, event_title, section, qty) values ($1, $2, $3, null, $4, 'Albania - Spain', $5, 2)`, [id, who, acc, vg, section]);
+await vgLot(A, 'pv-a', 'acc-a2', '180000001', 'e 106');
+await vgLot(B, 'pv-b', 'acc-ev', '180000001', 'Block X');
+await vgLot(A, 'pv-own', 'acc-a2', '190000009', 'N101');       // another viagogo event: moved only when named
+await vgLot(B, 'pv-theirs', 'acc-ev', '190000009', 'N101');
+await as(A, `insert into public.tickets (id, purchase_id, page, sector_text) values ('tv-1', 'pv-a', 1, 'W101'), ('tv-2', 'pv-a', 2, '')`);
+await vgLst('Lv-a', A, 'posttick:7002', '180000001');           // guessed onto another event
+await vgLst('Lv-held', A, 'ebileta:2153', '180000001');         // a request holds it
+await as(A, `insert into public.requests (id, user_id, event_key, sec, qty, listing) values ('rq-held', $1, 'ebileta:2153', '1637', 2, 'Lv-held')`, [A]);
+await vgSale('Sv-b', B, null, '180000001');
+await vgSale('Sv-held', A, 'ebileta:2153', '180000001', 'Lv-held');
+await vgLast('k8', '180000001', null, '9');
+await vgScan('180000001', null);
+await db.query(`insert into public.vg_scan_days (vg_event_id, day, summary) values ('180000001', '2026-11-01', '{}')`);
+const dry = (await as(A, `select public.link_event_items('ev:20', false, '{pv-own,pv-theirs}', '{180000001}') r`)).rows[0].r;
+ok(dry.mine.lots === 2 && dry.team.lots === 1 && dry.mine.listings === 1 && dry.team.listings === 0 && dry.mine.sales === 0 && dry.team.sales === 1
+  && dry.market.lastSales === 1 && dry.market.scans === 1 && dry.market.days === 1 && dry.total === 8 && dry.applied === false,
+  'a dry run counts your lots (and your own ones named), the team\'s, listings, sales, last sales, scans and days, for the links the form has', dry);
+ok(dry.from.length === 1 && dry.from[0].key === 'posttick:7002' && dry.from[0].title === 'Show Eight' && dry.from[0].n === 1, 'and names the events they leave', dry.from);
+ok((await db.query(`select event_key from public.listings where listing_id = 'Lv-a'`)).rows[0].event_key === 'posttick:7002', 'a dry run moves nothing');
+await as(B, `update public.events set links = '[{"market":"viagogo","id":"180000001"}]' where key = 'ev:20'`);
+const moved = (await as(B, `select public.link_event_items('ev:20', true) r`)).rows[0].r;
+ok(moved.applied === true && moved.mine.lots === 1 && moved.team.lots === 1 && moved.mine.sales === 1 && moved.team.listings === 1 && moved.total === 7, 'Link and save: a teammate moves everything the link carries, everyone\'s', moved);
+const vlot = id => db.query('select event_key, sector_id, section, vg_event_id, request_id from public.purchases where id = $1', [id]).then(r => r.rows[0]);
+const pva = await vlot('pv-a'), pvb = await vlot('pv-b');
+ok(pva.event_key === 'ev:20' && pva.sector_id === 'E106' && pva.section === 'e 106' && pva.vg_event_id === '180000001',
+  'a lot gets the event, and its sector from its section text matched to the venue\'s sections (the text is kept)', pva);
+ok(pvb.event_key === 'ev:20' && pvb.sector_id === null, 'a section the venue does not have stays typed', pvb);
+const tvs = Object.fromEntries((await db.query(`select id, sector_id from public.tickets where id in ('tv-1', 'tv-2')`)).rows.map(r => [r.id, r.sector_id]));
+ok(tvs['tv-1'] === 'W101' && tvs['tv-2'] === 'E106', 'its tickets: their own section, else the lot\'s', tvs);
+const where = async (t, col, id) => (await db.query(`select event_key, sector_id from public.${t} where ${col} = $1`, [id])).rows[0];
+ok((await where('listings', 'listing_id', 'Lv-a')).event_key === 'ev:20' && (await where('sales', 'sale_id', 'Sv-b')).event_key === 'ev:20',
+  'listings and sales move, from another event or from none');
+ok((await where('listings', 'listing_id', 'Lv-held')).event_key === 'ebileta:2153' && (await where('sales', 'sale_id', 'Sv-held')).event_key === 'ebileta:2153',
+  'a listing a request holds stays with its request, and so do its sales');
+const ls8 = await where('vg_last_sales', 'vg_key', 'k8');
+ok(ls8.event_key === 'ev:20' && ls8.sector_id === null, 'a last sale moves, its sector to be read again', ls8);
+ok((await db.query(`select count(*)::int n from public.vg_scans where vg_event_id = '180000001' and event_key = 'ev:20'`)).rows[0].n === 1
+  && (await db.query(`select event_key from public.vg_scan_days where vg_event_id = '180000001'`)).rows[0].event_key === 'ev:20', 'stored scans and days move too');
+ok((await vlot('pv-own')).event_key === null, 'a lot of another viagogo event is not moved unless named');
+ok((await as(B, `select public.link_event_items('ev:20', true) r`)).rows[0].r.total === 0, 'once moved, nothing is left to move');
+const named = (await as(A, `select public.link_event_items('ev:20', true, '{pv-own,pv-theirs}') r`)).rows[0].r;
+ok(named.mine.lots === 1 && named.team.lots === 0 && (await vlot('pv-own')).event_key === 'ev:20' && (await vlot('pv-theirs')).event_key === null,
+  'lots named by the caller move only when they are the caller\'s own', named);
+const vs = await saveV(A, vRow({ vg_event_id: '180000001', event_key: 'posttick:7002', scanned_at: new Date().toISOString() }));
+ok(vs.stored && (await db.query('select event_key from public.vg_scans where id = $1', [vs.id])).rows[0].event_key === 'ev:20',
+  'a scan stored now goes to the event that links its viagogo event, whatever the PC said', vs);
+ok((await as(A, `select public.event_of_vg('180000001') k`)).rows[0].k === 'ev:20' && (await as(A, `select public.event_of_vg('999999999') k`)).rows[0].k === null,
+  'event_of_vg: the event a viagogo event belongs to');
+ok(/not_member/.test(await fails(X, `select public.link_event_items('ev:20', false)`)), 'a stranger cannot look or move');
+ok(/bad_event/.test(await fails(A, `select public.link_event_items('ev:nope', true)`)), 'moving onto an event that is gone is refused');
+
+console.log('\n== a ticket site on a hand-made event (phase 3)');
+CASTS.sectors = '::jsonb';
+/* the hand-made event, with two people's things on it */
+await addEvent(B, { key: 'ev:30', title: 'Albania vs Italy', venue_id: 'air-albania', starts_on: '2027-09-01', starts_time: '20:45', kind: 'football',
+  details: { home: 'Albania', away: 'Italy' }, status: 'postponed', face_currency: 'EUR', notes: 'Gate 4',
+  ticket_url: 'https://www.ticketmaster.com/event/30', links: [{ market: 'viagogo', id: '300000001' }] });
+/* the eBileta event a PC added for it: same venue, its day and time empty (the slot was taken), its sectors loaded */
+await addEvent(A, { key: 'ebileta:5001', site: 'ebileta', site_id: '5001', title: 'SHQIPERI - ITALI', venue_id: 'air-albania',
+  sectors: [{ id: '1637', code: 'E106', name: 'Lindje 106' }, { id: '1638', code: 'W101', name: 'Perendim 101' }],
+  links: [{ market: 'viagogo', id: '300000002' }] });
+const numsOf = async keys => Object.fromEntries((await db.query(`select key, num from public.events where key = any($1)`, [keys])).rows.map(r => [r.key, r.num]));
+const n30 = await numsOf(['ev:30', 'ebileta:5001']);
+await as(A, `insert into public.purchases (id, user_id, account_id, event_key, qty, section, sector_id) values
+  ('pm-a', $1, 'acc-a2', 'ev:30', 2, 'E106', 'E106'), ('pm-a2', $1, 'acc-a2', 'ev:30', 1, 'Block Q', 'N999')`, [A]);
+await as(B, `insert into public.purchases (id, user_id, account_id, event_key, qty, section) values ('pm-b', $1, 'acc-ev', 'ev:30', 2, 'w 101')`, [B]);
+await as(A, `insert into public.tickets (id, purchase_id, page, sector_text, sector_id) values ('tm-1', 'pm-a', 1, 'W101', 'W101'), ('tm-2', 'pm-a', 2, '', 'E106')`);
+await as(A, `insert into public.listings (listing_id, user_id, event_key, vg_event_id, tickets, status, sector_id) values ('Lm-a', $1, 'ev:30', '300000001', 2, 'Active', 'E106')`, [A]);
+await as(B, `insert into public.sales (sale_id, user_id, event_key, vg_event_id, tickets, sector_id) values ('Sm-b', $1, 'ev:30', '300000001', 1, 'Z9')`, [B]);
+await db.query(`insert into public.vg_last_sales (vg_key, vg_event_id, event_key, tickets, price, sector_id) values ('k30', '300000001', 'ev:30', 2, 90, 'W101')`);
+await vgScan('300000001', 'ev:30');
+await db.query(`insert into public.vg_scan_days (vg_event_id, day, event_key, summary) values ('300000001', '2026-11-02', 'ev:30', '{}')`);
+await db.query(`insert into public.alerts (user_id, event_key, type, title, message) values ($1, 'ev:30', 'team', 'Albania vs Italy', 'x')`, [B]);
+await as(A, `insert into public.sector_prices (event_key, sector_id, amount, currency) values ('ev:30', 'E106', 50, 'EUR'), ('ev:30', 'N999', 10, 'EUR'),
+  ('ev:30', 'W101', 60, 'EUR'), ('ebileta:5001', '1638', 4000, 'ALL')`);
+await db.query(`update public.profiles set settings = settings || '{"archivedEvents":["ev:30","ev:4"]}'::jsonb where user_id = $1`, [B]);
+await db.query(`update public.team_settings set data = jsonb_set(data, '{eventBuyLimits}', '{"ev:30":{"max":4}}'::jsonb) where id = 1`);
+
+const merge = (who, from, into) => as(who, 'select public.merge_into_site_event($1, $2) r', [from, into]).then(r => r.rows[0].r);
+const dryRun = (await as(A, 'select public.merge_into_site_event($1, $2, true) r', ['ev:30', 'ebileta:5001'])).rows[0].r;
+ok(dryRun.dry === true && dryRun.merged === false && dryRun.num === n30['ev:30'] && dryRun.own === false
+  && dryRun.counts.lots === 3 && dryRun.counts.listings === 1 && dryRun.counts.sales === 1,
+  'a dry run says the number it would show and what would move (everyone\'s), for the question before Merge', dryRun);
+ok((await db.query(`select count(*)::int n from public.purchases where event_key = 'ev:30'`)).rows[0].n === 3, 'and moves nothing');
+ok((await merge(A, 'ebileta:5001', 'ev:30')).reason === 'not_hand_made', 'a ticket-site event is never the one merged away');
+ok((await merge(A, 'ev:30', 'ev:20')).reason === 'no_site', 'a hand-made event is never the one merged into');
+ok((await merge(A, 'ev:nope', 'ebileta:5001')).reason === 'gone' && (await merge(A, 'ev:30', 'ev:30')).reason === 'same', 'an event that is gone, or the same one twice, merges nothing');
+ok(/not_member/.test(await fails(X, `select public.merge_into_site_event('ev:30', 'ebileta:5001')`)), 'a stranger cannot merge');
+ok((await db.query(`select count(*)::int n from public.events where key = 'ev:30'`)).rows[0].n === 1, 'a refused merge changes nothing');
+
+const mg = await merge(A, 'ev:30', 'ebileta:5001');
+ok(mg.merged === true && mg.key === 'ebileta:5001' && mg.num === n30['ev:30'] && mg.moved.lots === 3 && mg.moved.listings === 1 && mg.moved.sales === 1,
+  'a teammate merges B\'s event into the eBileta event: it says what moved and the number kept', mg);
+const into = (await db.query(`select * , starts_on::text d, starts_time::text t from public.events where key = 'ebileta:5001'`)).rows[0];
+ok((await db.query(`select count(*)::int n from public.events where key = 'ev:30'`)).rows[0].n === 0, 'the hand-made event is gone');
+ok(into.site === 'ebileta' && into.title === 'SHQIPERI - ITALI' && into.kind === 'football' && into.details.home === 'Albania' && into.details.away === 'Italy'
+  && into.d === '2027-09-01' && into.t === '20:45:00' && into.status === 'postponed' && into.face_currency === 'EUR' && into.notes === 'Gate 4'
+  && into.ticket_url === 'https://www.ticketmaster.com/event/30',
+  'what the site event lacked comes over: type, fields, day and time (its slot is free now), status, currency, notes, ticket link; the title stays the site\'s', into);
+ok(JSON.stringify(into.links.map(l => l.id)) === '["300000002","300000001"]', 'the links are put together, with no link_taken', into.links);
+ok(into.num === n30['ev:30'], 'nothing was on the site event yet: it takes the number people know');
+const numRows = Object.fromEntries((await db.query(`select key, num from public.event_numbers where key in ('ev:30', 'ebileta:5001')`)).rows.map(r => [r.key, r.num]));
+ok(numRows['ebileta:5001'] === n30['ev:30'] && numRows['ev:30'] === n30['ebileta:5001'], 'the two numbers swap: neither is free to be given again', numRows);
+const ev39 = (await addEvent(A, { key: 'ev:39', title: 'Fresh one', venue_id: 'kongreseve', starts_on: '2028-01-01', kind: 'other' })).rows[0];
+ok(ev39.num !== n30['ev:30'] && ev39.num !== n30['ebileta:5001'], 'a new event gets a number never used', ev39.num);
+await db.query(`delete from public.events where key = 'ev:39'`);
+const pm = Object.fromEntries((await db.query(`select id, event_key, sector_id, section from public.purchases where id like 'pm-%'`)).rows.map(r => [r.id, r]));
+ok(pm['pm-a'].event_key === 'ebileta:5001' && pm['pm-a'].sector_id === '1637' && pm['pm-b'].event_key === 'ebileta:5001' && pm['pm-b'].sector_id === '1638' && pm['pm-b'].section === 'w 101',
+  'everyone\'s lots move; a venue section code becomes the site\'s sector with the same code, else the one the text names (the text is kept)', pm);
+ok(pm['pm-a2'].event_key === 'ebileta:5001' && pm['pm-a2'].sector_id === null && pm['pm-a2'].section === 'Block Q', 'a code the site does not have becomes none, its text kept', pm['pm-a2']);
+const tm = Object.fromEntries((await db.query(`select id, sector_id from public.tickets where id in ('tm-1', 'tm-2')`)).rows.map(r => [r.id, r.sector_id]));
+ok(tm['tm-1'] === '1638' && tm['tm-2'] === '1637', 'tickets: their own sector code mapped the same way', tm);
+ok((await where('listings', 'listing_id', 'Lm-a')).event_key === 'ebileta:5001' && (await where('listings', 'listing_id', 'Lm-a')).sector_id === '1637', 'listings move, sector mapped');
+const smb = await where('sales', 'sale_id', 'Sm-b');
+ok(smb.event_key === 'ebileta:5001' && smb.sector_id === null, 'sales move; a sector the site does not have is read again', smb);
+const k30 = await where('vg_last_sales', 'vg_key', 'k30');
+ok(k30.event_key === 'ebileta:5001' && k30.sector_id === '1638', 'last sales move, sector mapped', k30);
+ok((await db.query(`select count(*)::int n from public.vg_scans where vg_event_id = '300000001' and event_key = 'ebileta:5001'`)).rows[0].n === 1
+  && (await db.query(`select event_key from public.vg_scan_days where vg_event_id = '300000001'`)).rows[0].event_key === 'ebileta:5001'
+  && (await db.query(`select count(*)::int n from public.alerts where event_key = 'ebileta:5001'`)).rows[0].n === 1, 'stored scans, days and alerts move');
+const sp = Object.fromEntries((await db.query(`select event_key || '/' || sector_id k, amount::int a, currency c from public.sector_prices where event_key in ('ev:30', 'ebileta:5001')`)).rows.map(r => [r.k, `${r.a} ${r.c}`]));
+ok(sp['ebileta:5001/1637'] === '50 EUR' && sp['ebileta:5001/1638'] === '4000 ALL' && Object.keys(sp).length === 2,
+  'the price list moves to the mapped sectors; one with no sector, or one the site event has already, is dropped', sp);
+const archB = (await db.query('select settings -> $2 a from public.profiles where user_id = $1', [B, 'archivedEvents'])).rows[0].a;
+ok(archB.includes('ebileta:5001') && archB.includes('ev:4') && !archB.includes('ev:30'), 'whoever archived the hand-made event has the merged one archived', archB);
+const lim = (await db.query(`select data -> 'eventBuyLimits' l from public.team_settings where id = 1`)).rows[0].l;
+ok(lim['ebileta:5001'] && lim['ebileta:5001'].max === 4 && !lim['ev:30'], 'the team\'s buy limit for the event follows it', lim);
+
+/* a site event already in use keeps its own number; a TBA time comes over as TBA */
+await addEvent(B, { key: 'ev:31', title: 'Albania vs Malta', venue_id: 'kongreseve', starts_on: '2027-10-01', kind: 'football' });
+await addEvent(A, { key: 'ebileta:5002', site: 'ebileta', site_id: '5002', title: 'SHQIPERI - MALTA' });
+await as(A, `insert into public.requests (id, user_id, event_key, sec, qty) values ('rq-5002', $1, 'ebileta:5002', '1637', 1)`, [A]);
+const n31 = await numsOf(['ev:31', 'ebileta:5002']);
+const dry2 = (await as(B, 'select public.merge_into_site_event($1, $2, true) r', ['ev:31', 'ebileta:5002'])).rows[0].r;
+ok(dry2.own === true && dry2.num === n31['ebileta:5002'], 'the dry run knows the site event keeps its own number', dry2);
+const mg2 = await merge(B, 'ev:31', 'ebileta:5002');
+const into2 = (await db.query(`select num, venue_id, starts_on::text d, starts_time from public.events where key = 'ebileta:5002'`)).rows[0];
+ok(mg2.merged && mg2.num === n31['ebileta:5002'] && into2.num === n31['ebileta:5002'], 'a site event with requests of its own keeps its number', { mg2, into2 });
+ok((await db.query(`select num from public.event_numbers where key = 'ev:31'`)).rows[0].num === n31['ev:31'], 'and the hand-made one\'s stays taken');
+ok(into2.venue_id === 'kongreseve' && into2.d === '2027-10-01' && into2.starts_time === null, 'a site event with no venue gets the venue and day; no time stays TBA', into2);
+
+/* a day and time that would clash with a third event at the site event's own venue are left out */
+await addEvent(B, { key: 'ev:32', title: 'Albania vs Chile', venue_id: 'kongreseve', starts_on: '2027-11-01', starts_time: '21:00', kind: 'football', notes: 'From the club' });
+await addEvent(B, { key: 'ev:33', title: 'Another one', venue_id: 'air-albania', starts_on: '2027-11-01', starts_time: '21:00', kind: 'other' });
+await addEvent(A, { key: 'ebileta:5003', site: 'ebileta', site_id: '5003', title: 'SHQIPERI - KILI', venue_id: 'air-albania', notes: 'Site note' });
+const mg3 = await merge(A, 'ev:32', 'ebileta:5003');
+const into3 = (await db.query(`select venue_id, starts_on, kind, notes from public.events where key = 'ebileta:5003'`)).rows[0];
+ok(mg3.merged && into3.venue_id === 'air-albania' && into3.starts_on === null && into3.kind === 'football' && into3.notes === 'Site note\nFrom the club',
+  'a clash with a third event leaves the site event\'s venue and day as they were; the rest merges, both notes kept', into3);
+await db.exec(SCHEMA);
+ok((await db.query(`select count(*)::int n from public.events where key in ('ev:30', 'ev:31', 'ev:32')`)).rows[0].n === 0, 'running schema.sql again brings nothing back');
+await db.query(`delete from public.requests where id = 'rq-5002'`);   // the cascade checks below count every request
+
+console.log('\n== ticket-site events get their venue and time (schema.sql run again)');
+const info = (venue, date, time) => ({ info: { name: 'x', venue, date, time } });
+await addEvent(A, { key: 'posttick:9001', site: 'posttick', site_id: '9001', title: 'Show One', extra: info('Pallati i Kongreseve, Tirana', '2027-05-01', '21:30') });
+await addEvent(A, { key: 'posttick:9002', site: 'posttick', site_id: '9002', title: 'Show Two', extra: info('KONGRESEVE', '2027-05-01', '21:30') });
+await addEvent(A, { key: 'efinity:77', site: 'efinity', site_id: '77', title: 'SENIDAH - SC Cair', extra: info('SC Cair', '2027-05-02', '') });
+await addEvent(A, { key: 'ebileta:9100', site: 'ebileta', site_id: '9100', title: 'No date here', extra: info('', '', '') });
+await db.exec(SCHEMA);
+const site = Object.fromEntries((await db.query(`select key, venue_id, starts_on::text d, starts_time::text t from public.events where site is not null`)).rows.map(r => [r.key, r]));
+ok(site['posttick:9001'].venue_id === 'kongreseve' && site['posttick:9001'].d === '2027-05-01' && site['posttick:9001'].t === '21:30:00',
+  'a site event gets the venue its text names (another spelling, inside the text) and its local day and time', site['posttick:9001']);
+ok(site['posttick:9002'].venue_id === 'kongreseve' && site['posttick:9002'].d === null, 'one whose slot is taken keeps the venue and leaves the day empty', site['posttick:9002']);
+const cair = (await db.query(`select v.name, v.aliases, v.tz, v.city from public.events e join public.venues v on v.id = e.venue_id where e.key = 'efinity:77'`)).rows[0];
+ok(cair && cair.name === 'SC Cair' && cair.aliases[0] === 'SC Cair' && cair.tz === 'Europe/Tirane' && cair.city === '' && site['efinity:77'].d === '2027-05-02' && site['efinity:77'].t === null,
+  'a venue nobody knows yet becomes one, named as the site writes it; no time = TBA', { cair, ev: site['efinity:77'] });
+ok(site['ebileta:9100'].venue_id === null && site['ebileta:9100'].d === null, 'an event with no venue or date in its text stays as it was');
+const before2 = (await db.query(`select (select count(*)::int from public.venues) v, (select max(updated_at)::text from public.events) e`)).rows[0];
+await db.exec(SCHEMA);
+const after2 = (await db.query(`select (select count(*)::int from public.venues) v, (select max(updated_at)::text from public.events) e`)).rows[0];
+ok(before2.v === after2.v && before2.e === after2.e, 'running it once more changes nothing', { before2, after2 });
+await db.query(`delete from public.venues where id = 'senidah-arena'`);
+await db.exec(SCHEMA);
+ok((await db.query(`select count(*)::int n from public.venues where id = 'senidah-arena'`)).rows[0].n === 0, 'a drawn venue deleted on purpose is not brought back');
+
+console.log('\n== selling for someone else: marks, what the teammate reads, handovers (2026-12-05)');
+/* a third member, who must see nothing of it */
+const C = '44444444-4444-4444-4444-444444444444';
+await db.exec(`insert into auth.users values ('${C}', 'third@example.com'); insert into public.members (user_id, email) values ('${C}', 'third@example.com')`);
+await as(A, `insert into public.buy_accounts (id, user_id, email, notes) values ('accf', $1, 'for@example.com', 'my login')`, [A]);
+await as(A, `insert into public.purchases (id, user_id, account_id, event_key, qty, price, spent_all, notes, order_ref) values ('pf1', $1, 'accf', 'ebileta:2153', 4, 3000, 12000, 'from Aldo', 'ORD-1')`, [A]);
+for (const n of [1, 2, 3, 4]) await as(A, `insert into public.tickets (id, purchase_id, page, row_label, seat, serial, price) values ($1, 'pf1', $2, 'F', $3, $4, 3000)`, ['f' + n, n, String(n), 'FOR ' + n]);
+await as(A, `insert into public.listings (listing_id, user_id, event_key, status, tickets, price, payout, currency) values ('15100000001', $1, 'ebileta:2153', 'Active', 4, 120, 400, 'USD')`, [A]);
+for (const n of [1, 2, 3, 4]) await linkS(A, '15100000001', 'f' + n);
+await as(A, `insert into public.sales (sale_id, user_id, listing_id, tickets, currency, amount, sold_on, status) values ('7800', $1, '15100000001', 2, 'USD', 200, current_date, 'Complete')`, [A]);
+const mark = (who, table, idCol, id, user, name = '') => as(who, `update public.${table} set for_user = $1, for_name = $2 where ${idCol} = $3 returning for_user, for_name`, [user, name, id]);
+
+ok((await mark(A, 'purchases', 'id', 'pf1', B)).rows.length === 1, 'the seller marks a lot as a teammate\'s');
+ok((await mark(A, 'tickets', 'id', 'f4', A)).rows.length === 1, 'and one ticket of it "mine", over the lot\'s mark');
+ok(/for_one/.test(await err(as(A, `update public.listings set for_user = $1, for_name = 'Tom' where listing_id = '15100000001'`, [B]))), 'a mark is a teammate or a name, not both');
+ok(/for_not_member/.test(await err(mark(A, 'listings', 'listing_id', '15100000001', X))), 'only a teammate (or a typed name)');
+ok(/for_self/.test(await err(mark(A, 'listings', 'listing_id', '15100000001', A))), 'a listing is never marked as its own owner\'s');
+ok(/for_name|_for_name/.test(await err(mark(A, 'listings', 'listing_id', '15100000001', null, 'x'.repeat(61)))), 'a name is 60 characters at most');
+ok((await mark(B, 'purchases', 'id', 'pf1', null)).rows.length === 0, 'only the owner marks a row (the teammate changes nothing)');
+/* a lot of A's, two of its three tickets shared with B */
+await as(A, `insert into public.purchases (id, user_id, account_id, event_key, qty, price) values ('pf2', $1, 'accf', 'ebileta:2153', 3, 3000)`, [A]);
+for (const n of [1, 2, 3]) await as(A, `insert into public.tickets (id, purchase_id, page, price) values ($1, 'pf2', $2, 3000)`, ['g2' + n, n]);
+await as(A, `select public.save_share('gf2', 'pf2', '{g21,g22}', $1::jsonb)`, [JSON.stringify([{ user: A, qty: 1 }, { user: B, qty: 1 }])]);
+ok(/for_shared/.test(await err(mark(A, 'purchases', 'id', 'pf2', C))), 'a shared lot is never marked');
+ok(/for_shared/.test(await err(mark(A, 'tickets', 'id', 'g21', C))), 'nor a ticket in a share');
+ok((await mark(A, 'tickets', 'id', 'g23', C)).rows.length === 1, 'its ticket not in the share may be');
+await mark(A, 'tickets', 'id', 'g23', null);
+ok(/share_marked/.test(await err(as(A, `select public.save_share('gf', 'pf1', '{f1,f2}', $1::jsonb)`, [JSON.stringify([{ user: A, qty: 1 }, { user: B, qty: 1 }])]))),
+  'and a marked lot is never shared');
+
+const heldOf = async who => {
+  const ids = async (view, col) => (await as(who, `select ${col} id from public.${view} order by 1`)).rows.map(r => r.id).join();
+  return { lots: await ids('held_lots', 'id'), tickets: await ids('held_tickets', 'id'), links: (await as(who, 'select * from public.held_links')).rows.length,
+    listings: await ids('held_listings', 'listing_id'), sales: await ids('held_sales', 'sale_id') };
+};
+let hb = await heldOf(B);
+ok(hb.lots === 'pf1' && hb.tickets === 'f1,f2,f3' && hb.links === 3 && hb.listings === '15100000001' && hb.sales === '7800',
+  'the teammate reads the lot, their 3 tickets (not the one marked "mine"), their links, the listing and its sale that has not said which tickets it took', hb);
+const hl = (await as(B, 'select * from public.held_lots')).rows[0];
+ok(!('account_id' in hl) && !('notes' in hl) && !('order_ref' in hl) && Number(hl.spent_all) === 12000 && hl.for_user === B, 'the lot without its account, order or notes, with what it cost', hl);
+ok(Number((await as(B, 'select payout from public.held_listings')).rows[0].payout) === 400, 'the listing with its payout');
+const hc = await heldOf(C);
+ok(!hc.lots && !hc.tickets && !hc.links && !hc.listings && !hc.sales, 'another teammate reads none of it', hc);
+const ha = await heldOf(A);
+ok(!ha.lots && !ha.tickets && !ha.listings && !ha.sales, 'the seller reads their own rows as before, not through the views', ha);
+ok((await as(B, `select * from public.tickets where purchase_id = 'pf1'`)).rows.length === 0, 'the tables themselves stay the seller\'s');
+ok(/permission denied/.test(await fails(B, `update public.held_tickets set seat = 'x'`)), 'the held views cannot be written through');
+ok(/permission denied/.test(await fails(B, `select public.ticket_key('f1')`)) && /permission denied/.test(await fails(B, `select public.sale_for('7800', 'n:tom')`)),
+  'nobody asks whose someone else\'s ticket or sale is straight');
+
+/* a sale that named its one ticket, the seller's own: not the teammate's */
+await as(A, `insert into public.sales (sale_id, user_id, listing_id, tickets, currency, amount, sold_on, status) values ('7801', $1, '15100000001', 1, 'USD', 80, current_date, 'Complete')`, [A]);
+await as(A, `update public.tickets set sale_id = '7801' where id = 'f4'`);
+await as(A, `update public.tickets set sale_id = '7800' where id in ('f1', 'f2')`);
+ok((await heldOf(B)).sales === '7800', 'a sale that took only the seller\'s own ticket is not the teammate\'s');
+await as(A, `insert into public.deposits (id, user_id, received_on, currency, amount, amount_all) values ('dF', $1, '2026-12-03', 'USD', 280, 22400)`, [A]);
+await as(A, `insert into public.deposit_sales (deposit_id, sale_id) values ('dF', '7800'), ('dF', '7801')`);
+const bF = (await as(B, `select banked_all, named from public.held_sales where sale_id = '7800'`)).rows[0];
+ok(Math.abs(Number(bF.banked_all) - 22400 * 200 / 280) < 1e-6 && bF.named === 2, 'the teammate reads the lek the bank credited for that sale, and how many tickets it names', bF);
+ok((await as(B, `select * from public.banked('7801')`)).rows.length === 0 && (await as(B, 'select * from public.deposits')).rows.length === 0,
+  'never for a sale that is not theirs, nor the deposit itself');
+
+/* no lot behind them: a listing for someone outside the team, a sale for another teammate */
+await as(A, `insert into public.listings (listing_id, user_id, event_key, status, tickets, payout, currency) values ('15100000002', $1, 'ebileta:2153', 'Active', 2, 180, 'USD')`, [A]);
+ok((await mark(A, 'listings', 'listing_id', '15100000002', null, '  Uncle   Tom ')).rows[0].for_name === 'Uncle Tom', 'someone outside the team, by name (tidied)');
+await as(A, `insert into public.sales (sale_id, user_id, listing_id, tickets, currency, amount, sold_on, status) values ('7802', $1, '15100000002', 2, 'USD', 180, current_date, 'Get Paid')`, [A]);
+await as(A, `insert into public.sales (sale_id, user_id, tickets, currency, amount, sold_on, status, for_user) values ('7803', $1, 1, 'USD', 90, current_date, 'Get Paid', $2)`, [A, C]);
+ok((await heldOf(C)).sales === '7803' && (await heldOf(B)).sales === '7800', 'a sale marked as a teammate\'s is theirs to read, nobody else\'s');
+/* an older build saves the sale again, with the columns it knows: the mark stays */
+await as(A, `insert into public.sales (sale_id, user_id, tickets, amount, status) values ('7803', $1, 1, 95, 'Complete')
+  on conflict (sale_id) do update set amount = excluded.amount, status = excluded.status`, [A]);
+ok((await db.query(`select for_user from public.sales where sale_id = '7803'`)).rows[0].for_user === C, 'an older build saving the sale keeps its mark');
+ok((await as(A, `update public.tickets set status_pin = 'to_pass_on', pinned_over = 'done' where id = 'f1' returning 1`)).rows.length === 1,
+  'To pass on is a status that can be set by hand');
+await as(A, `update public.tickets set status_pin = null, pinned_over = null where id = 'f1'`);
+
+/* handovers */
+const hand = (who, id, fields, refs) => as(who, `select public.save_handover($1, $2::jsonb, $3::text[]) h`, [id, JSON.stringify(fields), `{${refs.join(',')}}`]);
+ok((await hand(A, 'h1', { to_user: B, given_on: '2026-12-04', amount_all: 15000, fee_all: 0, lek: { 's:7800': 16000 } }, ['s:7800'])).rows[0].h === 'h1',
+  'the seller records money handed to the teammate, over a sale of theirs');
+ok(/handover_twice/.test(await err(hand(A, 'h9', { to_user: B, amount_all: 1 }, ['s:7800']))), 'an item is in one handover at most');
+ok(/handover_item/.test(await err(hand(A, 'h9', { to_user: B, amount_all: 1 }, ['s:7801']))), 'only money held for them');
+ok(/handover_item/.test(await err(hand(A, 'h9', { to_user: B, amount_all: 1 }, ['s:7802']))), 'not someone else\'s');
+ok((await hand(A, 'h3', { to_name: 'uncle tom', amount_all: 14000 }, ['s:7802'])).rows[0].h === 'h3', 'to someone outside the team, over a sale of a listing marked as theirs (names match whatever their case)');
+await as(A, `update public.purchases set assigned = '{"other": [{"id": "of1", "qty": 1, "tickets": ["f3"], "lek": 5000}]}' where id = 'pf1'`);
+ok((await hand(B, 'h2', { from: A, to_user: B, amount_all: 5000 }, ['o:pf1:of1'])).rows[0].h === 'h2', 'the teammate records what they got (a ticket sold outside viagogo)');
+ok(/handover_not_yours/.test(await err(hand(C, 'h8', { from: A, to_user: B, amount_all: 1 }, []))), 'nobody records money handed to someone else');
+ok(/handover_not_yours/.test(await err(hand(B, 'h3', { from: A, to_name: 'uncle tom', amount_all: 1 }, []))), 'nor changes someone else\'s');
+ok((await as(B, 'select id, created_by from public.handovers order by id')).rows.map(r => `${r.id}:${r.created_by === B ? 'B' : 'A'}`).join() === 'h1:A,h2:B',
+  'the teammate reads the handovers to them, and who recorded each');
+ok((await as(B, 'select ref from public.handover_items order by ref')).rows.map(r => r.ref).join() === 'o:pf1:of1,s:7800', 'and what they cover');
+ok((await as(C, 'select * from public.handovers')).rows.length === 0 && (await as(C, 'select * from public.handover_items')).rows.length === 0, 'another teammate reads none');
+ok((await as(A, `select to_key, lek from public.handover_items where handover_id = 'h3'`)).rows.map(r => r.to_key).join() === 'n:uncletom', 'a name is kept as one key');
+ok(/row-level security|permission denied/.test(await fails(A, `insert into public.handovers (id, user_id, to_name) values ('hx', '${A}', 'x')`)), 'written only through save_handover');
+
+/* a mark is locked while its money is in a handover */
+ok(/for_locked/.test(await err(mark(A, 'purchases', 'id', 'pf1', C))), 'the lot\'s mark is locked while its money is in a handover');
+ok(/for_locked/.test(await err(mark(A, 'sales', 'sale_id', '7802', null, 'Someone'))), 'so is a sale\'s');
+ok((await as(C, `select public.drop_handover('h1') d`)).rows[0].d === false, 'nobody else deletes a handover');
+ok((await as(B, `select public.drop_handover('h1') d`)).rows[0].d === true && (await as(A, `select public.drop_handover('h2') d`)).rows[0].d === true,
+  'the teammate it went to, or the seller, deletes one');
+ok((await mark(A, 'purchases', 'id', 'pf1', B)).rows.length === 1, 'and the mark can change again');
+const ssF = (await as(B, 'select public.sync_status() s')).rows[0].s;
+ok(/\|3$/.test(ssF.heldTickets) && /\|1$/.test(ssF.heldLots) && /\|1$/.test(ssF.heldSales) && /\|0$/.test(ssF.handovers), 'sync status counts what is held for you', ssF);
+
+console.log('\n== transfer: a lot (or some of it) handed to a teammate for good (2026-12-05, phase 2)');
+await as(B, `insert into public.buy_accounts (id, user_id, email) values ('accB', $1, 'aldo.transfers@example.com')`, [B]);
+await as(A, `insert into public.purchases (id, user_id, account_id, event_key, request_id, qty, price, spent_all, notes, order_ref, assigned)
+  values ('pt1', $1, 'accf', 'ebileta:2153', 'ra1', 4, 2500, 10000, 'my note', 'ORD-T', '{"seats": "row T, 1-4"}')`, [A]);
+for (const n of [1, 2, 3, 4]) {
+  await as(A, `insert into public.tickets (id, purchase_id, page, row_label, seat, serial, price, file_path, status_pin, pinned_over) values ($1, 'pt1', $2, 'T', $3, $4, 2500, $5, $6, $7)`,
+    ['tt' + n, n, String(n), 'TR ' + n, `${A}/tt${n}.pdf`, n === 1 ? 'ready' : null, n === 1 ? 'awaiting_tickets' : null]);
+  await put(A, `${A}/tt${n}.pdf`);
+}
+await as(A, `insert into public.listings (listing_id, user_id, event_key, status, tickets, payout, currency) values ('15200000001', $1, 'ebileta:2153', 'Active', 2, 200, 'USD'),
+  ('15200000002', $1, 'ebileta:2153', 'Inactive', 1, 100, 'USD')`, [A]);
+await linkS(A, '15200000001', 'tt4');
+await linkS(A, '15200000002', 'tt3');
+const offer = (who, id, lot, to, tickets = [], qty = null) => as(who, `select public.offer_transfer($1, $2, $3, $4::text[], $5) o`, [id, lot, to, `{${tickets.join(',')}}`, qty]);
+const accept = (who, id, account, lot = '') => as(who, `select public.accept_transfer($1, $2, $3) l`, [id, account, lot]);
+
+ok(/transfer_not_yours/.test(await err(offer(B, 'x1', 'pt1', B))), 'only the lot\'s owner offers it');
+ok(/transfer_to/.test(await err(offer(A, 'x1', 'pt1', X))) && /transfer_to/.test(await err(offer(A, 'x1', 'pt1', A))), 'to a teammate, never to themselves');
+ok(/transfer_listed/.test(await err(offer(A, 'x1', 'pt1', B))), 'not the whole lot while a ticket of it is on an active listing');
+ok(/transfer_listed/.test(await err(offer(A, 'x1', 'pt1', B, ['tt4']))), 'nor that ticket');
+ok(/transfer_tickets/.test(await err(offer(A, 'x1', 'pt1', B, ['f1']))), 'only tickets of that lot');
+ok(/transfer_qty/.test(await err(offer(A, 'x1', 'pt1', B, [], 2))), 'a lot with tickets picks them, not a number');
+ok(/transfer_shared/.test(await err(offer(A, 'x1', 'pf2', B, ['g23']))), 'never from a shared lot');
+ok((await offer(A, 'tr1', 'pt1', B, ['tt1', 'tt2', 'tt3'])).rows[0].o === 'tr1', 'the owner offers three free tickets (one on an ended listing) to a teammate');
+ok(/transfer_waiting/.test(await err(offer(A, 'tr2', 'pt1', C, ['tt1']))), 'one offer a lot at a time');
+const ofB = (await as(B, 'select * from public.transfer_offers')).rows;
+ok(ofB.length === 1 && ofB[0].tickets === 3 && ofB[0].seats === 'row T seat 1, row T seat 2, row T seat 3' && ofB[0].event_key === 'ebileta:2153' && !('notes' in ofB[0]),
+  'the teammate reads the offer: the event, how many, the seats (never the notes)', ofB[0]);
+ok((await as(C, 'select * from public.transfer_offers')).rows.length === 0 && (await as(C, 'select * from public.transfers')).rows.length === 0, 'another teammate reads none of it');
+ok(/row-level security|permission denied/.test(await fails(A, `insert into public.transfers (id, user_id, to_user, purchase_id) values ('tx', '${A}', '${B}', 'pt1')`)),
+  'offers are written only through their functions');
+ok(/transfer_account/.test(await err(accept(B, 'tr1', 'accf', 'pB1'))), 'accepted only with one of the teammate\'s own buying accounts');
+ok(/transfer_gone/.test(await err(accept(C, 'tr1', 'accB', 'pB1'))), 'only by the teammate it is offered to');
+await linkS(A, '15200000001', 'tt2');
+ok(/transfer_listed/.test(await err(accept(B, 'tr1', 'accB', 'pB1'))), 'accept checks again: a ticket listed since is refused');
+ok((await as(B, 'select count(*)::int n from public.transfer_offers')).rows[0].n === 1, 'and the offer stays');
+await as(A, `delete from public.listing_tickets where listing_id = '15200000001' and ticket_id = 'tt2'`);
+await as(B, `insert into public.purchases (id, user_id, account_id, event_key, qty) values ('pBx', $1, 'accB', 'ebileta:2153', 1)`, [B]);
+await as(B, `insert into public.tickets (id, purchase_id, serial) values ('tbx', 'pBx', 'TR 2')`);
+ok(/transfer_serial/.test(await err(accept(B, 'tr1', 'accB', 'pB1'))), 'refused when the teammate has a ticket with the same number already');
+await as(B, `update public.tickets set serial = 'TR 22' where id = 'tbx'`);
+ok(/transfer_lot/.test(await err(accept(B, 'tr1', 'accB', 'pt1'))), 'part of a lot needs a new lot id');
+ok((await accept(B, 'tr1', 'accB', 'pB1')).rows[0].l === 'pB1', 'the teammate accepts: part of the lot becomes a new lot of theirs');
+const newLot = (await as(B, `select * from public.purchases where id = 'pB1'`)).rows[0] || {};
+ok(newLot.qty === 3 && Number(newLot.spent_all) === 7500 && newLot.account_id === 'accB' && newLot.order_ref === 'ORD-T' && newLot.notes === '' && newLot.request_id === null
+  && Number(newLot.price) === 2500 && newLot.event_key === 'ebileta:2153', 'three tickets, three quarters of what it cost, their account, the order number (never the notes)', newLot);
+const oldLot = (await as(A, `select qty, spent_all from public.purchases where id = 'pt1'`)).rows[0];
+ok(oldLot.qty === 1 && Number(oldLot.spent_all) === 2500, 'the giver\'s lot keeps the rest', oldLot);
+const movedT = (await as(B, `select id, purchase_id, status_pin from public.tickets where id like 'tt%' order by id`)).rows;
+ok(movedT.map(t => `${t.id}:${t.purchase_id}`).join() === 'tt1:pB1,tt2:pB1,tt3:pB1' && movedT.every(t => t.status_pin === null), 'the tickets go with it, unpinned', movedT);
+ok((await as(A, `select id from public.tickets where purchase_id = 'pt1'`)).rows.map(r => r.id).join() === 'tt4', 'the giver keeps the ticket on their listing');
+ok((await db.query(`select count(*)::int n from public.listing_tickets where ticket_id = 'tt3'`)).rows[0].n === 0, 'the giver\'s ended listing lets go of it (history)');
+ok((await db.query(`select count(*)::int n from public.transfers`)).rows[0].n === 0, 'and the offer is done');
+
+/* the PDFs: the teammate reads and deletes the files of their tickets in the giver's folder, and saves them in their own */
+const objs = async who => (await as(who, `select name from storage.objects where name like '%/tt%' order by name`)).rows.map(r => r.name.replace(A, 'A').replace(B, 'B')).join();
+ok(await objs(B) === 'A/tt1.pdf,A/tt2.pdf,A/tt3.pdf', 'the teammate reads their tickets\' PDFs where they are, not the giver\'s own', await objs(B));
+ok(await objs(C) === '', 'another teammate reads none');
+ok(/row-level security/.test(await err(put(B, `${A}/tt5.pdf`))), 'never saves into the giver\'s folder');
+await put(B, `${B}/tt2.pdf`);
+await as(B, `update public.tickets set file_path = $1 where id = 'tt2'`, [`${B}/tt2.pdf`]);
+ok((await as(B, `delete from storage.objects where name = '${A}/tt2.pdf' returning 1`)).rows.length === 1, 'moves one: saves it in their own folder, then deletes the old one');
+ok((await as(B, `delete from storage.objects where name = '${A}/tt4.pdf' returning 1`)).rows.length === 0, 'never the giver\'s own ticket\'s file');
+const usedF = (await as(A, `select public.file_in_use($1::text[]) u`, [`{${A}/tt1.pdf,${A}/tt3.pdf,${A}/tt4.pdf,${A}/gone.pdf,${B}/tt2.pdf}`])).rows[0].u;
+ok(usedF.map(n => n.replace(A, 'A')).sort().join() === 'A/tt1.pdf,A/tt3.pdf,A/tt4.pdf', 'the giver\'s sweep keeps the files a ticket (theirs or the teammate\'s) still points at; asks only of their own folder', usedF);
+
+/* a lot with no tickets: a number of what is free */
+await as(A, `insert into public.purchases (id, user_id, account_id, event_key, qty, price, spent_all, assigned) values ('pt3', $1, 'accf', 'ebileta:2153', 3, 1000, 3000, '{"listings": {"15200000001": 1, "15200000002": 1}}')`, [A]);
+ok(/transfer_busy/.test(await err(offer(A, 'tr3', 'pt3', B))), 'not the whole lot while some of it is listed');
+ok(/transfer_busy/.test(await err(offer(A, 'tr3', 'pt3', B, [], 3))), 'nor more than is free (an ended listing\'s count is free again)');
+ok(/transfer_tickets/.test(await err(offer(A, 'tr3', 'pt3', B, ['tt4']))), 'and it has no tickets to pick');
+ok((await offer(A, 'tr3', 'pt3', B, [], 2)).rows[0].o === 'tr3', 'two of the three, offered');
+ok((await as(C, `select public.decline_transfer('tr3') d`)).rows[0].d === false && (await as(B, `select public.decline_transfer('tr3') d`)).rows[0].d === true,
+  'the teammate (nobody else) declines it');
+await offer(A, 'tr3', 'pt3', B, [], 2);
+ok((await as(B, `select public.cancel_transfer('tr3') d`)).rows[0].d === false && (await as(A, `select public.cancel_transfer('tr3') d`)).rows[0].d === true,
+  'the giver (nobody else) takes it back');
+await offer(A, 'tr3', 'pt3', B, [], 2);
+ok((await accept(B, 'tr3', 'accB', 'pB3')).rows[0].l === 'pB3', 'accepted: a new lot of two');
+const counted = (await db.query(`select id, user_id, qty, spent_all from public.purchases where id in ('pt3', 'pB3') order by id`)).rows;
+ok(counted.map(r => `${r.id}:${r.user_id === B ? 'B' : 'A'}:${r.qty}:${Number(r.spent_all)}`).join() === 'pB3:B:2:2000,pt3:A:1:1000', 'two thirds of it, and of its cost, are the teammate\'s', counted);
+await as(A, `insert into public.purchases (id, user_id, account_id, event_key, qty) values ('pt4', $1, 'accf', 'ebileta:2153', 2)`, [A]);
+await db.query(`update public.purchases set frozen = true where id = 'pt4'`);
+ok(/transfer_frozen/.test(await err(offer(A, 'tr4', 'pt4', B, [], 1))), 'never from a frozen lot');
+
+/* the whole lot: it becomes theirs, marks and request and notes gone, its Seats kept */
+await as(A, `insert into public.purchases (id, user_id, account_id, event_key, request_id, qty, price, spent_all, notes, assigned, for_user)
+  values ('pt5', $1, 'accf', 'ebileta:2153', 'ra1', 2, 1500, 3000, 'mine to know', '{"seats": "row W, 1-2"}', $2)`, [A, C]);
+for (const n of [1, 2]) await as(A, `insert into public.tickets (id, purchase_id, page, serial) values ($1, 'pt5', $2, $3)`, ['tw' + n, n, 'W ' + n]);
+await as(A, `update public.tickets set for_user = $1 where id = 'tw2'`, [A]);
+ok((await offer(A, 'tr5', 'pt5', B)).rows[0].o === 'tr5', 'the whole lot, offered');
+ok((await accept(B, 'tr5', 'accB')).rows[0].l === 'pt5', 'accepted: the same lot, now theirs');
+const whole = (await as(B, `select * from public.purchases where id = 'pt5'`)).rows[0] || {};
+ok(whole.user_id === B && whole.account_id === 'accB' && whole.request_id === null && whole.for_user === null && whole.notes === '' && whole.assigned.seats === 'row W, 1-2' && whole.qty === 2,
+  'its owner, account, request, mark and notes change; its seats stay', whole);
+ok((await as(B, `select count(*)::int n from public.tickets where purchase_id = 'pt5' and user_id = $1 and for_user is null`, [B])).rows[0].n === 2, 'its tickets are theirs, unmarked');
+ok((await as(A, `select count(*)::int n from public.purchases where id = 'pt5'`)).rows[0].n === 0, 'and the giver no longer sees it');
+await as(A, `insert into public.purchases (id, user_id, account_id, event_key, qty) values ('pt6', $1, 'accf', 'ebileta:2153', 1)`, [A]);
+await offer(A, 'tr6', 'pt6', B, [], 1);
+const ssT = async who => (await as(who, 'select public.sync_status() s')).rows[0].s.transfers;
+ok(/\|1$/.test(await ssT(A)) && /\|1$/.test(await ssT(B)) && /\|0$/.test(await ssT(C)), 'sync status counts the offers you made and the ones made to you');
+await as(A, `select public.cancel_transfer('tr6')`);
+
 console.log('\n== cascades');
 await as(A, `insert into public.scans (event_key, sector_id, scan) values ('ebileta:2153', '1637', '{}')`);
 await as(A, `insert into public.event_health (event_key, data) values ('ebileta:2153', '{}')`);
-await as(A, `delete from public.events where key = 'ebileta:2153'`);
+const busy = (await as(A, `select public.delete_event('ebileta:2153') d`)).rows[0].d;
+ok(busy.deleted === false && busy.counts.requests > 0 && busy.counts.listings > 0 && busy.by.includes('Aldo') && busy.by.includes('Ergi'),
+  'an event with the team\'s open requests and listings is not deleted, naming whose', busy);
+/* the cascades themselves, once the lots are gone (as the database owner) */
+await db.query(`delete from public.purchases where event_key = 'ebileta:2153'`);
+await db.query(`delete from public.events where key = 'ebileta:2153'`);
 const left = (await db.query(`select (select count(*)::int from public.requests) r, (select count(*)::int from public.request_state) s,
   (select count(*)::int from public.scans) sc, (select count(*)::int from public.event_health) h,
   (select event_key from public.listings where listing_id = '13988951528') l`)).rows[0];

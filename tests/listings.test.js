@@ -425,3 +425,37 @@ test('a bought request is never alerted, even when its sector is scanned for ano
   assert.equal(C.__sent[0].title, 'No longer fillable · 12');
   assert.equal(C.__sent[0].message, 'Kosova - Austria\n\u{1F534} 12 ×4 SHORT — 0 options · Ana K.');
 });
+
+test('a listing finds a hand-made event and its venue section (2026-12-04)', () => {
+  /* no ticket site: its sectors are its venue's sections (SK.events.withVenues),
+   * so viagogo's section name matches one, as it does a site's sector */
+  const m = {
+    requests: [],
+    events: { 'ev:e1': { key: 'ev:e1', site: null, title: 'Albania vs Serbia', date: '25.03.2027 20:45', venueId: 'v1', extra: {}, sectors: [] } },
+    venues: { v1: { id: 'v1', name: 'Air Albania Stadium', sections: [{ code: 'N101', name: 'North lower' }, { code: 'N102', name: '' }] } }
+  };
+  W.SK.events.withVenues(m.events, m.venues);
+  const hit = W.matchListing(m, { id: '14062612642', title: 'Albania vs Serbia - World Cup Qualifier', when: '25 Mar Thu 20:45', section: 'N101' }, 'u1');
+  assert.equal(hit.eventKey, 'ev:e1');
+  assert.equal(hit.sectorId, 'N101');
+});
+
+test('phase 2: a listing, sale or last sale goes to the event that links its viagogo event, before any guess', () => {
+  const m = {
+    requests: [{ id: 'r1', userId: 'u1', listing: '1400', eventKey: 'ebileta:2160', sec: '1637' }],
+    events: {
+      'ebileta:2160': { key: 'ebileta:2160', site: 'ebileta', title: 'Albania vs Serbia', date: '25.03.2027 20:45', sectors: [], extra: {} },
+      'ev:e2': { key: 'ev:e2', site: null, title: 'Albania vs Serbia (friendly)', date: '01.06.2027 18:00', venueId: 'v1', extra: {}, sectors: [],
+        links: [{ market: 'viagogo', id: '161600001', url: '' }] }
+    },
+    venues: { v1: { id: 'v1', name: 'Air Albania Stadium', sections: [{ code: 'N101', name: '' }] } }
+  };
+  W.SK.events.withVenues(m.events, m.venues);
+  const it = { title: 'Albania vs Serbia - World Cup Qualifier', when: '25 Mar Thu 20:45', section: 'N101' };
+  /* its title and date name the eBileta event; its viagogo event is linked to the other one */
+  const hit = W.matchListing(m, Object.assign({ id: '1401', vgEventId: '161600001' }, it), 'u1');
+  assert.equal(hit.eventKey, 'ev:e2');
+  assert.equal(hit.sectorId, 'N101');
+  assert.equal(W.matchListing(m, Object.assign({ id: '1401', vgEventId: '161699999' }, it), 'u1').eventKey, 'ebileta:2160', 'not linked: guessed, as before');
+  assert.equal(W.matchListing(m, Object.assign({ id: '1400', vgEventId: '161600001' }, it), 'u1').eventKey, 'ebileta:2160', 'a request still decides first');
+});

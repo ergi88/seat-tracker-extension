@@ -70,11 +70,13 @@ const LastSaleScan = (() => {
     return { every, here: m.settings.lastSaleScan !== false };
   }
 
+  /* events: every viagogo event an upcoming event links joins by itself (plan 2.7) */
   function planOf(m) {
     return L.scanPlan({
       listings: Object.values(m.listings || {}),
       teamPrices: Object.values(m.teamPrices || {}),
-      watch: SK.settings.normalize(m.team || {}).lastSaleEvents
+      watch: SK.settings.normalize(m.team || {}).lastSaleEvents,
+      events: m.events || {}
     }, Date.now());
   }
   const targetsOf = m => planOf(m).on;

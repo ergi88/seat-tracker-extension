@@ -24,6 +24,8 @@ function sectorOf(ev, secId) {
 }
 
 function eventUrlOf(ev) {
+  /* a hand-made event's page is its original ticket link */
+  if (ev && !ev.site) return ev.ticketUrl || '';
   const site = ev && SK.site(ev.site);
   return site ? site.eventUrl(ev) : '';
 }
@@ -68,6 +70,7 @@ function priceTagOf(m, r) {
  * requests. null on the event = the team default; 0 = off; a site that says
  * nothing about sweeping is never swept unless the event asks for it. */
 function sweepMinutesOf(ev, team) {
+  if (ev && !ev.site) return 0;                     // a hand-made event has nothing to scan
   const site = ev && SK.site(ev.site);
   const own = ev && ev.extra && ev.extra.sweepMin;
   if (own !== undefined && own !== null) return Number(own) > 0 ? Math.max(1, Number(own)) : 0;
@@ -78,6 +81,7 @@ function sweepMinutesOf(ev, team) {
 
 /* null = the team default, 0 = off */
 function autoMinutesOf(ev, team) {
+  if (ev && ev.key && !ev.site) return 0;           // nor anything to auto-check
   const dflt = team && team.autoMin !== undefined && team.autoMin !== null ? Number(team.autoMin) : 5;
   const mins = ev && ev.autoMin !== null && ev.autoMin !== undefined ? Number(ev.autoMin) : dflt;
   return mins > 0 ? Math.max(1, mins) : 0;
@@ -247,7 +251,7 @@ async function registerEvent(siteId, id, hint) {
       sectors: hint.sectors || [], extra: withInfo(hint.extra || {}, hint.title, hint.date, hint.venue), cats: {}, created_by: me
     });
     if (hint.sectors && hint.sectors.length) loadedAt.set(key, Date.now());
-    return ev;
+    return (await placeSiteEvent(key)) || ev;
   }
 
   const changes = {};
@@ -260,7 +264,61 @@ async function registerEvent(siteId, id, hint) {
     const sectors = mergeSectors(m, ev, hint.sectors);
     if (JSON.stringify(sectors) !== JSON.stringify(ev.sectors)) changes.sectors = sectors;
   }
-  return Object.keys(changes).length ? Remote.patchEvent(key, changes) : ev;
+  if (Object.keys(changes).length) ev = await Remote.patchEvent(key, changes);
+  return (await placeSiteEvent(key)) || ev;
+}
+
+/* A ticket-site event gets its venue and its local day and time (2026-12-04):
+ * the venue matched from the site's venue text by name or another spelling
+ * (SK.events.matchVenue; one nobody has yet is added with the site's spelling
+ * and the default time zone), the day and time read from the site's date
+ * text, only while no other event holds that venue, day and time. Only what
+ * is missing is filled, so it runs once per event; it never fails the caller.
+ * -> the event, or null when nothing changed */
+async function placeSiteEvent(key) {
+  try {
+    let m = await model();
+    let ev = m.events[key];
+    if (!ev || !ev.site || (ev.venueId && ev.startsOn)) return null;
+    const info = SK.util.eventInfo(ev);
+    const text = String(info.venue || '').trim();
+    let venueId = ev.venueId || null;
+    if (!venueId && text) {
+      let hit = SK.events.matchVenue(text, m.venues);
+      if (!hit) {
+        try {
+          hit = await Remote.insertVenue({ id: SK.util.newId('v'), name: text.slice(0, 120), aliases: [text] });
+        } catch (e) {
+          /* another PC added it a moment ago */
+          try { await Remote.pull(); } catch (e2) { /* use what this PC has */ }
+          m = await model();
+          ev = m.events[key] || ev;
+          hit = SK.events.matchVenue(text, m.venues);
+        }
+      }
+      venueId = hit ? hit.id : null;
+    }
+    const changes = {};
+    if (venueId && venueId !== ev.venueId) changes.venue_id = venueId;
+    const when = ev.startsOn ? null : SK.events.whenFromSite(ev.date, ev.title);
+    if (when) {
+      const slot = t => String(t || '').slice(0, 5) || 'tba';
+      const taken = venueId && Object.values(m.events).some(e => e.key !== key && e.venueId === venueId && e.startsOn === when.startsOn
+        && e.status !== 'cancelled' && slot(e.startsTime) === slot(when.startsTime));
+      if (!taken) { changes.starts_on = when.startsOn; changes.starts_time = when.startsTime || null; }
+    }
+    if (!Object.keys(changes).length) return null;
+    try {
+      return await Remote.patchEvent(key, changes);
+    } catch (e) {
+      /* the slot went meanwhile: the venue alone */
+      if (!changes.venue_id) return null;
+      return await Remote.patchEvent(key, { venue_id: changes.venue_id });
+    }
+  } catch (e) {
+    console.warn('[Seat Tracker] venue and time of', key, ':', e.message);
+    return null;
+  }
 }
 
 async function registerFromUrl(url, hint) {
@@ -293,6 +351,8 @@ async function ensureEvent(key, opts) {
   const m = await model();
   const ev = m.events[key];
   if (!ev) throw new Error('unknown event ' + key);
+  /* a hand-made event: its sectors are its venue's sections, no adapter */
+  if (!ev.site) return ev;
   const site = SK.site(ev.site);
   if (!site) throw new Error('unknown site ' + ev.site);
   const fresh = ev.sectors && ev.sectors.length && Date.now() - (loadedAt.get(key) || 0) < site.sectorMaxAgeMs;
@@ -354,23 +414,244 @@ async function setEventSweepMin(key, minutes) {
   return minutes;
 }
 
-/* Delete an event nobody has open requests in. Done requests, scans and
- * health go with it; tracking it again later brings back the same [n]. */
+/* Delete an event nobody on the team has an open request, a lot, a listing or
+ * a sale on (schema.sql delete_event counts them all, teammates' too). Done
+ * requests, scans and health go with it; tracking a ticket-site event again
+ * later brings back the same [n].
+ * -> { deleted: true, removedRequests } | delete_event's { deleted: false,
+ *    reason: 'in_use', counts, by } (SK.events.inUseText says it; offer Archive) */
 async function forgetEvent(key) {
   const m = await model();
   if (!m.events[key]) throw new Error('unknown event');
-  const open = openRequests(m, key);
-  if (open.length) {
-    const names = [...new Set(open.map(r => (m.profiles[r.userId] || {}).displayName || 'someone'))];
-    throw new Error(`This event still has ${SK.util.plural(open.length, 'open request')} (${names.join(', ')}). They must be done or deleted first.`);
-  }
   const removed = m.requests.filter(r => r.eventKey === key).length;
-  await Remote.deleteEvent(key);
+  const answer = await Remote.deleteEvent(key);
+  if (answer && answer.deleted === false && answer.reason === 'in_use') return answer;
   const all = await chrome.storage.local.get(null);
   const caches = Object.keys(all).filter(k => k.startsWith(`cache:${key}:`));
   if (caches.length) await chrome.storage.local.remove(caches);
   loadedAt.delete(key);
-  return { removedRequests: removed };
+  return { deleted: true, removedRequests: removed };
+}
+
+/* ------------------------------------------------------------------ *
+ * Hand-made events and venues (2026-12-04, core/events.js)            *
+ *                                                                     *
+ * An event with no ticket site: typed in the New event form, never    *
+ * scanned, never requested; lots, listings, sales and the price list   *
+ * work on it like on any event. The form is checked here exactly as    *
+ * the database will check it, so its words come back before a write.   *
+ * ------------------------------------------------------------------ */
+
+/* what the form sends, as SK.events.check takes it */
+function eventFields(fields, site) {
+  const f = Object.assign({}, fields || {}, { site: site || null });
+  if (!Array.isArray(f.links)) f.links = SK.events.formLinks(f);
+  return f;
+}
+
+const problems = res => new Error(res.errors.join(' '));
+
+/* Phase 2 (plan 2.7): before an event gets a viagogo event it did not have,
+ * Save asks what already carries it elsewhere (link_event_items, a dry run
+ * with the form's viagogo numbers). Anything there: nothing is written, the
+ * answer is { confirm: counts, text } and the form asks; "Link and save"
+ * sends the same fields again with opts.confirmed, which writes, then moves
+ * it all onto the event in one step. opts.purchases: the caller's own lots
+ * to move too (a group of lots with only a typed title).
+ * -> counts, or null when nothing would move (or the database is older) */
+async function wouldMove(key, ids, purchases) {
+  if (!ids.length && !purchases.length) return null;
+  const counts = await Remote.linkEventItems(key, false, purchases, ids);
+  return counts && counts.total > 0 ? counts : null;
+}
+async function moveOnto(key, purchases) {
+  const moved = await Remote.linkEventItems(key, true, purchases);
+  if (moved && moved.total > 0) { try { await Remote.pull(); } catch (e) { /* the next sync brings them */ } }
+  return moved;
+}
+const purchaseIds = opts => ((opts && opts.purchases) || []).map(String).filter(Boolean).slice(0, 500);
+
+/* -> { event, warnings, moved } | { confirm, text } */
+async function createEvent(fields, userId, opts) {
+  if (!userId) throw new Error('Sign in first.');
+  try { await Remote.pull(); } catch (e) { /* check against what this PC has; the database checks again */ }
+  const m = await model();
+  const f = eventFields(fields, null);
+  const res = SK.events.check(f, { events: m.events, venues: m.venues, now: Date.now() });
+  if (res.errors.length) throw problems(res);
+  const key = SK.events.newKey();
+  const purchases = purchaseIds(opts);
+  const ids = SK.events.vgIdsOf({ links: res.links });
+  if (!(opts && opts.confirmed)) {
+    const counts = await wouldMove(key, ids, purchases);
+    if (counts) return { confirm: counts, text: SK.events.linkText(counts, { title: res.title }) };
+  }
+  const venue = m.venues[f.venueId] || null;
+  const date = SK.events.dateText({ startsOn: f.startsOn, startsTime: f.startsTime });
+  const row = Object.assign({
+    key, site: null, site_id: null, title: res.title, date, sectors: [], cats: {},
+    extra: { info: SK.util.splitEventTitle(res.title, { date, venue: venue ? venue.name : '' }) }, created_by: userId
+  }, SK.events.eventRow({
+    venueId: f.venueId, kind: f.kind, details: res.details, titleAuto: !!f.titleAuto, startsOn: f.startsOn,
+    startsTime: f.startsTime || '', status: res.status, links: res.links, ticketUrl: res.ticketUrl,
+    faceCurrency: res.faceCurrency, notes: f.notes || ''
+  }));
+  const event = await Remote.createEvent(row);
+  const moved = opts && opts.confirmed ? await moveOnto(event.key, purchases) : null;
+  return { event, warnings: res.warnings, moved };
+}
+
+/* Edit event (both kinds): a ticket-site event keeps the site's title, date
+ * and sectors (viagogo guessing and the phone commands read them); the rest
+ * is anyone's on the team to change. A viagogo link it did not have asks
+ * first, as createEvent does. -> { event, warnings, moved } | { confirm, text } */
+async function updateEventInfo(key, fields, userId, opts) {
+  if (!userId) throw new Error('Sign in first.');
+  try { await Remote.pull(); } catch (e) { /* as above */ }
+  const m = await model();
+  const ev = m.events[key];
+  if (!ev) throw new Error('That event no longer exists.');
+  const f = eventFields(fields, ev.site);
+  const res = SK.events.check(f, { events: m.events, venues: m.venues, key, now: Date.now() });
+  if (res.errors.length) throw problems(res);
+  const purchases = purchaseIds(opts);
+  const ids = SK.events.vgIdsOf({ links: res.links });
+  const linking = SK.events.newVgIds(SK.events.vgIdsOf(ev), ids).length > 0 || purchases.length > 0;
+  if (linking && !(opts && opts.confirmed)) {
+    const counts = await wouldMove(key, ids, purchases);
+    if (counts) return { confirm: counts, text: SK.events.linkText(counts, { num: ev.num, title: ev.site ? ev.title : res.title }) };
+  }
+  const changes = SK.events.eventRow({
+    venueId: f.venueId || null, kind: f.kind, details: res.details, startsOn: f.startsOn || '',
+    startsTime: f.startsTime || '', status: res.status, links: res.links, ticketUrl: res.ticketUrl,
+    faceCurrency: res.faceCurrency, notes: f.notes || ''
+  });
+  if (!ev.site) {
+    const venue = m.venues[f.venueId] || null;
+    changes.title = res.title;
+    changes.title_auto = !!f.titleAuto;
+    changes.date = SK.events.dateText({ startsOn: f.startsOn, startsTime: f.startsTime });
+    changes.extra = Object.assign({}, ev.extra, { info: SK.util.splitEventTitle(res.title, { date: changes.date, venue: venue ? venue.name : '' }) });
+  }
+  const event = await Remote.patchEvent(key, changes);
+  const moved = linking && opts && opts.confirmed ? await moveOnto(key, purchases) : null;
+  return { event, warnings: res.warnings, moved };
+}
+
+/* ------------------------------------------------------------------ *
+ * A ticket site on a hand-made event (phase 3, plan 6)                *
+ *                                                                     *
+ * The hand-made event is merged into the ticket-site event: the site  *
+ * event's key stays (every page of the site finds it by it), and      *
+ * everything on the hand-made one moves onto it, everyone's.          *
+ * ------------------------------------------------------------------ */
+
+/* Add ticket-site link (opts.url: a hand-made event's menu) or Merge on
+ * "Is this #31?" (opts.into: a site event already tracked): the site event,
+ * loaded from its link with its sectors when it is new, then the database's
+ * dry run in words. Nothing is merged yet.
+ * -> { from, into: { key, num, title, siteLabel }, created, text } */
+async function mergePreview(fromKey, opts) {
+  opts = opts || {};
+  try { await Remote.pull(); } catch (e) { /* use what this PC has */ }
+  let m = await model();
+  const from = m.events[fromKey];
+  if (!from) throw new Error('That event no longer exists.');
+  if (from.site) throw new Error(SK.events.mergeRefused({ reason: 'not_hand_made' }));
+  let intoKey = String(opts.into || '');
+  let created = false;
+  if (!intoKey) {
+    const url = String(opts.url || '').trim();
+    if (!url) throw new Error(`Paste the event's link on ${SK.siteList().map(x => x.label).join(', ')}.`);
+    const before = new Set(Object.keys(m.events));
+    const ev = await registerFromUrl(url);
+    created = !before.has(ev.key);
+    intoKey = ev.key;
+    /* its sectors, so the lots' sections find theirs */
+    await ensureEvent(intoKey).catch(e => console.warn('[Seat Tracker] loading', intoKey, ':', e.message));
+    m = await model();
+  }
+  const into = m.events[intoKey];
+  if (!into) throw new Error('That event no longer exists.');
+  if (!into.site) throw new Error(SK.events.mergeRefused({ reason: 'no_site' }));
+  const dry = await Remote.mergeIntoSiteEvent(fromKey, intoKey, true);
+  if (!dry || dry.dry !== true) throw new Error(SK.events.mergeRefused(dry));
+  const site = SK.site(into.site);
+  return {
+    from: fromKey, created, text: SK.events.mergeText(dry, from, into),
+    into: { key: into.key, num: into.num || 0, title: into.title || into.key, siteLabel: site ? site.label : into.site }
+  };
+}
+
+/* Merge: in one step on the database (merge_into_site_event); a full pull
+ * then brings the site event as it is now, and drops the hand-made one.
+ * -> { merged: true, key, num, text } */
+async function mergeEvents(fromKey, intoKey) {
+  const answer = await Remote.mergeIntoSiteEvent(fromKey, intoKey, false);
+  if (!answer || answer.merged !== true) throw new Error(SK.events.mergeRefused(answer));
+  try { await Remote.pull({ full: true }); } catch (e) { /* the next sync brings it */ }
+  const m = await model();
+  return { merged: true, key: answer.key, num: answer.num, text: SK.events.mergedText(answer, m.events[answer.key] || { key: answer.key }) };
+}
+
+/* Back on the question: a site event loaded only for it goes again, while
+ * nothing is on it (delete_event refuses otherwise, and then it stays). */
+async function mergeBack(intoKey, created) {
+  if (!created || !intoKey) return { removed: false };
+  const m = await model();
+  if (!m.events[intoKey] || !m.events[intoKey].site) return { removed: false };
+  const answer = await forgetEvent(intoKey).catch(() => null);
+  return { removed: !!(answer && answer.deleted) };
+}
+
+/* Keep apart: the site event remembers, for the whole team, that this
+ * hand-made event is another one (extra.apart; extra is written whole, so
+ * the newest is read first) */
+async function keepApart(siteKey, handKey) {
+  try { await Remote.pull(); } catch (e) { /* use what this PC has */ }
+  const m = await model();
+  const ev = m.events[siteKey];
+  if (!ev || !ev.site) throw new Error('That event no longer exists.');
+  const apart = SK.events.apartOf(ev);
+  if (apart.includes(String(handKey))) return { changed: false };
+  await Remote.patchEvent(siteKey, { extra: Object.assign({}, ev.extra, { apart: apart.concat(String(handKey)).slice(-50) }) });
+  return { changed: true };
+}
+
+/* New venue / Edit venue. The popup edits no sections or drawn map (the app
+ * does): fields left out stay as they are. -> { venue, warnings } */
+async function saveVenue(fields, userId) {
+  if (!userId) throw new Error('Sign in first.');
+  try { await Remote.pull(); } catch (e) { /* as above */ }
+  const m = await model();
+  const f = Object.assign({}, fields || {});
+  const was = f.id ? m.venues[f.id] : null;
+  if (f.id && !was) throw new Error('That venue no longer exists.');
+  if (!f.tz && !was) f.tz = SK.events.DEFAULT_TZ;
+  if (!f.tz && was) f.tz = was.tz;
+  const res = SK.events.venueCheck(f, m.venues);
+  if (res.errors.length) throw problems(res);
+  const withSections = f.sections !== undefined || typeof f.sectionsText === 'string';
+  const row = SK.events.venueRow(Object.assign({}, f, {
+    name: res.name, city: res.city, country: res.country, tz: res.tz, sections: withSections ? res.sections : undefined
+  }));
+  const venue = was ? await Remote.patchVenue(was.id, row) : await Remote.insertVenue(Object.assign({ id: SK.util.newId('v') }, row));
+  return { venue, warnings: res.warnings };
+}
+
+/* only while no event is at it (the database refuses too) */
+async function deleteVenue(id) {
+  try { await Remote.pull(); } catch (e) { /* as above */ }
+  const m = await model();
+  const v = m.venues[id];
+  if (!v) throw new Error('That venue no longer exists.');
+  const at = Object.values(m.events).filter(e => e.venueId === id).sort((a, b) => (a.num || 0) - (b.num || 0));
+  if (at.length) {
+    const names = at.slice(0, 5).map(e => `#${e.num} ${e.title || e.key}`).join(', ') + (at.length > 5 ? ` +${at.length - 5}` : '');
+    throw new Error(`${SK.util.plural(at.length, 'event')} ${at.length === 1 ? 'is' : 'are'} at ${v.name}: ${names}. Move ${at.length === 1 ? 'it' : 'them'} to another venue first.`);
+  }
+  await Remote.deleteVenue(id);
+  return { deleted: true };
 }
 
 /* Remember which tracked event and sector a viagogo listing turned out to be,
@@ -404,6 +685,8 @@ const CRITERIA = ['sec', 'qty', 'cats', 'warn', 'opts', 'together', 'done', 'bou
 
 async function addRequest(fields, userId) {
   if (!userId) throw new Error('Sign in first.');
+  const known = (await model()).events[fields.eventKey];
+  if (known && !known.site) throw new Error('This event has no ticket site to scan, so it takes no requests.');
   let ev;
   try { ev = await ensureEvent(fields.eventKey); }
   catch (e) { ev = (await model()).events[fields.eventKey]; if (!ev) throw e; }
@@ -551,6 +834,8 @@ async function doScanEvent(key, scope, opts) {
     await loginWarning(SK.site((await model()).events[key] ? (await model()).events[key].site : ''), e.message);
     throw e;
   }
+  /* a hand-made event: no site to read */
+  if (!ev.site) return { scanned: 0, errors: [], ids: [], skipped: 'This event has no ticket site to scan.' };
   const site = SK.site(ev.site);
   /* ensureEvent has just re-read the sector list, labels and all, so this is
    * the moment a stand going back on sale can be seen — for nothing */
@@ -645,7 +930,7 @@ async function doScanEvent(key, scope, opts) {
 async function scanTrackedAll(opts, userId) {
   const m = await model();
   const keys = [...new Set(openRequests(m, null, userId).map(r => r.eventKey))]
-    .filter(k => m.events[k])
+    .filter(k => m.events[k] && m.events[k].site)
     .sort(byEventNumber(m));
   let scanned = 0, reused = 0;
   const errors = [], scannedKeys = [];
@@ -790,6 +1075,7 @@ async function keepViagogoSector({ eventKey, label, amount, currency }) {
   const m = await model();
   const ev = m.events[eventKey];
   if (!ev) throw new Error('That event no longer exists.');
+  if (!ev.site) throw new Error('This event takes its sections from its venue: add the section to the venue in the app.');
   const site = SK.site(ev.site);
   if (!site || !site.keepSectors) throw new Error(`${site ? site.label : ev.site} lists every sector on its page: there is no removed sector to save.`);
   const E = SK.ebileta;
@@ -984,6 +1270,7 @@ async function previewScan(url) {
 
 /* the ISO code a site's prices are in: RSD on eFinity, € -> EUR on Posttick */
 function faceCurrency(ev) {
+  if (ev && !ev.site && ev.faceCurrency) return ev.faceCurrency;
   const site = ev && SK.site(ev.site);
   if (site && site.priceCurrency) return site.priceCurrency;
   return SK.profit.currencyOf(currencyOf(ev)) || 'EUR';
@@ -997,6 +1284,7 @@ async function faceFor(msg) {
   let face = null;
   const key = msg.eventKey || (msg.url ? (SK.eventForUrl(String(msg.url)) || {}).key : null);
   const ev = key && m.events[key];
+  if (ev && !ev.site) throw new Error('This event has no ticket site: there are no face values to read.');
   if (ev) {
     const site = SK.site(ev.site);
     const sectors = (ev.sectors || []).map(sec => {
@@ -1057,7 +1345,7 @@ function onSaleNow(m, key) {
 async function checkOpenSectors(key) {
   const m = await model();
   const ev = m.events[key];
-  if (!ev) return { opened: [] };
+  if (!ev || !ev.site) return { opened: [] };
   const health = m.health[key] || {};
   const now = onSaleNow(m, key);
   const known = new Set((health.openSectors || []).map(String));
@@ -1083,7 +1371,7 @@ async function checkOpenSectors(key) {
 async function sweepSectors(key, opts) {
   const before = await model();
   const ev = before.events[key];
-  if (!ev) return { swept: 0 };
+  if (!ev || !ev.site) return { swept: 0 };
   if (!(opts && opts.force) && !sweepMinutesOf(ev, before.team)) return { swept: 0, off: true };
 
   /* what every sector looked like before this sweep, as the team last saw it */
@@ -1182,14 +1470,17 @@ function keepUploaded(it, was) {
   return it;
 }
 
-/* which tracked event and sector a listing belongs to: its request, else the viagogo pairing */
+/* Which tracked event and sector a listing (sale, last sale) belongs to:
+ * its request first; then the event whose viagogo links hold its viagogo
+ * event (exact, plan 2.7); then the guess among events with no viagogo link
+ * (SK.viagogo.pickEvent does both). it: { id, vgEventId, title, when, section } */
 function matchListing(m, it, userId) {
   const r = it.id ? m.requests.find(x => x.userId === userId && x.listing === it.id) : null;
   if (r) return { eventKey: r.eventKey, sectorId: String(r.sec) };
   const events = Object.values(m.events).map(ev => ({
-    key: ev.key, site: ev.site, title: ev.title, date: ev.date, sectors: ev.sectors || [], viagogo: (ev.extra || {}).viagogo || null
+    key: ev.key, site: ev.site, title: ev.title, date: ev.date, sectors: ev.sectors || [], links: ev.links || [], viagogo: (ev.extra || {}).viagogo || null
   }));
-  const pick = SK.viagogo.pickEvent({ title: it.title, when: it.when }, events);
+  const pick = SK.viagogo.pickEvent({ vgEventId: it.vgEventId || '', title: it.title, when: it.when }, events);
   if (!pick) return { eventKey: null, sectorId: null };
   const ev = events.find(e => e.key === pick.key);
   const sec = SK.viagogo.sectorFor(ev, it.section);
@@ -1282,7 +1573,7 @@ async function saveSales(items, userId) {
     /* the listing it was sold from knows its event and sector best */
     const l = it.listingId ? m.listings[it.listingId] : null;
     const match = l && l.eventKey ? { eventKey: l.eventKey, sectorId: l.sectorId }
-      : matchListing(m, { id: it.listingId || '', title: it.title, when: it.when, section: it.section }, userId);
+      : matchListing(m, { id: it.listingId || '', vgEventId: it.vgEventId, title: it.title, when: it.when, section: it.section }, userId);
     const same = k => String(was[k] === null || was[k] === undefined ? '' : was[k]) === String(it[k] === null || it[k] === undefined ? '' : it[k]);
     if (was && SALE_KEYS.every(same) && was.eventKey === match.eventKey && String(was.sectorId) === String(match.sectorId)) continue;
     rows.push({
@@ -1343,7 +1634,7 @@ async function saveLastSale(item, userId) {
   try {
     /* still the same sale: skipped, the saved one keeps its first time */
     if (same) return { sale: latest, isNew: false };
-    const match = matchListing(m, { id: '', title: it.title, when: it.when, section: it.section }, userId);
+    const match = matchListing(m, { id: '', vgEventId: it.vgEventId, title: it.title, when: it.when, section: it.section }, userId);
     const row = {
       vg_key: it.vgKey, vg_event_id: it.vgEventId, event_key: match.eventKey, sector_id: match.sectorId,
       title: it.title, event_when: it.when, section: it.section, row_label: it.row,
@@ -1649,6 +1940,13 @@ function checkoutTicketRows(p, checkout, userId) {
  * typed. The tickets are saved after the lots; if they cannot be (a
  * database without them), the lots stay counted and the app can make them.
  * -> { purchases, tickets: how many were saved, ticketsError } */
+/* the seller of your newest lot that names one ('' = none yet) */
+function lastSeller(m, userId) {
+  const mine = Object.values(m.purchases || {}).filter(p => p.userId === userId && p.boughtFrom);
+  mine.sort((a, b) => String(b.boughtOn).localeCompare(String(a.boughtOn)));
+  return mine.length ? mine[0].boughtFrom : '';
+}
+
 async function savePurchases(items, userId) {
   if (!userId) throw new Error('Sign in first.');
   const m = await model();
@@ -1658,7 +1956,8 @@ async function savePurchases(items, userId) {
   const rows = (items || []).map(it => {
     const account = (m.accounts || {})[it.accountId];
     if (!account || account.userId !== userId) throw new Error('Pick one of your buying accounts.');
-    if (!m.events[it.eventKey]) throw new Error('Track this event first: a purchase belongs to a tracked event.');
+    const ev = m.events[it.eventKey];
+    if (!ev) throw new Error('Pick the event first (+ New event if it is not there): a purchase belongs to an event.');
     const r = it.requestId ? m.requests.find(x => x.id === it.requestId) : null;
     const qty = U.clampInt(it.qty, 1, 1, 999);
     const price = Number(it.price) > 0 ? Math.round(Number(it.price) * 100) / 100 : null;
@@ -1669,7 +1968,9 @@ async function savePurchases(items, userId) {
       sector_id: it.sectorId ? String(it.sectorId) : null,
       qty, price, currency,
       spent_all: price ? SK.profit.lekAt(price * qty, currency, m.fx, override, Date.now()) : null, spent_auto: true,
-      bought_on: today, order_ref: String(it.orderRef || '').trim(), notes: String(it.notes || '').trim()
+      bought_on: today, order_ref: String(it.orderRef || '').trim(), notes: String(it.notes || '').trim(),
+      /* Bought on: what the form says, else the event's ticket site, else your last one */
+      bought_from: String(it.boughtFrom !== undefined ? it.boughtFrom : SK.events.sellerDefault(ev, lastSeller(m, userId))).trim().slice(0, 60)
     };
   });
   const saved = await Remote.insertPurchases(rows);

@@ -101,6 +101,22 @@ what you type to the teammates you tick — on their phones and on every PC they
 are signed in to. The section and event it was sent from are added above your
 text, so "raise?" still makes sense on a phone.
 
+**Selling for someone else** (the app) writes two of these for you, to that
+one teammate only: when you mark tickets as theirs (*"I am selling 2 tickets
+for you: they show in your app, held by me."*), and when a handover of their
+money is recorded, by you or by them (*"I handed over the money of the tickets
+I sold for you: see Money in the app."*). They name the event, never an amount
+or a price. Someone outside the team gets nothing.
+
+**Transfer** (the app: handing a lot, or some of its tickets, to a teammate for
+good) writes them too, one teammate at a time: the offer to the teammate (*"I
+am handing you 3 tickets: accept them in the app's Inbox, with one of your
+buying accounts."*), and back to you when they decline (*"I declined the 3
+tickets you offered me: they stay yours."*) or accept (*"I accepted the 3
+tickets you handed me: they are mine now."*). Changing an offer sends nothing
+unless it goes to someone else; taking it back sends nothing. Again the event
+and how many tickets, never an amount or a price.
+
 Nothing else about the team is ever sent on its own: no price change, no
 "only us in this sector" and no scan result leaves a PC unless someone presses
 send. Recipients keep control at their end — their own switch for this

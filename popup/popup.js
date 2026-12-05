@@ -24,6 +24,12 @@
   let statusFilter = local.get('sk.listingStatus', 'all');   // all | active | pending | deactivated | sold | other
   let search = '';            // the header search: sector or listing ID
   let menuFor = null;
+  let addTab = local.get('sk.addTab', 'request');   // request | event: the Add box's tab, this PC
+  let editing = null;         // the event whose Edit event form is open
+  let inUse = null;           // { key, text }: Delete event was refused (delete_event in_use)
+  let siteLinkFor = null;     // the hand-made event whose Add ticket-site link box is open (phase 3)
+  let siteLinkText = '';      // what is typed in it, kept across redraws
+  let merging = null;         // the question before Merge: { from, into, created, text, where: 'card' | 'pairs' }
   let muteMenu = false;
   let dirty = false;
   let notice = null;
@@ -348,6 +354,12 @@
       const gh = ui.el('div', 'group-head');
       gh.append(ui.el('span', 'group-title', g.title));
       if (g.sub) gh.append(ui.el('span', 'group-sub', g.sub));
+      /* a viagogo event no event has (plan 2.7): New event, filled from it;
+       * Save then moves these listings (and the team's) onto it */
+      if (!g.event && g.key !== 'ignored') {
+        gh.append(ui.button('Make this an event', 'mini', () => makeEvent(g.items),
+          'New event filled from these listings: name, date, venue and the viagogo link. Its listings, sales and last sales move onto it.'));
+      }
       box.append(gh);
       /* what this event is worth: tickets, what they cost, what they earn */
       const t = g.totals;
@@ -358,6 +370,12 @@
         sum.append(ui.el('span', t.total >= 0 ? 'up' : 'dn', `${P.formatLek(t.total, true)} ${P.winRateText(t.winRate)}`));
       } else {
         sum.append(ui.el('span', 'muted', 'no buy price yet'));
+      }
+      /* tickets sold for someone else: theirs, left out of the money above */
+      if (t.others && t.others.tickets) {
+        const o = ui.el('span', 'muted', `+ ${U.plural(t.others.tickets, 'ticket')} for others`);
+        o.title = 'Tickets these listings sell for someone else (marked in the app). Their money is theirs: it is not in the cost and profit here.';
+        sum.append(o);
       }
       box.append(sum);
       const ul = ui.el('ul', 'reqs');
@@ -374,7 +392,7 @@
               await refresh(true);
             } catch (e) { ctx.notice(e.message, true); }
           },
-          onTrackEvent: () => ctx.notice('Open the event on viagogo and press "Track this event" in the drawer, or paste its link into Add a request.'),
+          onTrackEvent: () => ctx.notice('Open the event on viagogo and press "Track this event" in the drawer, or paste its link into Add → Request.'),
           onLink: () => ctx.notice('Open my.viagogo.com/listings and press "Add as request" on that card — the sector is matched for you there.')
         }));
       }
@@ -410,27 +428,42 @@
     const head = ui.el('div', 'list-head');
     head.append(ui.el('span', 'list-title', 'Events'), ui.el('span', 'spacer'), ui.helpButton('events', document.body));
     box.append(head);
+    const pairs = search.trim() ? null : pairsBox(st);
+    if (pairs) box.append(pairs);
 
     const withRequests = st.events.filter(e => e.total > 0);
+    /* made with New event: no ticket site, so no requests; a list of their own */
+    const made = st.events.filter(e => e.hasSite === false).sort((a, b) => (a.startsAt || 9e15) - (b.startsAt || 9e15) || a.num - b.num);
 
     /* searching: every event with a match, archived or collapsed or not, and only the matches */
     const q = search.trim();
     if (q) {
       const hits = withRequests.filter(ev => st.requests.some(r => r.eventKey === ev.key && ui.requestMatches(r, ev, q)));
-      if (!hits.length) box.append(ui.el('p', 'empty', `No request matches "${q}".`));
+      const madeHits = made.filter(ev => U.normKey(SK.events.searchText(ev)).includes(U.normKey(q)));
+      if (!hits.length && !madeHits.length) box.append(ui.el('p', 'empty', `No request or event matches "${q}".`));
       for (const ev of hits) box.append(eventBlock(ev, q));
+      for (const ev of madeHits) box.append(handCard(ev));
       return;
     }
     const shown = withRequests.filter(e => showArchived || !e.archived);
     if (!shown.length) {
       box.append(ui.el('p', 'empty', st.events.length
         ? 'You have no requests yet. Add one below.'
-        : 'No events yet. Open an event page on eBileta, eFinity or Posttick and press "Track this event", or paste its link under "Add a request".'));
+        : 'No events yet. Open an event page on eBileta, eFinity or Posttick and press "Track this event", or paste its link under "Add". An event with no ticket site: Add → New event.'));
     }
     for (const ev of shown) box.append(eventBlock(ev));
 
-    /* events nobody has requests in: safe to delete */
-    const idle = st.events.filter(e => e.teamTotal === 0);
+    const madeShown = made.filter(e => showArchived || !e.archived);
+    if (madeShown.length) {
+      const mh = ui.el('div', 'list-head');
+      mh.append(ui.el('span', 'list-title', 'Events with no ticket site'), ui.el('span', 'spacer'),
+        ui.button('+ New event', 'mini', () => openNewEvent(null)));
+      box.append(mh);
+      for (const ev of madeShown) box.append(handCard(ev));
+    }
+
+    /* ticket-site events nobody has requests in: safe to delete */
+    const idle = st.events.filter(e => e.teamTotal === 0 && e.hasSite !== false);
     if (idle.length) {
       const det = ui.el('details', 'idle-events');
       det.open = local.get('sk.idleOpen', false);
@@ -442,15 +475,18 @@
         title.title = ev.title;
         row.append(
           title, ui.el('span', 'chip site', ev.siteLabel), ui.el('span', 'spacer'),
+          ui.button('Edit', 'mini', () => startEdit(ev), 'Edit event info: type, venue, day and time, status, links, notes'),
           ui.button('Open ↗', 'mini', () => ctx.openUrl(ev.url)),
           ui.button('Delete', 'mini danger', () => deleteEvent(ev))
         );
         det.append(row);
+        const extra = eventExtras(ev);
+        if (extra) det.append(extra);
       }
       box.append(det);
     }
 
-    const archived = withRequests.filter(e => e.archived).length;
+    const archived = withRequests.filter(e => e.archived).length + made.filter(e => e.archived).length;
     if (archived) {
       box.append(ui.button(showArchived ? 'Hide archived events' : `Show ${U.plural(archived, 'archived event')}`, 'ghost mini', () => {
         showArchived = !showArchived;
@@ -570,6 +606,7 @@
         sweepSel,
         sweepBtn,
         ui.button('Open event page ↗', 'mini', () => ctx.openUrl(ev.url)),
+        ui.button('Edit event info', 'mini', () => startEdit(ev), 'Type, venue, day and time, status, links, notes (the site\'s title stays)'),
         ui.button(ev.archived ? 'Unarchive' : 'Archive', 'mini', async () => {
           menuFor = null;
           try { await ui.send('archiveEvent', { key: ev.key, archived: !ev.archived }); } catch (e) { ctx.notice(e.message, true); }
@@ -580,9 +617,160 @@
       else if (ev.otherOwners.length) m.append(ui.el('span', 'note', `${ev.otherOwners.join(', ')} still has open requests here`));
       main.append(m);
     }
+    const extra = eventExtras(ev);
+    if (extra) sec.append(extra);
 
     if (!isCollapsed) sec.append(ui.requestList(ctx, st.requests.filter(r => r.eventKey === ev.key && (!q || ui.requestMatches(r, ev, q)))));
     return sec;
+  }
+
+  /* An event made with New event: type, venue, local day and time (or time
+   * TBA), status, its links (a missing one in the warning colour). No scan
+   * or auto controls: it has no ticket site. */
+  function handCard(ev) {
+    const E = SK.events;
+    const sec = ui.el('section', `event hand${ev.archived ? ' archived' : ''}${ev.status === 'cancelled' ? ' cancelled' : ''}`);
+    const head = ui.el('div', 'event-head');
+    const main = ui.el('div', 'event-main');
+    const line = ui.el('div', 'event-line');
+    const title = ui.el('span', 'event-title', `[${ev.num}] ${ev.title}`);
+    title.title = ev.title;
+    line.append(title, ui.el('span', 'chip site', ev.kindLabel));
+    if (ev.status && ev.status !== 'scheduled') line.append(ui.el('span', `chip status ${ev.status}`, E.statusLabel(ev.status)));
+    main.append(line);
+    const when = ui.el('div', 'event-when');
+    if (ev.whenText) when.append(ui.el('b', null, ev.whenText.replace(/^\w+ \d+ \w+ \d+ · /, '')));
+    if (ev.venue) {
+      const v = ui.el('span', 'venue', E.venueLabel(ev.venue));
+      v.title = `${E.venueLabel(ev.venue)} · ${ev.venue.tz}`;
+      when.append(v);
+    }
+    const d = dayOf({ date: ev.startsOn });
+    if (d) { const rel = fromToday(d); when.append(ui.el('span', /ago|yesterday/.test(rel) ? 'rel past' : 'rel', rel)); }
+    if (when.childNodes.length) main.append(when);
+    main.append(ui.linkChips(ctx, ev));
+    const more = ui.button('⋯', 'ghost icon', () => { menuFor = menuFor === ev.key ? null : ev.key; render(); }, 'More');
+    head.append(dateTile({ date: ev.startsOn }), main, more);
+    sec.append(head);
+    if (menuFor === ev.key) {
+      const m = ui.el('div', 'event-menu');
+      m.append(ui.button('Edit event', 'mini', () => startEdit(ev)));
+      m.append(ui.button('Add ticket-site link', 'mini', () => { siteLinkFor = ev.key; merging = null; menuFor = null; render(); },
+        'Its eBileta, Posttick or eFinity page: then it can have requests and seat scans'));
+      if (ev.ticketUrl) m.append(ui.button('Open ticket link ↗', 'mini', () => ctx.openUrl(ev.ticketUrl)));
+      m.append(archiveButton(ev), ui.button('Delete event', 'mini danger', () => deleteEvent(ev)));
+      main.append(m);
+    }
+    const extra = eventExtras(ev);
+    if (extra) sec.append(extra);
+    return sec;
+  }
+
+  function archiveButton(ev) {
+    return ui.button(ev.archived ? 'Unarchive' : 'Archive', 'mini', async () => {
+      menuFor = null;
+      if (inUse && inUse.key === ev.key) inUse = null;
+      try { await ui.send('archiveEvent', { key: ev.key, archived: !ev.archived }); } catch (e) { ctx.notice(e.message, true); }
+      refresh(true);
+    }, 'Hides the event for you only');
+  }
+
+  /* under an event: why Delete was refused (with Archive), and its Edit form */
+  function eventExtras(ev) {
+    const box = ui.el('div', 'event-extras');
+    if (inUse && inUse.key === ev.key) {
+      const warn = ui.el('div', 'event-health');
+      warn.append(ui.el('span', null, inUse.text + ' '), archiveButton(ev), ui.button('OK', 'mini ghost', () => { inUse = null; render(); }));
+      box.append(warn);
+    }
+    if (merging && merging.where === 'card' && merging.from === ev.key) box.append(mergeConfirm());
+    else if (siteLinkFor === ev.key) box.append(siteLinkBox(ev));
+    if (editing === ev.key && ctx.editDraft) {
+      box.append(ui.eventForm(ctx, {
+        draft: ctx.editDraft, event: ev,
+        onSaved: () => { editing = null; ctx.editDraft = null; menuFor = null; },
+        onCancel: () => { editing = null; ctx.editDraft = null; render(); }
+      }));
+    }
+    return box.childNodes.length ? box : null;
+  }
+
+  /* ---------------- a ticket site on a hand-made event (phase 3) ----- */
+
+  /* Add ticket-site link: paste the site's page; the PC loads the event
+   * there (with its sectors), then asks before anything is merged */
+  function siteLinkBox(ev) {
+    const box = ui.el('div', 'merge-link');
+    const input = ui.el('input', 'merge-url');
+    input.type = 'url';
+    input.placeholder = 'https://…';
+    input.value = siteLinkText;
+    input.addEventListener('input', () => { siteLinkText = input.value; });
+    const load = ui.button('Load', 'mini primary', () => ui.busy(load, async () => {
+      merging = Object.assign({ where: 'card' }, await ui.send('mergePreview', { from: ev.key, url: input.value }));
+      siteLinkText = '';
+      render();
+    }, ctx), 'Loads the event from the site, then asks before anything is merged');
+    input.addEventListener('keydown', e => { if (e.key === 'Enter') load.click(); });
+    const cancel = ui.button('Cancel', 'mini ghost', () => { siteLinkFor = null; siteLinkText = ''; render(); });
+    box.append(ui.el('span', 'note', 'This event\'s page on eBileta, Posttick or eFinity:'), input, load, cancel);
+    return box;
+  }
+
+  /* A ticket-site event that looks like a hand-made one (the same venue and
+   * day, or the same viagogo event: the worker's twins) asks whether they are
+   * the same: Merge… (the question with what moves and which number stays)
+   * or Keep apart (remembered for the whole team) */
+  function pairsBox(st) {
+    const pairs = [];
+    for (const ev of st.events) if (!ev.archived) for (const t of ev.twins || []) pairs.push({ ev, t });
+    if (!pairs.length) return null;
+    const box = ui.el('div', 'merge-pairs');
+    box.append(ui.el('div', 'merge-title', 'Same event?'));
+    for (const { ev, t } of pairs) {
+      if (merging && merging.where === 'pairs' && merging.from === t.key && merging.into.key === ev.key) {
+        box.append(mergeConfirm());
+        continue;
+      }
+      const row = ui.el('div', 'merge-ask');
+      const go = ui.button('Merge…', 'mini primary', () => ui.busy(go, async () => {
+        merging = Object.assign({ where: 'pairs' }, await ui.send('mergePreview', { from: t.key, into: ev.key }));
+        render();
+      }, ctx), 'Says first what moves and which number stays');
+      const apart = ui.button('Keep apart', 'mini', () => ui.busy(apart, async () => {
+        await ui.send('keepApart', { from: t.key, into: ev.key });
+        await refresh(true);
+      }, ctx), 'Two different events: nobody on the team is asked again');
+      row.append(ui.el('span', 'note', t.text), go, apart);
+      box.append(row);
+    }
+    return box;
+  }
+
+  /* the question before Merge: the database's dry run in words, Merge / Back */
+  function mergeConfirm() {
+    const ask = merging;
+    const box = ui.el('div', 'merge-confirm');
+    const go = ui.button('Merge', 'mini primary', () => ui.busy(go, async () => {
+      const res = await ui.send('mergeEvents', { from: ask.from, into: ask.into.key });
+      merging = null; siteLinkFor = null; menuFor = null;
+      ctx.notice(res.text);
+      await refresh(true);
+    }, ctx));
+    const back = ui.button('Back', 'mini', () => ui.busy(back, async () => {
+      merging = null;
+      if (ask.created) await ui.send('mergeBack', { into: ask.into.key, created: true }).catch(() => null);
+      await refresh(true);
+    }, ctx), ask.created ? 'Merges nothing, and takes away the site event loaded for this' : 'Merges nothing');
+    box.append(ui.el('span', 'note', ask.text), go, back);
+    return box;
+  }
+
+  function startEdit(ev) {
+    editing = ev.key;
+    ctx.editDraft = SK.events.formOf(ev);
+    menuFor = null;
+    render();
   }
 
   /* name, day, time and venue (the worker sends them; split here if not) */
@@ -645,6 +833,9 @@
     return box.childNodes.length ? box : null;
   }
 
+  /* Only when nobody on the team has an open request, a lot, a listing or a
+   * sale on it (the database counts them all): otherwise it says what is
+   * there and offers Archive, which hides it for you only. */
   async function deleteEvent(ev) {
     const done = ev.teamTotal - ev.teamOpen;
     if (ev.teamOpen) {
@@ -653,8 +844,9 @@
     }
     if (!confirm(`Delete event [${ev.num}] ${ev.title} for the whole team?${done ? `\nIts ${U.plural(done, 'done request')} will be deleted too.` : ''}`)) return;
     try {
-      await ui.send('forgetEvent', { key: ev.key });
-      ctx.notice('Event deleted.');
+      const res = await ui.send('forgetEvent', { key: ev.key });
+      if (res && res.deleted === false) inUse = { key: ev.key, text: SK.events.inUseText(res) };
+      else ctx.notice('Event deleted.');
     } catch (e) {
       ctx.notice(e.message, true);
     }
@@ -662,9 +854,41 @@
     refresh(true);
   }
 
+  /* Open New event in the Add box, filled (a draft from SK.events.draftFromViagogo) */
+  function openNewEvent(draft) {
+    if (draft && !draft.venueId && draft.venueName) {
+      draft.newVenue = { name: draft.venueName, city: draft.venueCity || '', country: '', tz: SK.events.DEFAULT_TZ, kind: 'other', capacity: '', aliases: '', notes: '' };
+    }
+    if (draft) ctx.newEventDraft = draft;
+    addTab = 'event';
+    local.set('sk.addTab', addTab);
+    $('addBox').open = true;
+    renderAdd();
+    $('addBox').scrollIntoView({ block: 'start' });
+  }
+
+  /* Make this an event: a group of listings whose viagogo event no event has */
+  function makeEvent(items) {
+    const first = items.find(l => l.title) || items[0] || {};
+    const vg = (items.find(l => l.vgEventId) || {}).vgEventId || '';
+    openNewEvent(SK.events.draftFromViagogo({ name: first.title, when: first.when, venue: first.venue, vgEventId: vg }, ctx.state.venues || []));
+  }
+
+  /* Add: a request (on a ticket-site event), or a new event with no ticket site */
   function renderAdd() {
     const box = $('addForm');
     box.textContent = '';
+    box.append(ui.segmented([{ value: 'request', label: 'Request' }, { value: 'event', label: 'New event' }], addTab,
+      v => { addTab = v; local.set('sk.addTab', v); renderAdd(); }));
+    if (addTab === 'event') {
+      const draft = ctx.newEventDraft || (ctx.newEventDraft = SK.events.formOf(null));
+      box.append(ui.eventForm(ctx, {
+        draft,
+        onSaved: () => { ctx.newEventDraft = null; mainView = 'events'; local.set('sk.mainView', mainView); },
+        onCancel: () => { ctx.newEventDraft = null; renderAdd(); }
+      }));
+      return;
+    }
     box.append(ui.addForm(ctx, { withTrack: true }));
   }
 
@@ -842,7 +1066,7 @@
         sel.addEventListener('change', () => change(e.vgEventId, { every: sel.value ? Number(sel.value) : null }, sel));
         ctl.append(sel, now);
         ctl.append(ui.button('✕', 'ghost icon', function () { change(e.vgEventId, { on: false }, this); },
-          e.source === 'added' ? 'Remove from the scan' : 'Leave out of the scan (the team lists on it, so it would join by itself)'));
+          e.source === 'added' ? 'Remove from the scan' : 'Leave out of the scan (' + (L.SOURCE_TEXT[e.source] || 'the team lists on it') + ', so it would join by itself)'));
       } else {
         ctl.append(now, ui.button('Scan again', 'mini', function () { change(e.vgEventId, { on: true }, this); }));
       }

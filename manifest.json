@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Seat Tracker",
-  "version": "7.14.0",
+  "version": "7.15.0",
   "description": "Read-only seat tracker for eBileta, eFinity and Posttick: client requests, blocks of adjacent seats, desktop and phone alerts.",
   "minimum_chrome_version": "116",
   "permissions": ["storage", "unlimitedStorage", "alarms", "notifications", "offscreen"],
@@ -145,6 +145,7 @@
       "matches": ["https://sell.viagogo.com/*", "https://my.viagogo.com/*"],
       "js": [
         "core/util.js",
+        "core/events.js",
         "core/rules.js",
         "core/registry.js",
         "core/settings.js",
@@ -172,6 +173,7 @@
       "matches": ["https://www.viagogo.com/*"],
       "js": [
         "core/util.js",
+        "core/events.js",
         "core/rules.js",
         "core/registry.js",
         "core/settings.js",

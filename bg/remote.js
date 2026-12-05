@@ -18,11 +18,22 @@ const Remote = (() => {
 
   /* ---------------- rows -> local shapes ----------------------------- */
 
-  const toEvent = r => ({
-    key: r.key, num: r.num, site: r.site, siteId: r.site_id, title: r.title || '', date: r.date || '',
+  /* site null: a hand-made event (core/events.js); its type, venue, day and
+   * time, status, links… come with every event (SK.events.eventFromRow) */
+  const toEvent = r => Object.assign({
+    key: r.key, num: r.num, site: r.site || null, siteId: r.site_id || null, title: r.title || '', date: r.date || '',
     sectors: r.sectors || [], extra: r.extra || {}, cats: r.cats || {},
     autoMin: r.auto_min === undefined ? null : r.auto_min, createdBy: r.created_by, createdAt: time(r.created_at)
-  });
+  }, SK.events.eventFromRow(r));
+
+  /* the team's venue (2026-12-04) */
+  const toVenue = r => SK.events.venueFromRow(r);
+
+  /* the database's refusals (link_taken:, slot_taken:, no_site:, bad_venue:…) in words */
+  const said = e => {
+    if (e && e.message && !e.server && !e.updateRequired) e.message = SK.events.readable(e.message);
+    throw e;
+  };
 
   const toRequest = r => ({
     id: r.id, userId: r.user_id, eventKey: r.event_key, num: r.num, sec: r.sec, qty: r.qty,
@@ -32,6 +43,10 @@ const Remote = (() => {
   });
 
   const numOr = v => (v === null || v === undefined || v === '' ? null : Number(v));
+  /* selling for someone (2026-12-05, core/whose.js): whose it is, when not its
+   * owner's: a teammate (forUser) or someone outside the team (forName). The
+   * PC never writes them (the app does): saved with merge-duplicates, they stay */
+  const forOf = r => ({ forUser: r.for_user || null, forName: r.for_name || '' });
   /* a listing or sale is StubHub's when it says so (or, before the schema re-run, by its "sh:" ID) */
   const marketOf = (market, id) => (market === 'stubhub' || /^sh:/i.test(String(id || '')) ? 'stubhub' : 'viagogo');
   /* the team's prices are viagogo's (schema.sql team_prices) */
@@ -51,7 +66,8 @@ const Remote = (() => {
     /* viagogo's PreDelivered: tickets uploaded (null: not read yet, or a database without the column) */
     uploaded: r.uploaded === true ? true : r.uploaded === false ? false : null,
     /* viagogo (read here), or StubHub (typed by hand in the app, "sh:<number>") */
-    market: marketOf(r.market, r.listing_id)
+    market: marketOf(r.market, r.listing_id),
+    ...forOf(r)
   });
 
   /* one sale from My Sales (owner-only rows), or a StubHub one typed in the app */
@@ -68,7 +84,8 @@ const Remote = (() => {
     /* a teammate's sale of shared tickets (shared_sales): how many tickets it
      * names, theirs you do not see too, so it is never a false "maybe"; and
      * its lek from their deposit, once the money is in their bank */
-    ...(r.named === undefined ? {} : { named: Number(r.named) || 0, bankedAll: numOr(r.banked_all), bankedOn: r.banked_on ? String(r.banked_on).slice(0, 10) : '' })
+    ...(r.named === undefined ? {} : { named: Number(r.named) || 0, bankedAll: numOr(r.banked_all), bankedOn: r.banked_on ? String(r.banked_on).slice(0, 10) : '' }),
+    ...forOf(r)
   });
 
   /* viagogo's "just sold" toast, as a sell page showed it (the team's) */
@@ -110,8 +127,13 @@ const Remote = (() => {
     sectorId: r.sector_id || null, qty: Number(r.qty) || 1, price: numOr(r.price), currency: r.currency || 'ALL',
     boughtOn: r.bought_on ? String(r.bought_on).slice(0, 10) : '', orderRef: r.order_ref || '', notes: r.notes || '',
     spentAll: numOr(r.spent_all), spentAuto: r.spent_auto !== false,
+    /* where the tickets were bought (Ticketmaster, eBileta, Official site… SK.events.SELLERS) */
+    boughtFrom: r.bought_from || '',
     vgEventId: r.vg_event_id || '', eventTitle: r.event_title || '', section: r.section || '',
-    assigned: r.assigned && typeof r.assigned === 'object' ? r.assigned : {}, frozen: r.frozen === true
+    assigned: r.assigned && typeof r.assigned === 'object' ? r.assigned : {}, frozen: r.frozen === true,
+    /* when it was saved: lots sell oldest first, as the app orders them (core/whose.js allocate) */
+    createdAt: time(r.created_at),
+    ...forOf(r)
   });
 
   /* a ticket you bought, one per seat (owner-only rows, made in the app or
@@ -125,7 +147,8 @@ const Remote = (() => {
     delivery: r.delivery === 'mobile' ? 'mobile' : 'pdf', receivedAt: time(r.received_at),
     filePath: r.file_path || '', fileGoneAt: time(r.file_gone_at), createdAt: time(r.created_at),
     /* the share it is in (teammates who bought together), and when a sale took it */
-    shareId: r.share_id ? String(r.share_id) : null, soldAt: time(r.sold_at)
+    shareId: r.share_id ? String(r.share_id) : null, soldAt: time(r.sold_at),
+    ...forOf(r)
   });
   /* a ticket on a listing (it stays once the listing ends, as history) */
   const toTicketLink = r => ({ listingId: String(r.listing_id), ticketId: String(r.ticket_id) });
@@ -155,6 +178,16 @@ const Remote = (() => {
     seats: r.seats || '', confirmedAt: time(r.confirmed_at), createdAt: time(r.created_at)
   });
 
+  /* money passed on (selling for someone, 2026-12-05): yours, and the ones to
+   * you; items: what each covers ('s:<sale id>' or 'o:<lot id>:<entry id>',
+   * for the person toKey), merged in from handover_items */
+  const toHandover = r => ({
+    id: String(r.id), userId: r.user_id, toUser: r.to_user || null, toName: r.to_name || '',
+    givenOn: r.given_on ? String(r.given_on).slice(0, 10) : '', amountAll: Number(r.amount_all) || 0, feeAll: Number(r.fee_all) || 0,
+    notes: r.notes || '', createdBy: r.created_by || null, createdAt: time(r.created_at)
+  });
+  const toHandoverItem = r => ({ handoverId: String(r.handover_id), userId: r.user_id, ref: String(r.ref), toKey: String(r.to_key), lek: numOr(r.lek) });
+
   /* the team's price list: what a ticket costs in one sector, typed in the app */
   const toSectorPrice = r => ({ amount: Number(r.amount), currency: r.currency || 'ALL', updatedAt: time(r.updated_at) });
 
@@ -165,6 +198,10 @@ const Remote = (() => {
     { name: 'team', table: 'team_settings', select: 'data', replace: (m, rows) => { m.team = (first(rows) || {}).data || {}; } },
     { name: 'profiles', table: 'profiles', ts: 'updated_at', clear: m => { m.profiles = {}; },
       put: (m, r) => { m.profiles[r.user_id] = { displayName: r.display_name || '', settings: r.settings || {}, snoozeUntil: time(r.snooze_until) }; } },
+    /* optional: the team's venues (a database before the 2026-12-04 schema has none; a deleted one goes: idCol) */
+    { name: 'venues', table: 'venues', ts: 'updated_at', optional: true, clear: m => { m.venues = {}; },
+      put: (m, r) => { (m.venues = m.venues || {})[r.id] = toVenue(r); },
+      idCol: 'id', keep: (m, ids) => { for (const k of Object.keys(m.venues || {})) if (!ids.has(k)) delete m.venues[k]; } },
     { name: 'events', table: 'events', ts: 'updated_at', clear: m => { m.events = {}; },
       put: (m, r) => { m.events[r.key] = toEvent(r); },
       idCol: 'key', keep: (m, ids) => { for (const k of Object.keys(m.events)) if (!ids.has(k)) delete m.events[k]; } },
@@ -201,8 +238,10 @@ const Remote = (() => {
     /* optional, like sales: a database without the buy tracker syncs everything else */
     { name: 'accounts', table: 'buy_accounts', ts: 'updated_at', optional: true, clear: m => { m.accounts = {}; },
       put: (m, r) => { m.accounts[r.id] = toAccount(r); } },
+    /* a lot handed to a teammate (transfer, 2026-12-05) stops being yours: it goes (idCol) */
     { name: 'purchases', table: 'purchases', ts: 'updated_at', optional: true, clear: m => { m.purchases = {}; },
-      put: (m, r) => { m.purchases[r.id] = toPurchase(r); } },
+      put: (m, r) => { m.purchases[r.id] = toPurchase(r); },
+      idCol: 'id', keep: (m, ids) => { for (const k of Object.keys(m.purchases || {})) if (!ids.has(k)) delete m.purchases[k]; } },
     { name: 'prices', table: 'sector_prices', ts: 'updated_at', optional: true, clear: m => { m.sectorPrices = {}; },
       put: (m, r) => { (m.sectorPrices[r.event_key] = m.sectorPrices[r.event_key] || {})[r.sector_id] = toSectorPrice(r); } },
     /* optional too: a database without the last-sales table syncs everything else */
@@ -245,7 +284,26 @@ const Remote = (() => {
     { name: 'sharedSales', table: 'shared_sales', optional: true,
       replace: (m, rows) => { m.sharedSales = {}; for (const r of rows || []) m.sharedSales[String(r.sale_id)] = toSale(r); } },
     { name: 'sharedReservations', table: 'shared_reservations', optional: true,
-      replace: (m, rows) => { m.sharedReservations = {}; for (const r of rows || []) m.sharedReservations[String(r.id)] = toReservation(r); } }
+      replace: (m, rows) => { m.sharedReservations = {}; for (const r of rows || []) m.sharedReservations[String(r.id)] = toReservation(r); } },
+    /* optional: selling for someone (2026-12-05). The money passed on (yours,
+     * and to you) and what each covers, so a sale for someone reads "To pass
+     * on" until it is handed over; and what a teammate holds or sells for you
+     * (the read-only held_* views), each in a map of its own like shared*,
+     * never mixed into your own rows. Small: fetched whole. */
+    { name: 'handovers', table: 'handovers', optional: true,
+      replace: (m, rows) => { m.handovers = {}; for (const r of rows || []) m.handovers[String(r.id)] = toHandover(r); } },
+    { name: 'handoverItems', table: 'handover_items', optional: true,
+      replace: (m, rows) => { m.handoverItems = (rows || []).map(toHandoverItem); } },
+    { name: 'heldLots', table: 'held_lots', optional: true,
+      replace: (m, rows) => { m.heldLots = {}; for (const r of rows || []) m.heldLots[String(r.id)] = toPurchase(r); } },
+    { name: 'heldTickets', table: 'held_tickets', optional: true,
+      replace: (m, rows) => { m.heldTickets = {}; for (const r of rows || []) m.heldTickets[String(r.id)] = toTicket(r); } },
+    { name: 'heldLinks', table: 'held_links', select: 'listing_id,ticket_id', optional: true,
+      replace: (m, rows) => { m.heldLinks = (rows || []).map(toTicketLink); } },
+    { name: 'heldListings', table: 'held_listings', optional: true,
+      replace: (m, rows) => { m.heldListings = {}; for (const r of rows || []) m.heldListings[String(r.listing_id)] = toListing(r); } },
+    { name: 'heldSales', table: 'held_sales', optional: true,
+      replace: (m, rows) => { m.heldSales = {}; for (const r of rows || []) m.heldSales[String(r.sale_id)] = toSale(r); } }
   ];
   const specOf = name => SPECS.find(s => s.name === name);
 
@@ -358,21 +416,89 @@ const Remote = (() => {
     return toEvent(r);
   }
 
+  /* a hand-made event: its key is new, so a clash is a real error (slot_taken, link_taken) */
+  async function createEvent(row) {
+    const r = first(await Supa.rest('POST', 'events', { body: [row], prefer: 'return=representation' }).catch(said));
+    if (!r) throw new Error('The event was not saved: try again.');
+    await applyRows('events', [r]);
+    return toEvent(r);
+  }
+
   async function patchEvent(key, changes) {
-    const r = first(await Supa.rest('PATCH', `events?${eq('key', key)}`, { body: changes, prefer: 'return=representation' }));
+    const r = first(await Supa.rest('PATCH', `events?${eq('key', key)}`, { body: changes, prefer: 'return=representation' }).catch(said));
     if (!r) throw new Error('That event no longer exists.');
     await applyRows('events', [r]);
     return toEvent(r);
   }
 
+  /* schema.sql link_event_items (plan 2.7): what carries an event's viagogo
+   * events but is elsewhere -> { mine, team, market, from, total, applied }.
+   * ids: the viagogo numbers of a dry run (the form's links); apply: move it
+   * all onto the event (its saved links decide then). purchases: the
+   * caller's own lots to move too. A database before phase 2 has no such
+   * function: null (nothing is asked, nothing moves). */
+  async function linkEventItems(key, apply, purchases, ids) {
+    const args = { p_key: key, p_apply: !!apply, p_purchases: purchases || [] };
+    if (ids) args.p_ids = ids;
+    try {
+      return await Supa.rpc('link_event_items', args);
+    } catch (e) {
+      if (/link_event_items|PGRST202|Could not find the function/i.test((e && e.message) || '')) return null;
+      return said(e);
+    }
+  }
+
+  /* schema.sql merge_into_site_event (plan 6.2): a hand-made event merged
+   * into a ticket-site event, everything on it with it. dry: what it would
+   * do -> { dry: true, num, own, counts: { lots, listings, sales } }; else
+   * { merged: true, key, num, moved } | { merged: false, reason }. A
+   * database without the function says so in words. */
+  async function mergeIntoSiteEvent(from, into, dry) {
+    try {
+      return await Supa.rpc('merge_into_site_event', { p_from: from, p_into: into, p_dry: !!dry });
+    } catch (e) {
+      if (/merge_into_site_event|PGRST202|Could not find the function/i.test((e && e.message) || '')) {
+        throw new Error('The database cannot merge events yet: run the new supabase/schema.sql in Supabase first.');
+      }
+      return said(e);
+    }
+  }
+
+  /* schema.sql delete_event: { deleted: true }, or { deleted: false,
+   * reason: 'in_use', counts: { requests, lots, listings, sales }, by } while
+   * anyone on the team still has something on it, or reason 'gone' */
   async function deleteEvent(key) {
-    await Supa.rest('DELETE', `events?${eq('key', key)}`, { prefer: 'return=minimal' });
+    const answer = (await Supa.rpc('delete_event', { p_key: key }).catch(said)) || { deleted: true };
+    if (answer.deleted === false && answer.reason === 'in_use') return answer;
     await mutateMirror(m => { delete m.events[key]; prune(m); });
     await withLocal(s => {
       const scanCache = Object.assign({}, s.scanCache);
       delete scanCache[key];
       return patch({ scanCache });
     }, ['scanCache']);
+    return answer;
+  }
+
+  /* ---------------- venues ------------------------------------------ */
+
+  async function insertVenue(row) {
+    const r = first(await Supa.rest('POST', 'venues', { body: [row], prefer: 'return=representation' }).catch(said));
+    if (!r) throw new Error('The venue was not saved: try again.');
+    await applyRows('venues', [r]);
+    return toVenue(r);
+  }
+
+  async function patchVenue(id, changes) {
+    const r = first(await Supa.rest('PATCH', `venues?${eq('id', id)}`, { body: changes, prefer: 'return=representation' }).catch(said));
+    if (!r) throw new Error('That venue no longer exists.');
+    await applyRows('venues', [r]);
+    return toVenue(r);
+  }
+
+  /* the database refuses while an event is at it (events_venue_id_fkey) */
+  async function deleteVenue(id) {
+    await Supa.rest('DELETE', `venues?${eq('id', id)}`, { prefer: 'return=minimal' }).catch(said);
+    await mutateMirror(m => { if (m.venues) delete m.venues[id]; });
   }
 
   /* ---------------- requests and their state ------------------------ */
@@ -867,8 +993,8 @@ const Remote = (() => {
   async function cleanup() { await Supa.rpc('cleanup_old'); }
 
   return {
-    pull, toEvent, toRequest,
-    insertEvent, patchEvent, deleteEvent,
+    pull, toEvent, toRequest, toVenue,
+    insertEvent, createEvent, patchEvent, deleteEvent, linkEventItems, mergeIntoSiteEvent, insertVenue, patchVenue, deleteVenue,
     insertRequest, insertRequests, patchRequest, insertAccount, insertPurchases, insertTickets, insertReservation, confirmReservation, deleteReservation, deleteRequest, deleteRequests, saveListings, patchListing, patchListings, deleteListings, saveSales, patchSales,
     patchTickets, unlinkTickets, shareSell, shareUnlink, insertSale, insertLastSale, patchLastSale, saveVgScan, listVgScans, vgScanRows, deleteVgScan, dueVgScans, compactVgDay, saveFx,
     baselineState, casState, resetState, forgetRequest,

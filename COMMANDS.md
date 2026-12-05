@@ -87,6 +87,10 @@ Numbers never change and are **never reused**, not even after a delete.
 **`event=` is optional** when only one event has open requests (or only one event is known). If it
 is ambiguous you get the list of events to pick from.
 
+An event made with **New event** (no ticket site) has a number too, and shows in `get event=` and
+`events`, but `scan`, `prices`, `add` and `set event=` refuse it: it has nothing to scan and takes
+no requests.
+
 ---
 
 ## Look
@@ -135,7 +139,8 @@ Requests · 3 open
 
 ### `events`
 
-Your events with their numbers, then events on the site's list you are not tracking yet (eBileta).
+Your events with their numbers and their site (an event with no ticket site shows its type, e.g.
+`Football`), then events on the site's list you are not tracking yet (eBileta).
 Refreshes that list first. `events all` also shows archived events and events no longer listed.
 
 ```
@@ -229,7 +234,7 @@ https://ntfy.sh/YOUR-SHORTCUTS-TOPIC/publish?message=edit+req=5+price=all
 | `done req=3` | finished: no longer scanned or alerted |
 | `undo req=3` | reopen and scan it |
 | `del req=3` | delete it; its number is retired |
-| `del event=4` | delete an event that has no open requests (its done requests go with it) |
+| `del event=4` | delete an event nobody on the team has an open request, a lot, a listing or a sale on (its done requests go with it); otherwise it says what is there and whose |
 
 ```
 https://ntfy.sh/YOUR-SHORTCUTS-TOPIC/publish?message=done+req=3

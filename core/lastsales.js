@@ -414,7 +414,12 @@
    *               'add' scans an event nobody lists on (research), 'off'
    *               leaves out one that would be scanned on its own, and
    *               `every` gives one event its own interval.
-   * src: { listings, teamPrices, watch }, `listings` being your own
+   *   linked:     every viagogo event an event's links hold (phase 2, plan
+   *               2.7), while the event is not cancelled and not over,
+   *               whether or not anyone lists on it ('event'); no 14-day
+   *               window. 'off' still leaves one out.
+   * src: { listings, teamPrices, watch, events }, `listings` being your own,
+   *   `events` the mirror's (a list or { key: event })
    * -> { on: [target], off: [target] }, target = { vgEventId, title, when, eventKey, source, every } */
   function scanPlan(src, now, days) {
     const t = now || Date.now();
@@ -433,6 +438,19 @@
     for (const l of (src && src.listings) || []) add(l.vgEventId, l.title, l.when, l.eventKey, l.seenAt, 'yours');
     for (const l of (src && src.teamPrices) || []) add(l.vgEventId, l.title, l.when, l.eventKey, l.seenAt, 'team');
     for (const [k, x] of found) if (isPastWhen(x.when, t)) found.delete(k);
+    const E = SK.events;
+    const evs = src && src.events ? (Array.isArray(src.events) ? src.events : Object.values(src.events)) : [];
+    for (const ev of evs) {
+      if (!ev || ev.status === 'cancelled') continue;
+      const over = ev.startsOn && E ? E.isOver(ev, ev.venue, t) : isPastWhen(ev.date, t);
+      if (over) continue;
+      const ids = E ? E.vgIdsOf(ev) : [];
+      for (const id of ids) {
+        const had = found.get(id);
+        if (had) { had.eventKey = ev.key; continue; }
+        found.set(id, { vgEventId: id, title: ev.title || '', when: (E && E.whenText(ev)) || ev.date || '', eventKey: ev.key, source: 'event' });
+      }
+    }
     for (const [id, w] of Object.entries(watch)) {
       if (!w || w.mode !== 'add' || !/^\d{5,}$/.test(id) || found.has(id)) continue;
       found.set(id, { vgEventId: id, title: w.title || '', when: w.when || '', eventKey: null, source: 'added' });
@@ -520,7 +538,7 @@
   };
   /* who asked last */
   const BY_TEXT = { scan: 'by the scan', hand: 'by you, with Get last sale now', page: 'by a sell page you opened' };
-  const SOURCE_TEXT = { yours: 'you list on it', team: 'the team lists on it', added: 'added by hand' };
+  const SOURCE_TEXT = { yours: 'you list on it', team: 'the team lists on it', event: 'an event links it', added: 'added by hand' };
 
   /* the intervals one event can have; null = the team's */
   const EVENT_EVERY = [15, 30, 60, 120, 240];

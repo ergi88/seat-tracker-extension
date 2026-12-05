@@ -122,7 +122,7 @@ function fakeCtx(pages) {
     cacheSet: async (name, value) => { cache[name] = value; }
   };
   cache.layout = {
-    shape: 2, version: 370, chartKey: 'chart-1',
+    shape: 3, version: 370, chartKey: 'chart-1',
     sectors: [{ label: 'VIP A', rows: [{ label: '1', seats: [{ label: '1', x: 0, y: 0, cat: 1, id: 'VIP A-1-1' }] }] }]
   };
   return ctx;
@@ -277,7 +277,7 @@ test('Düsseldorf: a layout cached before the pieces were merged is built again,
     { id: 'Block A', code: 'A', name: 'Block A', meta: { seats: 2 } },
     { id: 'Sperrsitz links', code: 'Sperrsitz links', name: 'Sperrsitz links', meta: { seats: 5 } }
   ]);
-  assert.equal(cache.layout.shape, 2);
+  assert.equal(cache.layout.shape, 3);
   /* the next load reads it from the cache */
   await site.loadEvent(Object.assign({}, ev, { extra: got.extra }), ctx);
   assert.equal(asked.length, 1);
@@ -299,7 +299,7 @@ test('the seat\'s category for this event wins over the drawing\'s, and keeps th
 });
 
 test('Düsseldorf: a scan prices re-priced seats as the chart does, and follows posttick when it changes them', async () => {
-  const cache = { layout: { shape: 2, version: 663, chartKey: 'chart-d', sectors: PT.buildLayout(BENCH) } };
+  const cache = { layout: { shape: 3, version: 663, chartKey: 'chart-d', sectors: PT.buildLayout(BENCH) } };
   let overrides = { 'Block A-1-2': '4', 'Sperrsitz links-Sperrsitz links-5': '8' };
   const ctx = {
     net: {
@@ -333,4 +333,106 @@ test('the buy price is in the currency the event sells in', () => {
   assert.equal(P.buyPriceOf({ site: 'posttick', event: { cats, extra: { currency: '€' } }, request: { cats: ['1'] } }).currency, 'EUR');
   /* tracked before the currency was read: euro, as before */
   assert.equal(P.buyPriceOf({ site: 'posttick', event: { cats }, request: { cats: ['1'] } }).currency, 'EUR');
+});
+
+/* ---------------- Hamburg, 11.01.2027 --------------------------------- */
+
+const HAMBURG = 'https://posttick.com/events/c/abstraction_media/2027_01_11_max_amini_cch_hamburg/en';
+const HAMBURG_ID = 'abstraction_media/2027_01_11_max_amini_cch_hamburg';
+
+test('Hamburg: its link, and 01/11/2027 is 11 January at the time the page states', () => {
+  assert.equal(site.eventFromUrl(HAMBURG), HAMBURG_ID);
+  assert.deepEqual(site.extraFromUrl(HAMBURG), { path: 'events/c' });
+  assert.equal(site.eventUrl({ siteId: HAMBURG_ID, extra: { path: 'events/c' } }), HAMBURG + '/');
+  const page = PT.parsePage(`<title>Max Amini - 01/11/2027 5:30 PM - Hamburg - Germany - posttick.com</title>
+    <script type="application/ld+json">{"name":"Max Amini Live in Hamburg","startDate":"2027-01-11T17:30:00+01:00",
+    "doorTime":"2027-01-11T16:30:00+01:00","offers":{"priceCurrency":"EUR"}}</script>
+    <script>seatsio.SeatingChart({ workspaceKey: "${WS}", event: "3cb61d2b-2c4d-4af1-a073-961adde7ab4b",
+    pricing: { prices: [{ "category": "Roast Free", "price": 400 }, { "category": "CAT R", "price": 30 }, { "category": "CAT RB", "price": 0 }] } })</script>`);
+  assert.equal(page.title, 'Max Amini - 01/11/2027 5:30 PM - Hamburg - Germany');
+  assert.equal(page.date, '2027-01-11 17:30');
+  assert.equal(page.currency, '€');
+  assert.equal(page.eventKey, '3cb61d2b-2c4d-4af1-a073-961adde7ab4b');
+  assert.deepEqual(page.prices, { 'Roast Free': 400, 'CAT R': 30, 'CAT RB': 0 });
+  /* 01/11 reads as 1 November too; the page's own date wins */
+  assert.deepEqual(SK.util.splitEventTitle(page.title, { date: page.date }),
+    { name: 'Max Amini', date: '2027-01-11', time: '17:30', venue: 'Hamburg, Germany' });
+});
+
+/* CCH Hamburg is drawn on two floors, each measured from its own corner:
+ * "Parkett" (Parkett and Hochparkett, by the stage) and "Rang" (the balcony,
+ * Rang and Seitenrang). There is no subChart at the top at all. */
+const FLOORS = {
+  venueType: 'WITH_SECTIONS_AND_FLOORS',
+  subChartFloors: [
+    { floorName: '1', floorDisplayName: 'Parkett', sections: [
+      { label: 'Parkett Links', topLeft: { x: 962.05, y: 1145.29 }, categoryKey: 2,
+        subChart: { rows: [{ label: '1', seats: [{ label: '1', x: 10, y: 20, categoryKey: 1 }, { label: '2', x: 30, y: 20 }] }] } },
+      { label: 'Parkett Mitte', topLeft: { x: 486.87, y: 1144.78 },
+        subChart: { rows: [{ label: '1A', seats: [{ label: '1', x: 10, y: 20, categoryKey: 12 }] },
+                           { label: '2', seats: [{ label: '21', x: 10, y: 50, categoryKey: 2 }, { label: '22', x: 30, y: 50, categoryKey: 2 }] }] } }
+    ] },
+    { floorName: '2', floorDisplayName: 'Rang', sections: [
+      { label: 'Rang Mitte', topLeft: { x: 541.91, y: 0.14 },
+        subChart: { rows: [{ label: '30', seats: [{ label: '25', x: 12, y: 8, categoryKey: 9 }, { label: '26', x: 32, y: 8, categoryKey: 9 }] }] } },
+      { label: 'Seitenrang Links', topLeft: { x: 1244.1, y: 573.91 },
+        subChart: { rows: [{ label: '1', seats: [{ label: '1', x: 5, y: 5, categoryKey: 2 }] }] } }
+    ] }
+  ]
+};
+
+test('Hamburg: a chart drawn on floors gives the sectors of every floor, lower floor first', () => {
+  const layout = PT.buildLayout(FLOORS);
+  assert.deepEqual(layout.map(s => s.label), ['Parkett Links', 'Parkett Mitte', 'Rang Mitte', 'Seitenrang Links']);
+  const seats = layout.flatMap(s => s.rows.flatMap(r => r.seats));
+  /* the ids are the chart's own labels, as posttick's object statuses name them */
+  assert.deepEqual(seats.map(s => s.id), ['Parkett Links-1-1', 'Parkett Links-1-2', 'Parkett Mitte-1A-1', 'Parkett Mitte-2-21',
+    'Parkett Mitte-2-22', 'Rang Mitte-30-25', 'Rang Mitte-30-26', 'Seitenrang Links-1-1']);
+  /* each seat on its own floor, from its own section's corner */
+  assert.deepEqual([seats[0].x, seats[0].y, seats[0].cat], [972.05, 1165.29, 1]);
+  assert.equal(seats[1].cat, 2, 'drawn with the section\'s category');
+  assert.deepEqual([seats[5].x, seats[5].y], [553.91, 8.14]);
+  /* a one-floor chart reads as before */
+  assert.deepEqual(PT.buildLayout(BENCH).map(s => s.label), ['Block A', 'Sperrsitz links']);
+  assert.deepEqual(PT.buildLayout({}), []);
+  assert.deepEqual(PT.buildLayout({ subChartFloors: [null, {}] }), []);
+});
+
+test('Hamburg: a layout cached as no sectors (before floors were read) is built again, and scans every floor', async () => {
+  const cache = { layout: { shape: 2, version: 119, chartKey: 'chart-h', sectors: [] } };
+  const asked = [];
+  const info = {
+    chartKey: 'chart-h', drawingVersion: 119, format: 0, channels: [], categories: [{ key: 1, label: 'CAT 1' }, { key: 2, label: 'CAT 2' }],
+    /* house seats (FOH, camera) are held back for this event */
+    forSaleConfigsPerEvent: { [EV]: { forSale: false, objects: ['Parkett Mitte-1A-1'] } },
+    objectCategories: { 'Parkett Links-1-2': '1' }
+  };
+  const ctx = {
+    net: {
+      async text() { return `<title>Max Amini - posttick.com</title><script>seatsio.SeatingChart({ workspaceKey: "${WS}", event: "${EV}" })</script>`; },
+      async json() { return info; },
+      async buffer(url) {
+        asked.push(url);
+        if (/object-statuses/.test(url)) return encode0({ a: { objectLabelOrUuid: 'Rang Mitte-30-26', status: 'booked' } }, 'chart-h');
+        return encode0(FLOORS, 'chart-h');
+      }
+    },
+    cacheGet: async name => cache[name],
+    cacheSet: async (name, value) => { cache[name] = value; }
+  };
+  const ev = { siteId: HAMBURG_ID, extra: site.extraFromUrl(HAMBURG) };
+  const got = await site.loadEvent(ev, ctx);
+  assert.equal(asked.length, 1);
+  assert.match(asked[0], /\/charts\/chart-h\/published\/119\/format\/0$/);
+  assert.deepEqual(got.sectors.map(s => [s.id, s.code, s.meta.seats]),
+    [['Parkett Links', 'Parkett Links', 2], ['Parkett Mitte', 'Parkett Mitte', 3], ['Rang Mitte', 'Rang Mitte', 2], ['Seitenrang Links', 'Seitenrang Links', 1]]);
+  assert.equal(cache.layout.shape, 3);
+
+  const res = await site.scan(Object.assign({}, ev, { extra: Object.assign({}, got.extra, { eventKey: EV }) }), got.sectors.map(s => s.id), ctx);
+  assert.equal(asked.length, 2, 'the drawing came from the cache; only the statuses were asked for');
+  assert.deepEqual(res.errors, []);
+  const free = id => res.results[id].seats.filter(s => s.free).map(s => s.id);
+  assert.deepEqual(free('Parkett Mitte'), ['Parkett Mitte-2-21', 'Parkett Mitte-2-22'], 'the held-back house seat is not free');
+  assert.deepEqual(free('Rang Mitte'), ['Rang Mitte-30-25'], 'a sold seat on the upper floor is not free');
+  assert.equal(res.results['Parkett Links'].seats[1].cat, 1, 're-priced for this event');
 });

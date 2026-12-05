@@ -13,7 +13,11 @@
  *   sold             a sale took it
  *   awaiting_payout  sold, the event is over, viagogo has not paid yet
  *   paid_out         viagogo paid it out ("Complete"): PayPal or the like
- *   done             its money reached the bank, in lek (a deposit)
+ *   to_pass_on       its money reached the seller's bank, and it is someone
+ *                    else's (sold for them, core/whose.js): not handed over
+ *                    yet. The one it is for reads it as "With <seller>"
+ *   done             its money reached the bank, in lek (a deposit); sold
+ *                    for someone, once it is handed over to them
  *   sold_elsewhere   sold outside viagogo, what it brought not known yet
  *                    (once it is known: done)
  *   unsold           the event is over and it never sold: its cost is lost
@@ -56,6 +60,7 @@
     { key: 'sold', label: 'Sold', group: '', tone: 'ok' },
     { key: 'awaiting_payout', label: 'Awaiting payout', group: '', tone: 'low' },
     { key: 'paid_out', label: 'Paid out', group: '', tone: 'accent' },
+    { key: 'to_pass_on', label: 'To pass on', group: '', tone: 'low' },
     { key: 'done', label: 'Done', group: '', tone: 'ok' },
     { key: 'sold_elsewhere', label: 'Sold elsewhere', group: '', tone: 'ok' },
     { key: 'unsold', label: 'Unsold', group: '', tone: 'bad' }
@@ -65,8 +70,8 @@
   const GROUPS = [{ key: 'purchased', label: 'Purchased', stages: ['awaiting_tickets', 'ready'] }];
   const BADGES = { no_pdf: 'No PDF yet', not_received: 'Not received', take_off: 'Take it off' };
   const DELIVERY = [{ key: 'pdf', label: 'PDF' }, { key: 'mobile', label: 'Mobile transfer' }];
-  /* the stages a viagogo sale's money goes through */
-  const MONEY = ['sold', 'awaiting_payout', 'paid_out', 'done'];
+  /* the stages a viagogo sale's money goes through (to_pass_on: only when it is someone else's) */
+  const MONEY = ['sold', 'awaiting_payout', 'paid_out', 'to_pass_on', 'done'];
   /* not received yet matters while it is on sale or sold, until the event */
   const NEEDS_TICKET = new Set(['listed', 'reserved', 'sold']);
 
@@ -156,6 +161,9 @@
       if (t !== null) out[x.eventKey] = t;
     }
     for (const ev of events || []) {
+      /* a local day and time at a known venue: that moment, in its time zone */
+      const at = ev && ev.startsOn && SK.events ? SK.events.startsAt(ev) : null;
+      if (at) { out[ev.key] = at.at; continue; }
       const fromInfo = infoTime(SK.util.eventInfo(ev));
       const t = fromInfo !== null ? fromInfo : eventTime(`${ev.date || ''} ${ev.title || ''}`, now);
       if (t !== null) out[ev.key] = t;
@@ -163,25 +171,31 @@
     return out;
   }
 
-  /* Where a viagogo sale's money stands. o = { eventAt, deposited, now }:
-   * deposited = the sale is in a deposit (its lek reached the bank).
-   * -> 'sold' | 'awaiting_payout' | 'paid_out' | 'done' */
+  /* sold for someone else and not handed over yet: its money is still to pass on */
+  const toPass = held => !!(held && held.forOther && !held.handed);
+
+  /* Where a viagogo sale's money stands. o = { eventAt, deposited, now, held }:
+   * deposited = the sale is in a deposit (its lek reached the bank);
+   * held = { forOther, handed }: it (this part of it) is someone else's
+   * (core/whose.js), and whether that money was handed over to them.
+   * -> 'sold' | 'awaiting_payout' | 'paid_out' | 'to_pass_on' | 'done' */
   function saleStage(sale, o) {
     o = o || {};
-    if (o.deposited) return 'done';
+    if (o.deposited) return toPass(o.held) ? 'to_pass_on' : 'done';
     if (SK.sales.isPaid(sale)) return 'paid_out';
     if (isOver(o.eventAt, o.now)) return 'awaiting_payout';
     return 'sold';
   }
 
-  /* f = { received, listed, reserved, sold, sale, deposited, elsewhere, unsold, eventAt, now }
+  /* f = { received, listed, reserved, sold, sale, deposited, elsewhere, unsold, eventAt, now, held }
    *   sold: a viagogo sale took it (sale: that sale, when known)
    *   elsewhere: the sale outside viagogo that took it ({ lek }: what it brought, all its tickets)
    *   reserved: 'open' (the buyer is being checked) or 'confirmed' (viagogo
-   *     said yes: sold, until its sale is read and takes it) */
+   *     said yes: sold, until its sale is read and takes it)
+   *   held: { forOther, handed }, as saleStage takes it */
   function workedOut(f) {
     if (f.sale) return saleStage(f.sale, f);
-    if (f.elsewhere) return Number(f.elsewhere.lek) > 0 ? 'done' : 'sold_elsewhere';
+    if (f.elsewhere) return Number(f.elsewhere.lek) > 0 ? (toPass(f.held) ? 'to_pass_on' : 'done') : 'sold_elsewhere';
     if (f.sold || f.reserved === 'confirmed') return saleStage({}, f);
     if (f.reserved) return 'reserved';
     if (f.unsold) return 'unsold';
@@ -189,7 +203,8 @@
     return f.received ? 'ready' : 'awaiting_tickets';
   }
 
-  /* One ticket's status. f as workedOut takes, plus delivery ('pdf' |
+  /* One ticket's status. f as workedOut takes (held: the ticket is someone
+   * else's, sold for them), plus delivery ('pdf' |
    * 'mobile'), takeOff (still on another active listing), pin and
    * pinnedOver (a status set by hand).
    * -> { key, worked, pinned, stalePin, badges }

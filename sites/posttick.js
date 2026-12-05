@@ -8,6 +8,7 @@
  *   rendering-info    chartKey, drawingVersion, format, categories, channels, for-sale config
  *   published/<drawingVersion>/format/<n>
  *                     sections -> rows -> seats with x, y, label, category
+ *                     (on a chart drawn on floors: floors -> sections -> ...)
  *   object-statuses/format/<n>   booked / held / free
  * Those two are served as application/vnd.seatsio: JSON obfuscated with the
  * chartKey as the key. <n> is rendering-info's `format`; the URLs without
@@ -181,9 +182,23 @@
     throw lastErr || new Error('seats.io chart not found');
   }
 
+  /* The sections of the drawing, floor by floor. Most charts are one floor
+   * (subChart.sections). A hall with a balcony can be drawn on floors
+   * instead (subChartFloors, each with its own sections): CCH Hamburg has
+   * "Parkett" (Parkett and Hochparkett) and "Rang" (Rang and Seitenrang).
+   * Each floor is measured from its own corner, but seat ids and sector names
+   * are the section's label on every floor, so the sectors are simply all of
+   * them, the lower floor first. */
+  function sectionsOf(drawing) {
+    if (!drawing) return [];
+    const floors = Array.isArray(drawing.subChartFloors) ? drawing.subChartFloors : [];
+    if (!floors.length) return (drawing.subChart && drawing.subChart.sections) || [];
+    return floors.flatMap(f => (f && (f.sections || (f.subChart && f.subChart.sections))) || []);
+  }
+
   /* [{ label, rows: [{ label, seats: [{ label, x, y, cat, id }] }] }]
    * A seat's x/y in the drawing is measured from its own section's corner
-   * (topLeft); it is placed on the whole chart here.
+   * (topLeft); it is placed on the whole chart (or its floor) here.
    * One section can be drawn in more than one piece under one name: in
    * Düsseldorf each side bench ("Sperrsitz links", "Sperrsitz rechts") is two
    * pieces, seats 91-116 above the aisle and 1-90 below. seats.io names the
@@ -192,7 +207,7 @@
    * the whole chart the bench still runs end to end. */
   function buildLayout(drawing) {
     const byLabel = new Map();
-    for (const sec of (drawing && drawing.subChart && drawing.subChart.sections) || []) {
+    for (const sec of sectionsOf(drawing)) {
       const ox = Number(sec.topLeft && sec.topLeft.x) || 0;
       const oy = Number(sec.topLeft && sec.topLeft.y) || 0;
       const rows = [];
@@ -212,9 +227,10 @@
     return [...byLabel.values()];
   }
 
-  /* what buildLayout returns; a layout cached in an older shape (before the
-   * pieces of one section were merged) is built again */
-  const LAYOUT_SHAPE = 2;
+  /* what buildLayout returns; a layout cached in an older shape is built
+   * again: 2 merged the pieces of one section, 3 reads charts drawn on floors
+   * (cached before as no sectors at all) */
+  const LAYOUT_SHAPE = 3;
 
   /* the drawing only changes when seats.io publishes a new version */
   async function layoutFor(ctx, x, info) {

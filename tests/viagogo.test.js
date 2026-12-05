@@ -193,3 +193,19 @@ test('filters in the address: none on the clean page, each one viagogo puts ther
   assert.deepEqual(V.listFilters('?quantity=3'), [{ key: 'quantity', value: '3' }], 'a bare query string works too');
 });
 
+
+test('phase 2: a viagogo event linked to an event pairs with it exactly; guessing is for the others', () => {
+  const linked = EVENTS.map(e => (e.key === 'ebileta:2153' ? Object.assign({}, e, { links: [{ market: 'viagogo', id: '161600001', url: '' }] }) : e));
+  assert.equal(V.eventOfVg(linked, '161600001').key, 'ebileta:2153');
+  assert.equal(V.eventOfVg({ a: linked[0] }, 'https://www.viagogo.com/E-161600001'.replace(/\D/g, '')).key, 'ebileta:2153', 'a map of events too');
+  assert.equal(V.eventOfVg(linked, '161600002'), null);
+  assert.equal(V.eventOfVg(linked, ''), null);
+  /* the link beats the title and date, which name another event */
+  assert.deepEqual(V.pickEvent(Object.assign({ vgEventId: '161600001' }, LISTING), linked), { key: 'ebileta:2153', how: 'linked' });
+  /* another viagogo event with that title and date: a linked event is no longer guessed */
+  const sm = linked.map(e => (e.key === 'ebileta:2154' ? Object.assign({}, e, { links: [{ market: 'viagogo', id: '161600009' }] }) : e));
+  assert.equal(V.pickEvent(Object.assign({ vgEventId: '161600002' }, LISTING), sm), null);
+  assert.deepEqual(V.pickEvent(Object.assign({ vgEventId: '161600002' }, LISTING), linked), { key: 'ebileta:2154', how: 'date and title' });
+  /* no viagogo number at all (an old record): every event is guessed, as before */
+  assert.deepEqual(V.pickEvent(LISTING, sm), { key: 'ebileta:2154', how: 'date and title' });
+});
