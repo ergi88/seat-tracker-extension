@@ -18,7 +18,7 @@ what the extension reads, what it keeps, where it sends it and who can see it.
 | Listings and prices on viagogo event pages, and viagogo's "just sold" notices | public viagogo pages you open | to compare prices for the team |
 | Buying accounts you enter (email, first and last name, birthday, notes), purchases, tickets, payouts and deposits | you | to fill in names on eBileta's checkout page and to keep your stock and money in order |
 | Messages you send to teammates, and commands you send from your phone | you | team coordination |
-| Exchange rates | open.er-api.com (nothing about you is sent) | to show prices in lek |
+| Exchange rates | iliria98.com, Iliria'98's public exchange-rate page (nothing about you is sent) | to show prices in lek |
 
 Seat Tracker does **not** read your browsing history, does not run on any site other than the ticket
 sites and viagogo listed in its permissions, does not track your location (viagogo's own location

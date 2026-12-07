@@ -223,7 +223,7 @@ test('rows both ways, the form, sellers and the database\'s words', () => {
   const ev = E.eventFromRow({ venue_id: 'air-albania', kind: 'football', details: { home: 'A' }, title_auto: true, starts_on: '2027-03-25', starts_time: '20:45:00',
     status: 'postponed', links: [{ market: 'viagogo', id: '161600001', url: '' }], ticket_url: 'https://x.y/z', face_currency: 'EUR', notes: 'n' });
   assert.deepEqual(ev, { venueId: 'air-albania', kind: 'football', details: { home: 'A' }, titleAuto: true, startsOn: '2027-03-25', startsTime: '20:45',
-    status: 'postponed', links: [{ market: 'viagogo', id: '161600001', url: '' }], ticketUrl: 'https://x.y/z', faceCurrency: 'EUR', notes: 'n' });
+    status: 'postponed', links: [{ market: 'viagogo', id: '161600001', url: '' }], ticketUrl: 'https://x.y/z', faceCurrency: 'EUR', notes: 'n', stagePin: null, pinnedOver: null });
   assert.deepEqual(E.eventFromRow({}).links, []);
   assert.deepEqual(E.eventRow({ startsTime: '', faceCurrency: 'eur', kind: 'concert', details: { artist: 'X', home: 'Y' } }),
     { kind: 'concert', details: { artist: 'X' }, starts_time: null, face_currency: 'EUR' });
@@ -316,4 +316,110 @@ test('phase 3: the hand-made events a ticket-site event looks like, and the ques
   assert.equal(E.mergeRefused({ merged: false, reason: 'no_site' }), 'Pick an event that has a ticket site.');
   assert.equal(E.mergeRefused(null), 'The events were not merged: try again.');
   assert.equal(E.mergedText({ merged: true, num: 31 }, site), '#31 is now the eBileta event SHQIPERI - ITALI: requests and seat scans work on it.');
+});
+
+/* ---------------- the Stage (docs/plans/listing-score.md, section 7) ---------------- */
+
+test('stage: tracked, listed, holding, review, in that order', () => {
+  const hand = { key: 'ev:1', site: null };
+  assert.equal(E.laneOf({ key: 'ebileta:1', site: 'ebileta' }, { listed: true, holding: true }), 'tracked');
+  assert.equal(E.laneOf(hand, { listed: true, holding: true }), 'listed');
+  assert.equal(E.laneOf(hand, { listed: false, holding: true }), 'holding');
+  assert.equal(E.laneOf(hand, { listed: false, holding: false }), 'review');
+  assert.equal(E.laneOf(hand, {}), 'review');
+  assert.deepEqual(E.LANES.map(l => l.label), ['Tracked', 'Listed', 'Holding', 'Under review', 'Passed']);
+});
+
+test('the team stage leaves out holding, which is private', () => {
+  const hand = { key: 'ev:1', site: null };
+  assert.equal(E.teamLaneOf(hand, { listed: false }), 'review');
+  assert.equal(E.teamLaneOf(hand, { listed: true }), 'listed');
+  assert.equal(E.teamLaneOf({ key: 'ebileta:1', site: 'ebileta' }, { listed: false }), 'tracked');
+});
+
+test('passed holds while the team stage stays, drops when it moves, never hides your holding', () => {
+  const ev = { key: 'ev:1', site: null, stagePin: 'passed', pinnedOver: 'review' };
+  assert.equal(E.laneOf(ev, { listed: false, holding: false }), 'passed');
+  assert.equal(E.laneOf(ev, { listed: true, holding: false }), 'listed');
+  assert.equal(E.laneOf(ev, { listed: false, holding: true }), 'holding');
+  const overListed = { key: 'ev:1', site: null, stagePin: 'passed', pinnedOver: 'listed' };
+  assert.equal(E.laneOf(overListed, { listed: true, holding: false }), 'passed');
+  assert.equal(E.laneOf(overListed, { listed: false, holding: false }), 'review');
+  /* a pin on an event that got tracked since is dropped */
+  assert.equal(E.laneOf({ key: 'ebileta:1', site: 'ebileta', stagePin: 'passed', pinnedOver: 'review' }, {}), 'tracked');
+});
+
+test('no pin on a tracked event; the pin names the team stage it was set over', () => {
+  assert.equal(E.pinFor({ key: 'ebileta:1', site: 'ebileta' }, { listed: false }), null);
+  assert.deepEqual(E.pinFor({ key: 'ev:1', site: null }, { listed: false }), { stage_pin: 'passed', pinned_over: 'review' });
+  assert.deepEqual(E.pinFor({ key: 'ev:1', site: null }, { listed: true }), { stage_pin: 'passed', pinned_over: 'listed' });
+});
+
+test('rows carry the pin both ways', () => {
+  const ev = E.eventFromRow({ key: 'ev:1', stage_pin: 'passed', pinned_over: 'review' });
+  assert.equal(ev.stagePin, 'passed');
+  assert.equal(ev.pinnedOver, 'review');
+  const none = E.eventFromRow({ key: 'ev:2' });
+  assert.equal(none.stagePin, null);
+  assert.equal(none.pinnedOver, null);
+  assert.deepEqual(E.eventRow({ stagePin: 'passed', pinnedOver: 'listed' }), { stage_pin: 'passed', pinned_over: 'listed' });
+  assert.deepEqual(E.eventRow({ stagePin: null, pinnedOver: null }), { stage_pin: null, pinned_over: null });
+  assert.deepEqual(E.eventRow({ notes: 'x' }), { notes: 'x' });
+});
+
+test('search finds an event by its stage when one is given', () => {
+  const ev = { title: 'Dua Lipa', kind: 'concert', status: 'scheduled', venue: AIR };
+  assert.match(E.searchText(ev, 'Under review'), /Under review/);
+  assert.doesNotMatch(E.searchText(ev), /review/);
+});
+
+/* ---------------- the stage: Listed and the Passed pin (listing-score.md 7) ---------------- */
+
+test('listed: a live team listing on the event, by its key or one of its viagogo events', () => {
+  const hand = { key: 'ev:e1', site: null, links: [{ market: 'viagogo', id: '161613999', url: '' }] };
+  assert.equal(E.listedOf(hand, [{ eventKey: 'ev:e1', status: 'active' }]), true);
+  assert.equal(E.listedOf(hand, [{ eventKey: null, vgEventId: '161613999', status: 'pending' }]), true, 'a listing no event was paired with, on its viagogo event');
+  assert.equal(E.listedOf(hand, [{ eventKey: 'ev:e1', status: '' }]), true, 'no status read yet counts as live, as the team view does');
+  assert.equal(E.listedOf(hand, [{ eventKey: 'ev:e1', status: 'sold' }, { eventKey: 'ev:e1', status: 'expired' }]), false, 'gone or sold out does not count');
+  assert.equal(E.listedOf(hand, [{ eventKey: 'ev:e2', vgEventId: '161600000', status: 'active' }]), false);
+  assert.equal(E.listedOf(hand, []), false);
+  assert.equal(E.listedOf(null, [{ eventKey: 'ev:e1', status: 'active' }]), false);
+});
+
+test('Passed writes the pin over what the team sees, Undo clears it, a tracked event refuses', () => {
+  const hand = { key: 'ev:e1', site: null };
+  assert.deepEqual(E.pinRow(hand, { listed: false }, true), { stage_pin: 'passed', pinned_over: 'review' });
+  assert.deepEqual(E.pinRow(hand, { listed: true }, true), { stage_pin: 'passed', pinned_over: 'listed' });
+  assert.deepEqual(E.pinRow(hand, { listed: false }, false), { stage_pin: null, pinned_over: null });
+  assert.throws(() => E.pinRow({ key: 'ebileta:1', site: 'ebileta' }, { listed: false }, true), /A tracked event can't be passed\./);
+});
+
+test('stage facts, the same in the drawer and the app: the team\'s listings, your own off viagogo, your lots', () => {
+  const ev = { key: 'ev:9', site: null, links: [{ market: 'viagogo', id: '161600099', url: '' }] };
+  const f = E.stageFactsOf(ev, {
+    teamPrices: [{ eventKey: 'ev:other', vgEventId: '', status: 'Active' }],
+    listings: [{ market: 'stubhub', eventKey: 'ev:9', vgEventId: '', status: 'Active' }],
+    purchases: [{ eventKey: null, vgEventId: '161600099' }]
+  });
+  assert.deepEqual({ ...f }, { listed: false, listedMine: true, holding: true }, 'a StubHub listing of yours is yours alone; a lot kept by its viagogo event is on it');
+  assert.equal(E.stageFactsOf(ev, { teamPrices: [{ eventKey: null, vgEventId: '161600099', status: 'Pending' }] }).listed, true, 'a team listing on one of its viagogo events');
+  const none = E.stageFactsOf(ev, { listings: [{ market: 'stubhub', eventKey: 'ev:9', status: 'Sold' }], purchases: [{ eventKey: 'ev:other', vgEventId: '161600099' }] });
+  assert.deepEqual({ ...none }, { listed: false, listedMine: false, holding: false }, 'a sold listing is not live; a lot on another event is that event\'s');
+  assert.deepEqual({ ...E.stageFactsOf(ev, {}) }, { listed: false, listedMine: false, holding: false });
+  assert.equal(E.stageFactsOf(ev, { listings: [{ market: 'viagogo', eventKey: 'ev:9', status: 'Active' }] }).listedMine, false,
+    'your own viagogo listing is the team\'s (team_prices): it never shows over a pin');
+});
+
+test('your own listing on another market shows Listed to you, over Passed, and Passed still works for you', () => {
+  const ev = { key: 'ev:9', site: null };
+  const mine = { listed: false, listedMine: true, holding: false };
+  assert.equal(E.laneOf(ev, mine), 'listed');
+  assert.equal(E.teamLaneOf(ev, mine), 'review', 'the team does not see it');
+  assert.deepEqual(E.pinRow(ev, mine, true), { stage_pin: 'passed', pinned_over: 'review' });
+  const pinned = Object.assign({}, ev, { stagePin: 'passed', pinnedOver: 'review' });
+  assert.equal(E.pinnedOf(pinned, mine), true, 'so Undo passed is offered');
+  assert.equal(E.laneOf(pinned, mine), 'listed', 'your own listing shows over the pin, for you');
+  assert.equal(E.laneOf(pinned, { listed: false, listedMine: false, holding: false }), 'passed', 'the team sees Passed');
+  assert.equal(E.pinnedOf(pinned, { listed: true }), false, 'a team listing since: the pin no longer holds');
+  assert.equal(E.pinnedOf({ key: 'ebileta:1', site: 'ebileta', stagePin: 'passed', pinnedOver: 'review' }, {}), false, 'never on a tracked event');
 });

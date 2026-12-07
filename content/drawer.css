@@ -988,3 +988,50 @@
 /* Features in the bar: your checklist for the event (ui/components.js featuresForm) */
 .dr-features { flex: none; margin: 0 14px 6px; max-height: 50vh; overflow: auto; font-size: 12px; }
 .dr-features .features-form { margin: 0; background: var(--panel, #fff); }
+
+/* ---------------- the listing score (docs/plans/listing-score.md) ---------------- */
+.sc-bad { color: var(--bad); }
+.sc-ok { color: var(--low); }
+.sc-good { color: var(--ok); }
+.dr-score-block { margin: 0 0 8px; display: grid; gap: 2px; }
+.dr-score-line { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; font-size: 13px; }
+.dr-score-line .m, .dr-margin-line { color: var(--muted, #6b7280); font-size: 12px; }
+.dr-score-line .sc-review { color: var(--low); margin-right: 6px; }
+.dr-score-line button.dr-score { font: inherit; font-weight: 700; padding: 1px 8px; border-radius: 999px; border: 1px solid currentColor; background: transparent; cursor: pointer; }
+.dr-score-why { display: flex; flex-wrap: wrap; gap: 2px 10px; font-size: 12px; padding: 4px 8px; margin: 2px 0 6px; border-left: 3px solid var(--line); }
+.dr-score-why .m { width: 100%; color: var(--muted, #6b7280); }
+.dr-table td.dr-sec-score { font-weight: 700; white-space: nowrap; }
+.dr-table td.dr-sec-score small { display: block; font-weight: 400; font-size: 10px; color: var(--muted, #6b7280); }
+.dr-mult { font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.dr-list li .dr-mult { margin: 0 6px; }
+
+/* the prices panel (listing-score.md 6): face values for sections with none */
+.dr-score-line .dr-addprices { font-size: 12px; }
+.dr-prices-panel {
+  display: grid;
+  gap: 6px;
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  background: var(--soft);
+  font-size: 12px;
+}
+.dr-prices-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.dr-prices-head .m, .dr-prices-list .m, .dr-prices-unknown { color: var(--muted); font-size: 11.5px; }
+.dr-prices-head .spacer { flex: 1; }
+.dr-prices-head select { width: auto; font-size: 12px; padding: 1px 4px; }
+.dr-prices-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 3px; }
+.dr-prices-row { display: grid; grid-template-columns: 64px 100px 1fr; align-items: center; gap: 8px; }
+.dr-prices-row input, .dr-prices-paste { padding: 2px 6px; font-size: 12px; }
+.dr-prices-row input { width: 90px; text-align: right; font-variant-numeric: tabular-nums; }
+.dr-prices-pastebox { display: flex; align-items: flex-start; gap: 6px; }
+.dr-prices-paste { flex: 1; min-width: 0; resize: vertical; font-family: inherit; }
+.dr-prices-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.dr-prices-ask { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 6px 8px; border-radius: 6px; }
+.dr-prices-ask.warn { background: var(--lowbg); color: var(--low); }
+
+/* the stage (listing-score.md 7): the linked event's, Passed / Undo passed */
+.dr-stage-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 0 0 6px; font-size: 12px; }
+.dr-stage-line .m { color: var(--muted); }
+.dr-stage-line .lane-passed, .dr-stage-line .lane-review { color: var(--muted); }

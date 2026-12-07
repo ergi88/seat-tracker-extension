@@ -125,7 +125,7 @@ const STUB = `(() => {
       scans: {}, catalog: [], listings, teamPrices: [],
       devices: [{ id: 'pc1', name: 'This PC', owner: 'Sam Rivers', lastSeen: Date.now(), online: true, thisPc: true }],
       team: [{ userId: 'me', name: 'Sam Rivers', me: true }],
-      fx: { day: '2026-09-17', rates: { USD: 83.36 }, fetched: { USD: 83.36 }, manual: [], source: 'ExchangeRate-API' },
+      fx: { day: '2026-09-17', rates: { USD: 83.36 }, fetched: { USD: 83.36 }, manual: [], source: "Iliria'98", ratesAt: Date.parse('2026-09-17T07:30:00Z') },
       /* the last-sales scan: one listed event, one added by hand, one left out */
       lastSaleScan: { every: 30, here: true, holder: '', asking: true, perHour: 3, blockedUntil: 0, pausedUntil: 0, events: 2, withSession: 1,
         last: { at: Date.now() - 5 * 60000, vgEventId: '161613530', title: 'Albania vs Finland - Nations League', result: 'sale', by: 'scan' },
@@ -866,6 +866,24 @@ const READ = `window.__t = {
     await t.eval(`(() => { document.getElementById('settingsBox').scrollIntoView(); return true; })()`);
     await sleep(200);
     console.log('  screenshot:', await t.shot('popup-devices.png'));
+
+    /* Settings: the viagogo score (team). Each field saves only itself, so a
+     * second change never puts back the first one's old value (the worker
+     * deep-merges it into the team's vgScore) */
+    await t.eval(`window.__log = []`);
+    const vgFields = await t.eval(`(() => {
+      const head = [...document.querySelectorAll('#settings .set-title')].find(h => h.textContent.trim() === 'viagogo score');
+      const grp = head && head.closest('.set-group');
+      const ins = grp ? [...grp.querySelectorAll('input[type=number]')] : [];
+      if (ins.length !== 5) return null;
+      const set = (i, v) => { i.value = v; i.dispatchEvent(new Event('change', { bubbles: true })); };
+      const shown = ins.map(i => i.value);
+      set(ins[0], '20'); set(ins[1], '12.5'); set(ins[3], '30');
+      return shown; })()`);
+    expect(!!vgFields && vgFields.join(',') === '15,10,8,8,6', 'the viagogo score block shows the defaults (margin %, cut %, three weights)', vgFields);
+    const vgSaved = await until(() => t.eval(`(() => { const m = (window.__log || []).filter(x => x.type === 'saveSettings' && x.changes && x.changes.vgScore); return m.length === 3 ? JSON.stringify(m.map(x => x.changes.vgScore)) : null; })()`), 3000);
+    expect(vgSaved === '[{"margin":0.2},{"cut":0.125},{"adjDemand":20}]',
+      'the percentages are saved as fractions, a weight is held to 0-20, and each save sends only its own field', vgSaved);
 
     /* Shared tickets (bought with Alex): the double-sale alarm for a listing
      * of mine and one of Alex's, the Shared pill, and Done on Alex's */

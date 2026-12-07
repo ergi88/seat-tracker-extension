@@ -308,10 +308,38 @@
     return SIGNS[currency] ? `${sign}${SIGNS[currency]}${fixed}` : `${sign}${fixed} ${currency}`;
   }
 
+  /* when a source last changed its rates (ms) -> '12:54, 06.12' on Tirana's clock, the rates' own */
+  function fxStamp(ms) {
+    if (!(ms > 0)) return '';
+    try {
+      const p = {};
+      for (const x of new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'Europe/Tirane', hourCycle: 'h23', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit'
+      }).formatToParts(new Date(ms))) p[x.type] = x.value;
+      return `${p.hour}:${p.minute}, ${p.day}.${p.month}`;
+    } catch (e) {
+      return new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
+    }
+  }
+
+  /* a day's fx_rates source ({ source: 'iliria98.com', ratesAt }) -> { source: its shown name, ratesAt (ms, 0 unknown) } */
+  const FX_SOURCES = { 'iliria98.com': "Iliria'98", 'open.er-api.com': 'ExchangeRate-API' };
+  function fxSource(meta) {
+    const m = meta || {};
+    return { source: FX_SOURCES[m.source] || m.source || '', ratesAt: m.ratesAt > 0 ? m.ratesAt : 0 };
+  }
+
+  /* the state's fx ({ day, source, ratesAt, manual }) -> one line under an amount in lek */
+  function fxNote(fx) {
+    if (!fx || !fx.day) return 'no rates yet';
+    const stamp = fxStamp(fx.ratesAt);
+    return `lek at ${fx.source ? fx.source + ' ' : ''}rates of ${fx.day}${stamp ? ` (updated ${stamp})` : ''}`;
+  }
+
   SK.profit = {
     BASE, CURRENCIES, currencyOf, parseNumber, parseMoney, priceRange,
     dayOf, pickRates, rateOf, lekAt, splitLek, rateText, buyPriceOf, profitOf, atPrice, keepRatio, quote, WIN_TARGETS, breakEvenAsk, askFor,
-    winRateText, formatLek, formatMoney
+    winRateText, formatLek, formatMoney, fxSource, fxStamp, fxNote
   };
 
   if (typeof module === 'object' && module.exports) module.exports = SK;

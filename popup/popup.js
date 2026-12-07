@@ -1454,7 +1454,42 @@
     sc.append(ui.el('p', 'note', 'viagogo last sales has its own section above: its events, timing and bot checks.'));
     box.append(sc);
 
-    /* money (team): lek is the base; the daily rates can be fixed by hand */
+    /* the viagogo listing score (team; docs/plans/listing-score.md): the percentages are kept as fractions.
+       Each field saves only itself: the worker merges it into the team's vgScore, so a change here
+       never puts back another field from when this screen was drawn */
+    const vs = group('viagogo score', 'vgscore', 'Shared with the team: how the drawer and the app score viagogo listings against face value.');
+    const sv = s.vgScore || {};
+    const keep = (key, value) => save({ vgScore: { [key]: value } });
+    const pctInput = key => {
+      const input = ui.el('input');
+      input.type = 'number';
+      input.min = '0';
+      input.max = '50';
+      input.step = '0.5';
+      input.value = String(Math.round((Number(sv[key]) || 0) * 1000) / 10);
+      input.addEventListener('change', () => {
+        const n = Number(String(input.value).replace(',', '.'));
+        if (input.value !== '' && Number.isFinite(n)) keep(key, Math.min(50, Math.max(0, n)) / 100);
+      });
+      return input;
+    };
+    const weight = key => {
+      const input = ui.numberInput(sv[key], 0, v => { const n = Math.round(Number(v)); if (v !== '' && Number.isFinite(n)) keep(key, Math.min(20, Math.max(0, n))); });
+      input.max = '20';
+      return input;
+    };
+    const vgrid = ui.el('div', 'form');
+    vgrid.append(
+      ui.labelled('Default margin %', pctInput('margin')),
+      ui.labelled('viagogo cut %', pctInput('cut')),
+      ui.labelled('Profit weight', weight('adjProfit')),
+      ui.labelled('Demand weight', weight('adjDemand')),
+      ui.labelled('Competition weight', weight('adjCompetition'))
+    );
+    vs.append(vgrid, ui.el('p', 'note', 'A listing\'s sell price is its viagogo price taken back through the margin, less viagogo\'s cut; its score compares that with the section\'s face value (x2 is 80). The margin is measured on the team\'s listings when a scan shows them: this one is used when none does. The weights are the most points profit, demand and competition can add or take off (0 turns one off).'));
+    box.append(vs);
+
+    /* money (team): lek is the base; the rates (read every 12 hours) can be fixed by hand */
     const mo = group('Money', 'money', 'Shared with the team. Profits are shown in lek (ALL).');
     const fx = st.fx || { rates: {}, fetched: {}, manual: [] };
     const rates = ui.el('div', 'form');
@@ -1470,9 +1505,11 @@
       input.addEventListener('change', () => save({ fxOverride: Object.assign({}, s.fxOverride, { [c]: input.value === '' ? 0 : Number(input.value) }) }));
       rates.append(ui.labelled(`Lek per ${c}`, input));
     }
+    /* Iliria'98 gives a buy and a sell rate: the buy one is kept. Older days came from ExchangeRate-API. */
+    const about = [fx.source === "Iliria'98" ? 'its buy rate' : '', fx.ratesAt ? `updated ${P.fxStamp(fx.ratesAt)}` : ''].filter(Boolean).join(', ');
     mo.append(rates, ui.el('p', 'note', fx.day
-      ? `Daily rates of ${fx.day} by ExchangeRate-API. Leave a box empty to use them; type a rate to fix today's (live) rate for the team. Past days keep their own rate, and lots and bank deposits keep the lek you really paid and got.`
-      : 'No daily rates yet — they are fetched on the next sync. Type a rate to use it now, as today\'s rate.'));
+      ? `Rates of ${fx.day}${fx.source ? ` by ${fx.source}` : ''}${about ? ` (${about})` : ''}, read for the team every 12 hours. Leave a box empty to use them; type a rate to fix today's (live) rate for the team. Past days keep their own rate, and lots and bank deposits keep the lek you really paid and got.`
+      : 'No rates yet — they are read on the next sync. Type a rate to use it now, as today\'s rate.'));
     box.append(mo);
 
     /* defaults for new requests (yours) */

@@ -52,6 +52,7 @@ const EMPTY_MIRROR = {
   sales: {},           // saleId -> this person's viagogo sale (payout, tickets, sale date, …)
   teamPrices: {},      // listingId -> { userId, eventKey, sectorId, price, currency, tickets, status } (no payout)
   fx: {},              // 'YYYY-MM-DD' -> { USD: lek per dollar, EUR, RSD, GBP }
+  fxAt: {},            // 'YYYY-MM-DD' -> { source, ratesAt, fetchedAt }: where the day's rates came from, when the source last changed them, when the team read them (ms, 0 unknown)
   accounts: {},        // id -> this person's buying account { email, firstName, lastName, birthday, notes }
   purchases: {},       // id -> this person's purchase { accountId, eventKey, requestId, sectorId, qty, price, spentAll, orderRef, … }
   deposits: {},        // id -> this person's payout that reached the bank { receivedOn, currency, amount, amountAll, rate, bank }

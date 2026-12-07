@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Seat Tracker",
-  "version": "7.15.0",
+  "version": "7.16.0",
   "description": "Read-only seat tracker for eBileta, eFinity and Posttick: client requests, blocks of adjacent seats, desktop and phone alerts.",
   "minimum_chrome_version": "116",
   "permissions": ["storage", "unlimitedStorage", "alarms", "notifications", "offscreen"],
@@ -13,7 +13,7 @@
     "https://posttick.com/*",
     "https://*.seatsio.net/*",
     "https://ntfy.sh/*",
-    "https://open.er-api.com/*",
+    "https://iliria98.com/*",
     "https://mqnukcyvjvifvgunhtpf.supabase.co/*",
     "https://www.viagogo.com/*",
     "https://sell.viagogo.com/*"
@@ -188,6 +188,7 @@
         "core/market.js",
         "core/team.js",
         "core/face.js",
+        "core/score.js",
         "core/lastsales.js",
         "ui/components.js",
         "ui/lastsalewatch.js",

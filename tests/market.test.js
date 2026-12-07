@@ -629,3 +629,15 @@ test('dayFromRow: a vg_scan_days row as the app takes it', () => {
     scans: 7, summary: { v: 1, main: 'in|USD' }, at: Date.parse('2026-12-02T03:00:00Z') });
   assert.equal(M.dayFromRow({ vg_event_id: '1', day: '2026-11-24', summary: {} }).eventKey, null);
 });
+
+test('sections sorted by best score: highest first, unscored last (listing score)', () => {
+  const store = M.emptyStore('1');
+  M.putSection(store, { sprite: '1', label: 'A' }, [row('a', '1', 'A', 10)], true, 1);
+  M.putSection(store, { sprite: '2', label: 'B' }, [row('b', '2', 'B', 10)], true, 1);
+  M.putSection(store, { sprite: '3', label: 'C' }, [row('c', '3', 'C', 10)], true, 1);
+  M.putSection(store, { sprite: '4', label: 'D' }, [row('d', '4', 'D', 10)], true, 1);
+  const scores = { 1: 56, 2: null, 3: 91, 4: 80 };
+  assert.deepEqual(M.sectionsView(store, { sort: 'score', scoreOf: s => scores[s.key] }).map(s => s.label), ['C', 'D', 'A', 'B']);
+  /* no scores given: in section order, nothing thrown */
+  assert.deepEqual(M.sectionsView(store, { sort: 'score' }).map(s => s.label), ['A', 'B', 'C', 'D']);
+});

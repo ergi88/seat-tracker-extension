@@ -61,6 +61,13 @@ the scan has the display price for the same listing id. One ratio per event
 (median over your listings) would let the drawer estimate an outsider's real
 price and a teammate's display price — the missing piece for honest ranking.
 
+**Partly done (listing score, 2026-12-06):** the drawer and the app now measure that ratio as the
+**margin**, per event and kind of scan: the median of `1 − display ÷ real` over the team's listings
+found in the scan, with the last measured one from a stored scan or the team default (15%) when none
+is there (docs/plans/listing-score.md 4.2). Only the score uses it, to take every listing back to what
+its seller gets. Rank, gap and the graphs still compare display prices, and nothing yet estimates a
+teammate's display price from it.
+
 ## Message inbox in the popup
 
 Team messages arrive as a phone push and a desktop notification, and both

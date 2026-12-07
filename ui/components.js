@@ -616,7 +616,7 @@
         tickets: d.tickets, keep: Number(d.keepPct) / 100
       }, rates);
       if (q.missing === 'sell') { out.append(el('p', 'note', 'Type what you would ask per ticket.')); return; }
-      if (q.missing === 'rate') { out.append(el('p', 'note warn-line', `No rate for ${q.currency} yet — it arrives with the daily rates, or type one in Settings → Money.`)); return; }
+      if (q.missing === 'rate') { out.append(el('p', 'note warn-line', `No rate for ${q.currency} yet — it arrives with the next reading of the rates (every 12 hours), or type one in Settings → Money.`)); return; }
       const perTicket = Number(d.sell) * q.ratio;
       row('viagogo pays you', `${P.formatMoney(perTicket, d.sellCurrency)} each · ${P.formatMoney(perTicket * q.tickets, d.sellCurrency)} for ${q.tickets}`);
       row('That is', `${P.formatLek(q.payoutL)} each`);
@@ -634,7 +634,7 @@
 
     box.append(money('Buy', 'buy', 'buyCurrency'), money('Ask', 'sell', 'sellCurrency'), bottom, targets, out);
     draw();
-    const note = [st.fx && st.fx.day ? `lek at the rates of ${st.fx.day}` : 'no rates yet',
+    const note = [SK.profit.fxNote(st.fx),
       learned ? `viagogo's share learned from your listings` : 'no listings read yet — set the share yourself'].join(' · ');
     box.append(el('div', 'mnote', note));
     return box;
