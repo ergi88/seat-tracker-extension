@@ -22,6 +22,7 @@
   let showArchived = false;
   let mainView = local.get('sk.mainView', 'listings');   // listings | events, this PC
   let statusFilter = local.get('sk.listingStatus', 'all');   // all | active | pending | deactivated | sold | other
+  let platFilter = local.get('sk.listingPlat', 'all');      // all | viagogo | stubhub (docs/plans/stubhub.md phase 3)
   let search = '';            // the header search: sector or listing ID
   let menuFor = null;
   let addTab = local.get('sk.addTab', 'request');   // request | event: the Add box's tab, this PC
@@ -297,11 +298,17 @@
     const openListingsPage = () => ctx.openUrl(sweepHref);
     const revalidate = () => ctx.openUrl(sweepHref + '#sk-scan');
 
+    /* StubHub turned on on this PC (docs/plans/stubhub.md phase 4): its My
+     * listings page reads your StubHub listings by itself when it opens */
+    const shOn = !!(st.stubhub && st.stubhub.on);
+    const scanStubhub = () => ctx.openUrl('https://www.stubhub.ie/my/listings');
+
     const head = ui.el('div', 'list-head');
     head.append(ui.el('span', 'list-title', 'My listings'), ui.el('span', 'spacer'));
     if (st.listings.length) {
-      head.append(ui.button('Scan listings', 'mini primary', revalidate,
+      head.append(ui.button(shOn ? 'Scan viagogo' : 'Scan listings', 'mini primary', revalidate,
         'Opens your viagogo listings page and reads every listing you have there — every status, from viagogo\'s own list, no page turning'));
+      if (shOn) head.append(ui.button('Scan StubHub', 'mini', scanStubhub, 'Opens your StubHub My listings page, which reads every StubHub listing of yours from StubHub\'s own list'));
     }
     head.append(ui.helpButton('requests', document.body));
     box.append(head);
@@ -310,6 +317,7 @@
       box.append(ui.el('p', 'empty', 'No listings read yet.'));
       box.append(ui.el('p', 'note', 'Seat Tracker never contacts viagogo on its own. Open your listings page and every card is read as it scrolls into view.'));
       box.append(ui.button('Read my viagogo listings ↗', 'primary', openListingsPage));
+      if (shOn) box.append(ui.button('Read my StubHub listings ↗', '', scanStubhub));
       return;
     }
 
@@ -342,9 +350,24 @@
     }
     box.append(chips);
 
+    /* the platform (docs/plans/stubhub.md phase 3, F3): shown once a StubHub listing is there */
+    const shCount = st.listings.filter(l => l.market === 'stubhub').length;
+    if (!shCount && platFilter !== 'all') platFilter = 'all';
+    if (shCount) {
+      const plats = ui.el('div', 'chips filter-chips plat-chips');
+      for (const [key, label, n] of [['all', 'All', st.listings.length], ['viagogo', 'viagogo', st.listings.length - shCount], ['stubhub', 'StubHub', shCount]]) {
+        const b = ui.button(`${label} ${n}`, 'chip-btn' + (platFilter === key ? ' on' : ''),
+          () => { platFilter = key; local.set('sk.listingPlat', platFilter); renderListings(); });
+        b.title = key === 'all' ? 'viagogo and StubHub listings' : `Only your ${label} listings`;
+        plats.append(b);
+      }
+      box.append(plats);
+    }
+
     const q = search.trim().toLowerCase();
     const matches = l =>
-      (statusFilter === 'all' || (l.statusKind || 'other') === statusFilter)
+      (platFilter === 'all' || (l.market === 'stubhub' ? 'stubhub' : 'viagogo') === platFilter)
+      && (statusFilter === 'all' || (l.statusKind || 'other') === statusFilter)
       && (!q || [l.id, l.code, l.section, l.eventTitle, l.title].some(v => String(v || '').toLowerCase().includes(q)));
 
     let shown = 0;
@@ -400,7 +423,7 @@
       box.append(ul);
     }
     if (!shown) {
-      const why = [q ? `nothing matches "${search.trim()}"` : '', statusFilter === 'all' ? '' : `none are ${statusFilter}`].filter(Boolean);
+      const why = [q ? `nothing matches "${search.trim()}"` : '', statusFilter === 'all' ? '' : `none are ${statusFilter}`, platFilter === 'all' ? '' : `none are on ${platFilter === 'stubhub' ? 'StubHub' : 'viagogo'}`].filter(Boolean);
       box.append(ui.el('p', 'empty', why.length
         ? `Of your ${st.listings.length} listings, ${why.join(' and ')}.`
         : `None of your ${st.listings.length} listings could be grouped — turn Seat Tracker off and on at chrome://extensions (or restart Chrome), then reopen this.`));
@@ -679,11 +702,12 @@
   /* ⋯ → Features…: your checklist for the event, under it */
   function featuresButton(ev) {
     return ui.button('Features…', 'mini', () => { featuresFor = featuresFor === ev.key ? null : ev.key; menuFor = null; render(); },
-      'What you want from this event: watch its seats, its alerts, viagogo reminders and pushes');
+      'What you want from this event: watch its seats, its alerts, marketplace reminders and pushes');
   }
 
-  /* Not scanned lately (Features: Scan reminder): your ticked viagogo events
-   * with no stored scan in 3 hours. Opening one lets the drawer scan it. */
+  /* Not scanned lately (Features: Scan reminder): your ticked events' viagogo
+   * and StubHub pages with no stored scan in 3 hours (docs/plans/stubhub.md
+   * I3). Opening one lets the drawer scan it. */
   function staleBox(st) {
     const rows = st.stale || [];
     if (!rows.length) return null;
@@ -693,7 +717,7 @@
     card.append(head);
     for (const r of rows) {
       const row = ui.el('div', 'stale-row');
-      row.append(ui.el('span', 'stale-text', r.text), ui.el('span', 'spacer'), ui.button('Open on viagogo ↗', 'mini', () => ctx.openUrl(r.url),
+      row.append(ui.el('span', 'stale-text', r.text), ui.el('span', 'spacer'), ui.button(`Open on ${r.market === 'stubhub' ? 'StubHub' : 'viagogo'} ↗`, 'mini', () => ctx.openUrl(r.url),
         'The drawer scans it by itself if this PC\'s auto scan is on and nobody stored one in the last hour'));
       card.append(row);
     }
@@ -1425,6 +1449,32 @@
      * (content/sites/viagogo-event.js maybeAutoScan, afterScan; bg/scandays.js) */
     pn.append(ui.checkbox('Scan and store viagogo event pages by themselves (once an hour for the team)', s.vgAutoScan, v => save({ vgAutoScan: v })));
     pn.append(ui.el('p', 'note', 'Stored scans are the team\'s. A scan that adds almost nothing is not stored. After 7 days a day\'s scans become one daily record.'));
+    /* StubHub (docs/plans/stubhub.md phase 2): an optional permission, asked
+     * here per PC; bg/stubhub.js registers the drawer once Chrome gives it */
+    const sh = st.stubhub || {};
+    const shBox = ui.el('div', 'set-sh');
+    if (sh.on) {
+      const off = ui.button('Turn off StubHub', 'mini', () => ui.busy(off, async () => {
+        await ui.send('shTurnOff');
+        ctx.notice('StubHub is off on this PC.');
+        await refresh(true);
+      }, ctx), 'Take back the permission: the drawer no longer opens on stubhub.ie');
+      shBox.append(ui.el('p', 'note', 'StubHub is on on this PC: the drawer opens on every stubhub.ie event page (prices without fees).'), off);
+      shBox.append(ui.checkbox('Scan and store StubHub event pages by themselves (once an hour for the team)', s.shAutoScan, v => save({ shAutoScan: v })));
+      if (sh.blockedUntil) shBox.append(ui.el('p', 'note warn', `StubHub showed its robot check: this PC's StubHub scans by themselves wait until ${U.fmtClock(sh.blockedUntil)}. viagogo's go on.`));
+    } else {
+      const on = ui.button('Turn on StubHub', 'mini primary', () => {
+        /* asked at once, inside the click: Chrome wants it so */
+        chrome.permissions.request({ origins: ['https://*.stubhub.ie/*'] }).then(async granted => {
+          if (!granted) return ctx.notice('StubHub stays off: Chrome was not given stubhub.ie.', true);
+          await ui.send('shSync');
+          ctx.notice('StubHub is on on this PC. Open (or reload) a stubhub.ie event page.');
+          await refresh(true);
+        }, e => ctx.notice(e.message, true));
+      }, 'Lets Seat Tracker read stubhub.ie event pages on this PC (Chrome asks first)');
+      shBox.append(ui.el('p', 'note', 'StubHub is off on this PC.'), on);
+    }
+    pn.append(shBox);
     pn.append(ui.checkbox('Let Seat Tracker select seats on eBileta', s.selectSeats, v => save({ selectSeats: v })));
     pn.append(ui.el('p', 'note', s.selectSeats
       ? 'Clicking a seat or pressing Reserve holds seats in eBileta\'s own cart, while you are logged in. Nothing is ever bought, nothing happens on its own, and this PC\'s scans of that event pause while seats are held.'
@@ -1767,7 +1817,7 @@
   let timer = null;
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local') return;
-    if (!Object.keys(changes).some(k => ['mirror', 'auth', 'authProblem', 'scanCache', 'deviceSettings', 'device', 'meta', 'vgScan', 'vgBlockedUntil', 'vgBlockLog'].includes(k))) return;
+    if (!Object.keys(changes).some(k => ['mirror', 'auth', 'authProblem', 'scanCache', 'deviceSettings', 'device', 'meta', 'vgScan', 'vgBlockedUntil', 'vgBlockLog', 'shBlockedUntil'].includes(k))) return;
     clearTimeout(timer);
     timer = setTimeout(() => refresh(false), 150);
   });

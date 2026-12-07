@@ -7,6 +7,8 @@
  * the last 60 minutes, or a PC holds the event (the team lease
  * "vgscan:<vgEventId>": one is scanning it now, or one found nothing new in
  * the last hour). Yes takes that lease for 25 minutes (a scan stops at 20).
+ * StubHub's event pages (docs/plans/stubhub.md phase 2) the same, by their
+ * own scans and lease "shscan:<id>": market 'stubhub' everywhere here.
  *
  * After the scan the drawer stores it (save_vg_scan) and lets go of the lease
  * (hold(…, null)), or, when the scan adds almost nothing, keeps the lease
@@ -31,7 +33,8 @@ const ScanDays = (() => {
   const GROUPS = 30;                // days rolled up per run
   const ROWS_AT_ONCE = 50;          // Remote.vgScanRows takes 50 ids at most
 
-  const leaseOf = id => 'vgscan:' + id;
+  const mk = market => (market === 'stubhub' ? 'stubhub' : 'viagogo');
+  const leaseOf = (id, market) => (mk(market) === 'stubhub' ? 'shscan:' : 'vgscan:') + id;
   const deviceName = (m, id) => (id === (m.device && m.device.id) ? 'this PC'
     : (((m.devices || []).find(d => d.id === id) || {}).name || 'another PC'));
 
@@ -41,26 +44,26 @@ const ScanDays = (() => {
    *  | { go: false, why: 'recent', at, by, list }       (a scan stored < 60 min ago)
    *  | { go: false, why: 'held', until, device, list }  (a PC holds the event)
    * list: the event's stored scans, newest first (without rows) */
-  async function gate(m, vgEventId, now) {
+  async function gate(m, vgEventId, now, market) {
     now = now || Date.now();
     const id = String(vgEventId || '');
     if (!m || !m.meId) return { go: false, why: 'signed-out' };
-    const list = (await Remote.listVgScans(id)) || [];
+    const list = (await Remote.listVgScans(id, mk(market))) || [];
     const newest = list.reduce((a, b) => (!a || b.at > a.at ? b : a), null);
     if (newest && now - newest.at < HOUR) return { go: false, why: 'recent', at: newest.at, by: newest.by || '', list };
-    const lease = await Remote.readLease(leaseOf(id));
+    const lease = await Remote.readLease(leaseOf(id, market));
     if (lease && lease.expiresAt > now) {
       return { go: false, why: 'held', until: lease.expiresAt, device: deviceName(m, lease.deviceId), list };
     }
-    if (!(await Remote.claimLease(leaseOf(id), LEASE_S, m.device.id))) return { go: false, why: 'held', until: null, device: 'another PC', list };
+    if (!(await Remote.claimLease(leaseOf(id, market), LEASE_S, m.device.id))) return { go: false, why: 'held', until: null, device: 'another PC', list };
     return { go: true, list };
   }
 
   /* until null: let go of the event; a time: keep it until then (this PC
    * holds the lease already, so claiming extends it) */
-  async function hold(m, vgEventId, until, now) {
+  async function hold(m, vgEventId, until, now, market) {
     now = now || Date.now();
-    const name = leaseOf(String(vgEventId || ''));
+    const name = leaseOf(String(vgEventId || ''), market);
     if (!until || until <= now) {
       await Remote.releaseLease(name, m.device.id);
       return { held: false };
@@ -115,8 +118,9 @@ const ScanDays = (() => {
     for (const s of scans) {
       const day = SK.market.dayKey(s.at);
       const last = groups[groups.length - 1];
-      if (last && last.event === s.eventId && last.day === day) last.scans.push(s);
-      else groups.push({ event: s.eventId, day, scans: [s] });
+      const market = mk(s.market);
+      if (last && last.market === market && last.event === s.eventId && last.day === day) last.scans.push(s);
+      else groups.push({ market, event: s.eventId, day, scans: [s] });
     }
     /* a full page may have cut its last day short */
     if (scans.length >= PAGE) groups.pop();
@@ -124,9 +128,9 @@ const ScanDays = (() => {
     for (const g of groups.slice(0, GROUPS)) {
       try {
         const list = await fillSummaries(g.scans.slice().sort((a, b) => a.at - b.at));
-        const answer = await Remote.compactVgDay(g.event, g.day, list.map(s => s.dbId), SK.market.dayOf(list));
+        const answer = await Remote.compactVgDay(g.event, g.day, list.map(s => s.dbId), SK.market.dayOf(list), g.market);
         if (answer && answer.done) { done++; continue; }
-        if (answer && answer.reason === 'exists') console.warn(`Seat Tracker: ${g.event} ${g.day} already has its daily record (exists); its scans stay`);
+        if (answer && answer.reason === 'exists') console.warn(`Seat Tracker: ${g.market} ${g.event} ${g.day} already has its daily record (exists); its scans stay`);
         skipped++;
       } catch (e) {
         skipped++;
@@ -135,5 +139,5 @@ const ScanDays = (() => {
     return { done, skipped, groups: groups.length };
   }
 
-  return { gate, hold, compact, HOUR, LEASE_S, DUE_MS, PAGE, GROUPS };
+  return { gate, hold, compact, leaseOf, HOUR, LEASE_S, DUE_MS, PAGE, GROUPS };
 })();

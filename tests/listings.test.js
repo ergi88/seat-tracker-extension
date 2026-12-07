@@ -459,3 +459,103 @@ test('phase 2: a listing, sale or last sale goes to the event that links its via
   assert.equal(W.matchListing(m, Object.assign({ id: '1401', vgEventId: '161699999' }, it), 'u1').eventKey, 'ebileta:2160', 'not linked: guessed, as before');
   assert.equal(W.matchListing(m, Object.assign({ id: '1400', vgEventId: '161600001' }, it), 'u1').eventKey, 'ebileta:2160', 'a request still decides first');
 });
+
+/* ---------------- StubHub's own reads (docs/plans/stubhub.md phase 4) ---------------- */
+
+test('phase 4: a StubHub listing read on My listings takes over the one typed in the app, keeps its lot\'s event, and finds its sector by StubHub\'s name', async () => {
+  const ctx = worker();
+  const ev = { key: 'ebileta:2160', num: 1, site: 'ebileta', title: 'Albania - Serbia', date: '2026-10-11', links: [{ market: 'stubhub', id: '107500001' }],
+    sectors: [{ id: '1107', code: '107', name: '107', meta: {} }],
+    names: [{ market: 'stubhub', label: 'Section 107', key: 'SECTION107', codes: ['107'], how: 'picked', eventKey: 'ebileta:2160' }] };
+  const M = {
+    events: { [ev.key]: ev }, teamPrices: {}, device: { id: 'pc', name: 'Office PC' }, requests: [],
+    listings: {
+      /* typed in the app: its lot's viagogo event, no StubHub event */
+      'sh:3300000047': { id: 'sh:3300000047', userId: 'me', market: 'stubhub', eventKey: 'ebileta:2160', sectorId: null, vgEventId: '161600111', title: 'Albania - Serbia',
+        when: '', section: '107', row: '31', status: 'Active', currency: 'USD', price: 550, payout: null, tickets: 2, history: [], seenAt: 1, seenBy: 'app' },
+      /* a viagogo one: never touched by a StubHub read */
+      '14000000001': { id: '14000000001', userId: 'me', market: 'viagogo', title: 'Albania - Serbia', section: 'E106', status: 'Active', price: 84, currency: 'USD', tickets: 2, history: [], seenAt: Date.now() }
+    }
+  };
+  ctx.__M = M;
+  ctx.__rows = [];
+  ctx.__patched = [];
+  vm.runInContext(`
+    model = async () => __M;
+    Remote.saveListings = async rows => { __rows.push(...rows); return rows.length; };
+    Remote.patchListings = async (ids, body) => { __patched.push({ ids, body }); };
+    updateBadge = async () => {};
+  `, ctx);
+  const read = { id: '3300000047', market: 'stubhub', status: 'Active', title: 'Backstreet Boys Las Vegas', when: '2026-12-26T20:00:00', venue: 'Sphere', shEventId: '107500001',
+    section: 'Section 107', sectionId: '3322292', row: '31', currency: 'USD', price: 540, payout: 1000, tickets: 2 };
+  const unread = { id: 'sh:3300000099', userId: 'me', market: 'stubhub', eventKey: null, section: 'E1', status: 'Active', seenBy: 'app', history: [] };
+  M.listings[unread.id] = unread;
+  const res = await ctx.sweepListings({ market: 'stubhub', items: [read], complete: true }, 'me');
+  const row = ctx.__rows[0];
+  assert.equal(row.listing_id, 'sh:3300000047', 'the same ID as the typed one: its tickets stay on it');
+  assert.equal(row.market, 'stubhub');
+  assert.equal(row.sh_event_id, '107500001');
+  assert.equal(row.vg_event_id, '161600111', 'the lot\'s viagogo event stays');
+  assert.equal(row.event_key, 'ebileta:2160', 'the event that links its StubHub event');
+  assert.equal(row.sector_id, '1107', '"Section 107" through the names list');
+  assert.equal(row.seen_by, 'Office PC', 'read now, no longer typed');
+  assert.equal(row.price, 540);
+  assert.ok(!('performance' in row) && !('uploaded' in row), 'viagogo\'s own fields are not written');
+  assert.equal(res.market, 'stubhub');
+  assert.deepEqual(JSON.parse(JSON.stringify(res.unseen)), [{ id: 'sh:3300000099', section: 'E1', typed: true }], 'one StubHub\'s list does not have: reported, never changed; viagogo\'s not even looked at');
+  assert.deepEqual(JSON.parse(JSON.stringify(res.changes.map(c => [c.id, c.kind]))), [['sh:3300000047', 'price']]);
+  assert.deepEqual([...ctx.__patched[0].ids], ['sh:3300000047']);
+
+  /* read again, the same: nothing written (once every 30 minutes at most) */
+  M.listings['sh:3300000047'] = Object.assign({}, M.listings['sh:3300000047'], { price: 540, title: read.title, when: read.when, venue: 'Sphere', section: 'Section 107', sectorId: '1107', seenBy: 'Office PC', seenAt: Date.now(), shEventId: '107500001', payout: 1000 });
+  ctx.__rows.length = 0;
+  await ctx.saveListings([read], 'me');
+  assert.equal(ctx.__rows.length, 0, 'unchanged: not written again');
+  /* a teammate's StubHub listing is theirs to save */
+  M.teamPrices['sh:3300000047'] = { id: 'sh:3300000047', userId: 'ana', market: 'stubhub' };
+  await ctx.saveListings([Object.assign({}, read, { price: 1 })], 'me');
+  assert.equal(ctx.__rows.length, 0);
+});
+
+test('phase 4: a StubHub sale read on My sales takes over the typed one; Paid set in the app stays; nothing of the buyer', async () => {
+  const ctx = worker();
+  const M = {
+    events: {}, teamPrices: {}, device: { id: 'pc', name: 'Office PC' }, requests: [], fx: {}, team: {},
+    listings: { 'sh:3400000001': { id: 'sh:3400000001', userId: 'me', market: 'stubhub', eventKey: 'ebileta:2154', sectorId: '1705', vgEventId: '161613551', tickets: 0, status: 'Sold' } },
+    sales: { 'sh:288700001': { id: 'sh:288700001', userId: 'me', market: 'stubhub', listingId: 'sh:3400000001', eventKey: 'ebileta:2154', sectorId: '1705', vgEventId: '161613551',
+      tickets: 3, amount: 110, currency: 'EUR', status: 'Complete', soldOn: '2026-11-11', soldAt: '', seenBy: 'app' } }
+  };
+  ctx.__M = M;
+  ctx.__rows = [];
+  vm.runInContext(`model = async () => __M; Remote.saveSales = async rows => { __rows.push(...rows); return rows.length; };`, ctx);
+  const read = { id: '288700001', market: 'stubhub', listingId: '3400000001', shEventId: '107400001', title: 'England vs Croatia', when: '2026-11-12T19:45:00+0000',
+    venue: 'Wembley Stadium', section: 'Section 107', row: '15', seats: '241,242,243', tickets: 3, currency: 'EUR', amount: 113.52, status: 'Delivered', soldAt: '2026-11-11T19:26:29',
+    buyerEmail: 'buyer@never.example' };
+  const res = await ctx.saveSales([read], 'me');
+  assert.equal(res.saved, 1);
+  const row = ctx.__rows[0];
+  assert.deepEqual([row.sale_id, row.listing_id, row.market, row.sh_event_id], ['sh:288700001', 'sh:3400000001', 'stubhub', '107400001']);
+  assert.equal(row.event_key, 'ebileta:2154', 'its listing knows the event');
+  assert.equal(row.vg_event_id, '161613551', 'the typed sale\'s viagogo event stays');
+  assert.equal(row.section, 'Section 107', 'the section as StubHub names it');
+  assert.equal(row.amount, 113.52, 'StubHub\'s total payout');
+  assert.equal(row.status, 'Complete', 'Paid, set in the app, is not undone by "Delivered"');
+  assert.equal(row.sold_at, '2026-11-11T19:26:29');
+  assert.doesNotMatch(JSON.stringify(row), /never\.example/);
+  /* a new one, never typed: unpaid as StubHub says */
+  const fresh = await ctx.saveSales([Object.assign({}, read, { id: '288700002' })], 'me');
+  assert.equal(fresh.saved, 1);
+  assert.equal(ctx.__rows[1].status, 'Delivered');
+});
+
+test('phase 4: the team\'s prices keep their market; a page pairs only its own platform\'s; the line says StubHub', () => {
+  const SKT = require('../core/team.js').team;
+  const st = { teamPrices: [
+    { listingId: '14000000001', owner: 'Ana', eventKey: 'e1', sectorId: '7', section: 'E106', status: 'Active', price: 84, currency: 'EUR', tickets: 6, seenAt: Date.now(), market: 'viagogo' },
+    { listingId: 'sh:3300000047', owner: 'Ergi', eventKey: 'e1', sectorId: '7', section: 'Section 106', status: 'Active', price: 80, currency: 'EUR', tickets: 2, seenAt: Date.now(), market: 'stubhub' }
+  ] };
+  assert.deepEqual(SKT.teamAt(st, { eventKey: 'e1', sectorId: '7' }).map(t => t.owner), ['Ergi', 'Ana'], 'both, cheapest first');
+  assert.deepEqual(SKT.teamAt(st, { eventKey: 'e1', sectorId: '7', market: 'viagogo' }).map(t => t.owner), ['Ana']);
+  assert.deepEqual(SKT.teamAt(st, { eventKey: 'e1', sectorId: '7', market: 'stubhub' }).map(t => t.owner), ['Ergi']);
+  assert.equal(SKT.priceText(SKT.teamAt(st, { eventKey: 'e1', sectorId: '7' }), t => '€' + t.price), 'Ergi €80 (StubHub) · Ana €84');
+});

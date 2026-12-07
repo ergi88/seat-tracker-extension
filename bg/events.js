@@ -512,9 +512,10 @@ const problems = res => new Error(res.errors.join(' '));
  * it all onto the event in one step. opts.purchases: the caller's own lots
  * to move too (a group of lots with only a typed title).
  * -> counts, or null when nothing would move (or the database is older) */
-async function wouldMove(key, ids, purchases) {
-  if (!ids.length && !purchases.length) return null;
-  const counts = await Remote.linkEventItems(key, false, purchases, ids);
+async function wouldMove(key, ids, purchases, shIds) {
+  shIds = shIds || [];
+  if (!ids.length && !purchases.length && !shIds.length) return null;
+  const counts = await Remote.linkEventItems(key, false, purchases, ids, shIds);
   return counts && counts.total > 0 ? counts : null;
 }
 async function moveOnto(key, purchases) {
@@ -535,8 +536,10 @@ async function createEvent(fields, userId, opts) {
   const key = SK.events.newKey();
   const purchases = purchaseIds(opts);
   const ids = SK.events.vgIdsOf({ links: res.links });
+  /* StubHub links carry StubHub's stored scans (docs/plans/stubhub.md C3) */
+  const shIds = SK.events.shIdsOf({ links: res.links });
   if (!(opts && opts.confirmed)) {
-    const counts = await wouldMove(key, ids, purchases);
+    const counts = await wouldMove(key, ids, purchases, shIds);
     if (counts) return { confirm: counts, text: SK.events.linkText(counts, { title: res.title }) };
   }
   const venue = m.venues[f.venueId] || null;
@@ -569,9 +572,11 @@ async function updateEventInfo(key, fields, userId, opts) {
   if (res.errors.length) throw problems(res);
   const purchases = purchaseIds(opts);
   const ids = SK.events.vgIdsOf({ links: res.links });
-  const linking = SK.events.newVgIds(SK.events.vgIdsOf(ev), ids).length > 0 || purchases.length > 0;
+  const shIds = SK.events.shIdsOf({ links: res.links });
+  const newSh = SK.events.newVgIds(SK.events.shIdsOf(ev), shIds);
+  const linking = SK.events.newVgIds(SK.events.vgIdsOf(ev), ids).length > 0 || newSh.length > 0 || purchases.length > 0;
   if (linking && !(opts && opts.confirmed)) {
-    const counts = await wouldMove(key, ids, purchases);
+    const counts = await wouldMove(key, ids, purchases, shIds);
     if (counts) return { confirm: counts, text: SK.events.linkText(counts, { num: ev.num, title: ev.site ? ev.title : res.title }) };
   }
   const changes = SK.events.eventRow({
@@ -722,6 +727,9 @@ async function learnViagogo({ eventKey, key, section, sectorId }) {
   if (name && !events.includes(name)) events.push(name);
   const secKey = SK.viagogo.sectionKey(section);
   if (secKey && sectorId && (ev.sectors || []).some(s => String(s.id) === String(sectorId))) sectors[secKey] = String(sectorId);
+  /* the team's section names list (docs/plans/stubhub.md D10): the pick is a
+   * picked name of the event's venue; the event's own memory stays */
+  try { await Names.learn(m, eventKey, section, sectorId); } catch (e) { console.warn('[seat-tracker] section name not saved:', e.message); }
   const next = { events: events.slice(-30), sectors };
   if (JSON.stringify(next) === JSON.stringify({ events: was.events || [], sectors: was.sectors || {} })) return { changed: false };
   await Remote.patchEvent(eventKey, { extra: Object.assign({}, ev.extra, { viagogo: next }) });
@@ -1497,6 +1505,19 @@ function cleanListing(x) {
   };
 }
 
+/* One of your StubHub listings as content/sites/stubhub.js read it (core/
+ * stubhub.js myListingOf), checked and trimmed: its ID is "sh:<StubHub's
+ * listing number>", as one typed in the app (docs/plans/stubhub.md H2), so a
+ * read updates that one and the tickets on it stay on it. */
+function cleanShListing(x) {
+  const n = String((x && x.id) || '').replace(/^sh:/i, '').replace(/\D/g, '');
+  if (n.length < 5 || n.length > 20) return null;
+  const it = cleanListing(Object.assign({}, x, { id: n }));
+  if (!it) return null;
+  return Object.assign(it, { id: 'sh:' + n, market: 'stubhub', vgEventId: '', shEventId: String(x.shEventId || '').replace(/\D/g, '').slice(0, 20) });
+}
+const cleanAny = x => (x && x.market === 'stubhub' ? cleanShListing(x) : cleanListing(x));
+
 /* a card whose price could not be read keeps the last one that was: a layout
  * viagogo changes must not wipe a known price, or report it as a change */
 function keepKnownPrice(it, was) {
@@ -1526,12 +1547,18 @@ function keepUploaded(it, was) {
 /* Which tracked event and sector a listing (sale, last sale) belongs to:
  * its request first; then the event whose viagogo links hold its viagogo
  * event (exact, plan 2.7); then the guess among events with no viagogo link
- * (SK.viagogo.pickEvent does both). it: { id, vgEventId, title, when, section } */
-function matchListing(m, it, userId) {
+ * (SK.viagogo.pickEvent does both). it: { id, vgEventId, title, when, section }
+ * A StubHub one (it.market 'stubhub', docs/plans/stubhub.md phase 4): the
+ * event whose StubHub links hold its StubHub event (it.shEventId); else the
+ * event it already had (one typed in the app has its lot's: was); else the
+ * guess. Its section through the names list, market stubhub. */
+function matchListing(m, it, userId, was) {
   const r = it.id ? m.requests.find(x => x.userId === userId && x.listing === it.id) : null;
   if (r) return { eventKey: r.eventKey, sectorId: String(r.sec) };
+  if (it.market === 'stubhub') return matchStubhub(m, it, was);
   const events = Object.values(m.events).map(ev => ({
-    key: ev.key, site: ev.site, title: ev.title, date: ev.date, sectors: ev.sectors || [], links: ev.links || [], viagogo: (ev.extra || {}).viagogo || null
+    key: ev.key, site: ev.site, title: ev.title, date: ev.date, sectors: ev.sectors || [], links: ev.links || [], viagogo: (ev.extra || {}).viagogo || null,
+    venueId: ev.venueId || null, names: ev.names || []
   }));
   const pick = SK.viagogo.pickEvent({ vgEventId: it.vgEventId || '', title: it.title, when: it.when }, events);
   if (!pick) return { eventKey: null, sectorId: null };
@@ -1539,6 +1566,25 @@ function matchListing(m, it, userId) {
   const sec = SK.viagogo.sectorFor(ev, it.section);
   const hit = ['matched', 'remembered'].includes(sec.how) ? ev.sectors.find(s => s.code === sec.code) : null;
   return { eventKey: pick.key, sectorId: hit ? String(hit.id) : null };
+}
+
+function matchStubhub(m, it, was) {
+  const events = Object.values(m.events).map(ev => ({
+    key: ev.key, site: ev.site, title: ev.title, date: ev.date, sectors: ev.sectors || [], links: ev.links || [], viagogo: (ev.extra || {}).viagogo || null,
+    venueId: ev.venueId || null, names: ev.names || []
+  }));
+  const sectorOn = key => {
+    const ev = events.find(e => e.key === key);
+    if (!ev) return null;
+    const sec = SK.viagogo.sectorFor(ev, it.section, 'stubhub');
+    const hit = ['matched', 'remembered'].includes(sec.how) ? ev.sectors.find(s => s.code === sec.code) : null;
+    return hit ? String(hit.id) : null;
+  };
+  const exact = it.shEventId ? SK.viagogo.pickEvent({ market: 'stubhub', vgEventId: it.shEventId, title: '', when: '' }, events) : null;
+  if (exact && exact.how === 'linked') return { eventKey: exact.key, sectorId: sectorOn(exact.key) };
+  if (was && was.eventKey && m.events[was.eventKey]) return { eventKey: was.eventKey, sectorId: sectorOn(was.eventKey) || was.sectorId || null };
+  const pick = SK.viagogo.pickEvent({ market: 'stubhub', vgEventId: it.shEventId || '', title: it.title, when: it.when }, events);
+  return pick ? { eventKey: pick.key, sectorId: sectorOn(pick.key) } : { eventKey: null, sectorId: null };
 }
 
 /* The cards read on my.viagogo.com/listings. A listing is written when something
@@ -1553,17 +1599,21 @@ async function saveListings(items, userId, opts) {
   const partial = !!(opts && opts.partial);
   /* a page of cards is a few dozen; a full read from viagogo's JSON is every listing */
   for (const raw of (items || []).slice(0, partial ? 2000 : 200)) {
-    const it = cleanListing(raw);
+    const it = cleanAny(raw);
     if (!it) continue;
+    const sh = it.market === 'stubhub';
     const other = m.teamPrices[it.id];
     if (other && other.userId && other.userId !== userId) continue;    // a teammate's listing: theirs to save
     const was = m.listings[it.id];
     keepKnownPrice(it, was);
     if (partial) keepCardOnly(it, was);
     keepUploaded(it, was);
-    const match = matchListing(m, it, userId);
+    const match = matchListing(m, it, userId, was);
+    /* one typed in the app keeps the viagogo event of its lot */
+    if (sh && was) it.vgEventId = was.vgEventId || '';
     const same = k => String(was[k] === null || was[k] === undefined ? '' : was[k]) === String(it[k] === null || it[k] === undefined ? '' : it[k]);
-    const changed = !was || LISTING_KEYS.some(k => !same(k)) || was.eventKey !== match.eventKey || String(was.sectorId) !== String(match.sectorId);
+    const changed = !was || LISTING_KEYS.some(k => !same(k)) || was.eventKey !== match.eventKey || String(was.sectorId) !== String(match.sectorId)
+      || (sh && (was.seenBy === 'app' || String(was.shEventId || '') !== it.shEventId));
     if (!changed && now - was.seenAt < 30 * 60000) continue;
     const history = was && Array.isArray(was.history) ? was.history.slice() : [];
     if (!was || !same('price') || !same('tickets') || !same('status')) history.push({ at: now, price: it.price, tickets: it.tickets, status: it.status });
@@ -1575,13 +1625,16 @@ async function saveListings(items, userId, opts) {
       const r = m.requests.find(x => x.userId === userId && x.listing === it.id && !x.done);
       if (r && Number(r.qty) !== Number(it.tickets)) follow.push({ id: r.id, num: r.num, listing: it.id, from: r.qty, to: Number(it.tickets), was: was.tickets });
     }
-    rows.push({
+    const row = {
       listing_id: it.id, user_id: userId, event_key: match.eventKey, sector_id: match.sectorId, vg_event_id: it.vgEventId,
       title: it.title, event_when: it.when, venue: it.venue, section: it.section, row_label: it.row, status: it.status,
       currency: it.currency, price: it.price, payout: it.payout, tickets: it.tickets, recommended: null,
       performance: it.performance, history: history.slice(-30), uploaded: it.uploaded,
       seen_at: new Date(now).toISOString(), seen_by: m.device.name || m.device.id
-    });
+    };
+    /* read on StubHub (phase 4): its market and StubHub event; "Listing performance" and "uploaded" are viagogo's */
+    if (sh) { Object.assign(row, { market: 'stubhub', sh_event_id: it.shEventId }); delete row.performance; delete row.uploaded; delete row.recommended; }
+    rows.push(row);
   }
   const saved = rows.length ? await Remote.saveListings(rows) : 0;
   const followed = [];
@@ -1606,12 +1659,33 @@ async function saveListings(items, userId, opts) {
 const SALE_KEYS = ['listingId', 'title', 'section', 'row', 'seats', 'tickets', 'currency', 'amount', 'status', 'soldOn', 'soldAt'];
 
 function cleanSale(x) {
+  if (x && x.market === 'stubhub') return cleanShSale(x);
   const s = SK.sales.saleFromApi({
     SaleId: x && x.id, ListingId: x && x.listingId, EventId: x && x.vgEventId, EventDescription: x && x.title,
     EventDate: x && x.when, Venue: x && x.venue, Section: x && x.section, Row: x && x.row, Seats: x && x.seats, Quantity: x && x.tickets,
     Currency: x && x.currency, TotalPayout: x && x.amount, Status: x && x.status, SaleDate: x && (x.soldAt || x.soldOn)
   });
   return s;
+}
+
+/* One of your StubHub sales as content/sites/stubhub.js read it (core/
+ * stubhub.js mySaleOf): "sh:<order number>", from "sh:<listing number>", as
+ * one typed with Sold on StubHub… (H3). Nothing of the buyer is kept. */
+function cleanShSale(x) {
+  const n = String((x && x.id) || '').replace(/^sh:/i, '').replace(/\D/g, '');
+  if (n.length < 3 || n.length > 20) return null;
+  const s = SK.sales.saleFromApi({
+    SaleId: n, ListingId: String(x.listingId || '').replace(/\D/g, ''), EventId: '', EventDescription: x.title, EventDate: x.when, Venue: x.venue,
+    Section: x.section, Row: x.row, Seats: x.seats, Quantity: x.tickets, Currency: x.currency, TotalPayout: x.amount, Status: x.status, SaleDate: x.soldAt
+  });
+  if (!s) return null;
+  return Object.assign(s, {
+    /* the section as StubHub names it ("Section 107"): the names list knows it so */
+    section: String(x.section || '').replace(/\s+/g, ' ').trim().slice(0, 60), row: String(x.row || '').replace(/\s+/g, ' ').trim().slice(0, 20),
+    currency: /^[A-Z]{3}$/.test(String(x.currency || '')) ? String(x.currency) : s.currency,
+    id: 'sh:' + n, market: 'stubhub', vgEventId: '', listingId: s.listingId ? 'sh:' + s.listingId : '',
+    shEventId: String(x.shEventId || '').replace(/\D/g, '').slice(0, 20)
+  });
 }
 
 async function saveSales(items, userId) {
@@ -1625,16 +1699,26 @@ async function saveSales(items, userId) {
     if (was && was.userId && was.userId !== userId) continue;
     /* the listing it was sold from knows its event and sector best */
     const l = it.listingId ? m.listings[it.listingId] : null;
+    const sh = it.market === 'stubhub';
     const match = l && l.eventKey ? { eventKey: l.eventKey, sectorId: l.sectorId }
-      : matchListing(m, { id: it.listingId || '', vgEventId: it.vgEventId, title: it.title, when: it.when, section: it.section }, userId);
+      : matchListing(m, { id: it.listingId || '', market: it.market, vgEventId: it.vgEventId, shEventId: it.shEventId, title: it.title, when: it.when, section: it.section }, userId, was);
+    if (sh) {
+      /* one typed in the app keeps its lot's viagogo event, and Paid set there
+       * stays (StubHub's list says Delivered, not whether the money came) */
+      it.vgEventId = (was && was.vgEventId) || (l && l.vgEventId) || '';
+      if (was && SK.sales.isPaid(was) && !SK.sales.isPaid(it)) it.status = was.status;
+    }
     const same = k => String(was[k] === null || was[k] === undefined ? '' : was[k]) === String(it[k] === null || it[k] === undefined ? '' : it[k]);
-    if (was && SALE_KEYS.every(same) && was.eventKey === match.eventKey && String(was.sectorId) === String(match.sectorId)) continue;
-    rows.push({
+    if (was && SALE_KEYS.every(same) && was.eventKey === match.eventKey && String(was.sectorId) === String(match.sectorId)
+      && !(sh && (was.seenBy === 'app' || String(was.shEventId || '') !== it.shEventId))) continue;
+    const row = {
       sale_id: it.id, user_id: userId, event_key: match.eventKey, sector_id: match.sectorId, vg_event_id: it.vgEventId,
       listing_id: it.listingId, title: it.title, event_when: it.when, venue: it.venue, section: it.section, row_label: it.row,
       seats: it.seats, tickets: it.tickets, currency: it.currency, amount: it.amount, status: it.status, sold_on: it.soldOn || null,
       sold_at: it.soldAt || '', seen_at: new Date(now).toISOString(), seen_by: m.device.name || m.device.id
-    });
+    };
+    if (sh) Object.assign(row, { market: 'stubhub', sh_event_id: it.shEventId });
+    rows.push(row);
   }
   const saved = rows.length ? await Remote.saveSales(rows) : 0;
   return { read: (items || []).length, saved };
@@ -1725,10 +1809,13 @@ const SWEEP_FIELDS = [
 
 async function sweepListings(msg, userId) {
   const m = await model();
-  /* viagogo's: a StubHub listing (typed in the app) is never on viagogo's pages */
-  const mine = Object.values(m.listings).filter(l => l.userId === userId && l.market !== 'stubhub');
+  /* one market at a time: viagogo's pages never show a StubHub listing, and
+   * StubHub's list (msg.market 'stubhub', phase 4) never a viagogo one; what
+   * the other did not see is reported, never changed */
+  const market = msg.market === 'stubhub' ? 'stubhub' : 'viagogo';
+  const mine = Object.values(m.listings).filter(l => l.userId === userId && (l.market || 'viagogo') === market);
   const before = new Map(mine.map(l => [l.id, l]));
-  const items = (msg.items || []).map(cleanListing).filter(Boolean);
+  const items = (msg.items || []).map(x => (market === 'stubhub' ? cleanShListing(Object.assign({}, x, { market })) : cleanListing(x))).filter(Boolean);
   const complete = !!msg.complete;
   const now = Date.now();
 
@@ -1739,6 +1826,7 @@ async function sweepListings(msg, userId) {
     keepKnownPrice(it, was);
     if (partial) keepCardOnly(it, was);
     if (!was) { changes.push({ id: it.id, kind: 'new', section: it.section, title: it.title, tickets: it.tickets, price: it.price, currency: it.currency }); continue; }
+    if (market === 'stubhub') it.vgEventId = was.vgEventId || '';
     for (const f of SWEEP_FIELDS) {
       const a = was[f.key], b = it[f.key];
       if (String(a === null || a === undefined ? '' : a) === String(b === null || b === undefined ? '' : b)) continue;
@@ -1748,7 +1836,7 @@ async function sweepListings(msg, userId) {
 
   /* the write itself is the one that already exists, so history, matching and
    * "only when something changed" all behave exactly as on a normal read */
-  const saved = await saveListings(items, userId, { partial });
+  const saved = await saveListings(market === 'stubhub' ? (msg.items || []).map(x => Object.assign({}, x, { market })) : items, userId, { partial });
 
   /* every listing this sweep looked at is fresh as of now, changed or not */
   const seenIds = items.map(it => it.id);
@@ -1759,7 +1847,7 @@ async function sweepListings(msg, userId) {
    * are not the same thing. The unseen ones are reported and left alone. */
   const seen = new Set(seenIds);
   const unseen = mine.filter(l => !seen.has(l.id))
-    .map(l => ({ id: l.id, section: l.section, title: l.title, vgEventId: l.vgEventId }));
+    .map(l => ({ id: l.id, section: l.section, title: l.title, vgEventId: l.vgEventId, typed: l.seenBy === 'app' }));
 
   /* A listing whose ticket count changed has already taken its request along
    * (saveListings). What is left to offer is a request that differs without
@@ -1780,7 +1868,7 @@ async function sweepListings(msg, userId) {
     });
 
   await updateBadge();
-  return { read: items.length, saved, complete, at: now, changes, unseen, qtyOffers, sold };
+  return { read: items.length, saved, complete, at: now, changes, unseen, qtyOffers, sold, market };
 }
 
 /* Forget every listing read from viagogo and start again. Requests keep their

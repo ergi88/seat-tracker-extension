@@ -243,8 +243,11 @@ const Commands = (() => {
       const m = await fresh();
       const all = c.bare.includes('all');
       const archived = new Set(m.settingsFor(c.uid).archivedEvents);
-      const lines = Object.keys(m.events)
-        .filter(k => all || !archived.has(k))
+      const shown = Object.keys(m.events).filter(k => all || !archived.has(k));
+      /* each event's marketplaces: when the team last stored a scan of them
+       * (docs/plans/stubhub.md I5); left out when the database cannot be asked */
+      const latest = await Remote.latestMarketScans(shown.map(k => m.events[k])).catch(() => null);
+      const lines = shown
         .sort(byEventNumber(m))
         .map(k => {
           const ev = m.events[k];
@@ -254,8 +257,9 @@ const Commands = (() => {
           /* what you have on there (Features per event): your boxes ticked */
           const row = SK.features.rowOf(m.features || {}, c.uid, k);
           const ticked = row ? SK.features.FEATURES.filter(f => row.features[f.key]).map(f => f.label) : [];
+          const mk = latest ? SK.features.marketLine(ev, latest) : '';
           return `${eventTag(m, k)}${ev.date ? ' · ' + ev.date : ''} · ${where}${open ? ` · ${U.plural(open, 'request')} · auto ${every ? every + ' min' : 'off'}` : ''}${archived.has(k) ? ' · archived' : ''}`
-            + (ticked.length ? `\nFeatures: ${ticked.join(', ')}` : '');
+            + (mk ? `\n${mk}` : '') + (ticked.length ? `\nFeatures: ${ticked.join(', ')}` : '');
         });
       for (const site of SK.siteList()) {
         const cat = m.catalog[site.id] || {};

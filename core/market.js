@@ -6,8 +6,11 @@
  * so nothing here tries to turn them back into real prices. A section is
  * ranked on every listing in it, whatever the quantity.
  *
- * store = { eventId, sections: { <key>: { key, sprite, zone, label, readAt,
- *           complete, rows: [row] } }, own: { <listingId>: row } }
+ * store = { eventId, market, sections: { <key>: { key, sprite, zone, label,
+ *           readAt, complete, rows: [row] } }, own: { <listingId>: row } }
+ * market: 'viagogo', or 'stubhub' (docs/plans/stubhub.md phase 2: the same
+ * drawer reads StubHub's event pages; core/stubhub.js gives rows of the same
+ * shape, with StubHub's section id as the sprite).
  * ------------------------------------------------------------------ */
 (function (root) {
   'use strict';
@@ -16,8 +19,9 @@
   /* a section's key: its map id when the row carries one, else its name */
   const keyOf = x => (x.sprite ? String(x.sprite) : 'name:' + String(x.section || x.label || '').trim().toUpperCase());
 
-  function emptyStore(eventId) {
-    return { v: 1, eventId: String(eventId || ''), sections: {}, own: {} };
+  const marketOf = x => (x && x.market === 'stubhub' ? 'stubhub' : 'viagogo');
+  function emptyStore(eventId, market) {
+    return { v: 1, eventId: String(eventId || ''), market: marketOf({ market }), sections: {}, own: {} };
   }
 
   /* The rows of one section. Your own listings are pinned into every section
@@ -395,9 +399,12 @@
     return best;
   }
   /* Display prices differ between viewers (signed in or out, currency): only
-   * scans of one kind are compared, checked or chained. 'in|EUR', 'out|USD' */
+   * scans of one kind are compared, checked or chained. 'in|EUR', 'out|USD'.
+   * StubHub shows everyone the same price (docs/plans/stubhub.md F-4) and is
+   * stored with the fees off only: its kind is 'sh|<currency>'. */
   function kindOf(scan) {
     const c = scan && scan.currency !== undefined && scan.currency !== null ? scan.currency : currencyOf(scan && scan.rows);
+    if (marketOf(scan) === 'stubhub') return 'sh|' + (c || '');
     return (scan && scan.signedIn ? 'in' : 'out') + '|' + (c || '');
   }
   const numOrNull = v => (v === null || v === undefined || v === '' ? null : Number(v));
@@ -417,12 +424,14 @@
     }
     const scan = (store && store.scan) || {};
     const at = scan.at || savedAt;
+    const market = marketOf(store);
     return {
-      v: SAVED_V, id: String(at), eventId: String((store && store.eventId) || ''),
+      v: SAVED_V, id: String(at), eventId: String((store && store.eventId) || ''), market,
       name: (info && info.name) || '', start: (info && info.start) || '',
       at, savedAt, complete: !!scan.complete,
-      /* signed out, viagogo shows no listing ID on any row */
-      signedIn: rows.some(r => !r.anon),
+      /* signed out, viagogo shows no listing ID on any row; StubHub says it
+       * in its header (scan.signedIn, read by the drawer) */
+      signedIn: market === 'stubhub' ? !!scan.signedIn : rows.some(r => !r.anon),
       /* the prices' currency: what most rows say ('' when none) */
       currency: currencyOf(rows),
       shown: scan.shown === undefined ? null : scan.shown, total: scan.total === undefined ? null : scan.total,
@@ -545,7 +554,7 @@
       goneSections: sections.filter(s => s.status === 'gone').length
     };
     const warnings = [];
-    if (a && b && a.signedIn !== b.signedIn) warnings.push('signed');
+    if (a && b && marketOf(a) !== 'stubhub' && a.signedIn !== b.signedIn) warnings.push('signed');
     if (a && !a.complete) warnings.push('fromPartial');
     if (b && !b.complete) warnings.push('toPartial');
     return { comparable: !warnings.includes('signed'), warnings, from: a, to: b, totals, sections, changes };
@@ -561,7 +570,7 @@
   function scanToRow(saved, extra) {
     extra = extra || {};
     return {
-      vg_event_id: String(saved.eventId || ''), event_key: extra.eventKey || null,
+      market: marketOf(saved), vg_event_id: String(saved.eventId || ''), event_key: extra.eventKey || null,
       name: saved.name || '', start_text: saved.start || '',
       scanned_at: isoOf(saved.at), signed_in: !!saved.signedIn, complete: !!saved.complete,
       shown: saved.shown === null || saved.shown === undefined ? null : saved.shown,
@@ -576,7 +585,7 @@
   function scanFromRow(r) {
     const at = Date.parse(r.scanned_at) || 0;
     return {
-      v: SAVED_V, id: String(at), dbId: r.id === undefined ? null : String(r.id), eventId: String(r.vg_event_id || ''), eventKey: r.event_key || null,
+      v: SAVED_V, id: String(at), dbId: r.id === undefined ? null : String(r.id), market: marketOf(r), eventId: String(r.vg_event_id || ''), eventKey: r.event_key || null,
       name: r.name || '', start: r.start_text || '', at, savedAt: Date.parse(r.created_at) || at,
       complete: !!r.complete, signedIn: !!r.signed_in,
       shown: r.shown === null || r.shown === undefined ? null : Number(r.shown),
@@ -670,14 +679,14 @@
     });
     const steps = scans.slice(1).map((s, i) => diffScans(scans[i], s).totals);
     const warnings = [];
-    if (new Set(scans.map(s => !!s.signedIn)).size > 1) warnings.push('signed');
+    if (scans.every(s => marketOf(s) !== 'stubhub') && new Set(scans.map(s => !!s.signedIn)).size > 1) warnings.push('signed');
     if (scans.some(s => !s.complete)) warnings.push('partial');
     return { scans, cols: live.map(sideOf), sections, tracks, steps, warnings };
   }
 
   /* a saved scan as a store: sections by their key, your listings in own */
   function storeOf(saved) {
-    const store = emptyStore(saved && saved.eventId);
+    const store = emptyStore(saved && saved.eventId, saved && saved.market);
     const at = (saved && saved.at) || 0;
     for (const r of (saved && saved.rows) || []) {
       const k = r.k || keyOf(r);
@@ -894,13 +903,163 @@
   /* a vg_scan_days row, as the app takes it */
   function dayFromRow(r) {
     return {
-      eventId: String(r.vg_event_id || ''), day: String(r.day || ''), eventKey: r.event_key || null,
+      market: marketOf(r), eventId: String(r.vg_event_id || ''), day: String(r.day || ''), eventKey: r.event_key || null,
       name: r.name || '', start: r.start_text || '', scans: Number(r.scans) || 0,
       summary: r.summary || null, at: Date.parse(r.created_at) || 0
     };
   }
 
+  /* The words for a listing gone or tickets fewer: viagogo's are an
+   * estimate of sales; on StubHub they are only removed (G1-G3: it may as
+   * well be taken down or sold elsewhere) */
+  const goneWord = market => (marketOf({ market }) === 'stubhub' ? 'removed' : 'sold');
+  const MARKET_LABELS = { viagogo: 'viagogo', stubhub: 'StubHub' };
+  const marketLabel = market => MARKET_LABELS[marketOf({ market })];
+  /* the short chips (F3) */
+  const MARKET_CHIPS = { viagogo: 'vg', stubhub: 'SH' };
+  const marketChip = market => MARKET_CHIPS[marketOf({ market })];
+
+  /* ---------------- one list, both platforms (docs/plans/stubhub.md phase 3) ---- */
+
+  const MERGE_STALE = 24 * 3600e3;   // F2: another platform's scan older than this is greyed
+  const PAIR_GAP = 0.02;             // 1b.9: a look-alike's dollar price within 2 %
+  const normRow = s => String(s || '').toUpperCase().replace(/^ROW\s*/, '').replace(/[^A-Z0-9]/g, '');
+  const normName = s => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+  /* Where a section name sits on the event: the map sector it is mapped to,
+   * or a tribune (several sectors); null when not mapped. Through the names
+   * list and the event's sectors (SK.viagogo.sectorFor), never a guess (D4). */
+  function placeOnEvent(ev, label, market) {
+    if (!ev || !SK.viagogo || !SK.viagogo.sectorFor) return null;
+    const r = SK.viagogo.sectorFor(ev, label, market);
+    if (r && (r.how === 'matched' || r.how === 'remembered') && r.code) return { key: 'sec:' + normName(r.code), label: String(r.code), codes: [String(r.code)] };
+    if (r && r.how === 'zone' && Array.isArray(r.codes) && r.codes.length) {
+      const codes = r.codes.map(String).slice().sort();
+      return { key: 'zone:' + codes.map(normName).join('+'), label: `${String(label).trim()} (${codes.join(', ')})`, codes };
+    }
+    return null;
+  }
+
+  /* Several platforms' scans of one event as one list (F1-F6).
+   * parts: [{ market, rows (a snapshot's rows: SK.market.snapshotOf), at,
+   *   own (the page's own scan: listed first, counted in a pair), complete }]
+   * ctx: { ev (the tracked event: its sectors and names map the sections),
+   *   toUsd(amount, currency, at) -> dollars | null, now, only ('viagogo' |
+   *   'stubhub': that platform's rows only) }
+   * -> { platforms: [{ market, at, own, complete, stale, listings }],
+   *      sections: [{ key, label, codes, mapped, markets: { <market>: { listings, tickets, cheapest, currency, cheapestUsd } },
+   *                   cheapestUsd, listings, tickets, rows }],
+   *      totals: { sections, listings, tickets, pairs, byMarket: { <market>: { listings, tickets } } } }
+   * A row: the platform's own row plus { market, at, usd (null: no rate), rank (in its section, on its platform,
+   *   ties share), anywhere (the cheapest in dollars on any platform), pair ({ market, id } of its look-alike),
+   *   counted (false for the other half of a pair) }. Rows with no rate sort last. */
+  function mergeScans(parts, ctx) {
+    ctx = ctx || {};
+    const now = ctx.now || Date.now();
+    const toUsd = ctx.toUsd || ((n, c) => (c === 'USD' ? n : null));
+    const list = (parts || []).filter(p => p && Array.isArray(p.rows));
+    const ordered = list.slice().sort((a, b) => (b.own ? 1 : 0) - (a.own ? 1 : 0));
+    const groups = new Map();
+    const places = new Map();
+    const placeOf = (label, market) => {
+      const k = market + '|' + label;
+      if (!places.has(k)) places.set(k, placeOnEvent(ctx.ev, label, market));
+      return places.get(k);
+    };
+    const platforms = [];
+    for (const p of ordered) {
+      const market = marketOf(p);
+      let n = 0;
+      for (const r of p.rows) {
+        if (!r || r.sold || !(r.price > 0)) continue;
+        n++;
+        const label = String(r.label || r.section || '').trim();
+        const place = placeOf(label, market);
+        const key = place ? place.key : `name:${market}:${normName(label) || '?'}`;
+        if (!groups.has(key)) {
+          groups.set(key, { key, label: place ? place.label : label, codes: place ? place.codes : [], mapped: !!place, market: place ? null : market, rows: [] });
+        }
+        const usd = toUsd(r.price, r.currency, p.at);
+        groups.get(key).rows.push(Object.assign({}, r, {
+          label, market, at: p.at, usd: usd > 0 ? Math.round(usd * 100) / 100 : null, rank: 0, anywhere: false, pair: null, counted: true
+        }));
+      }
+      platforms.push({ market, at: p.at || 0, own: !!p.own, complete: p.complete !== false, stale: !p.own && !!p.at && now - p.at > MERGE_STALE, listings: n });
+    }
+    const ownMarket = ordered.length ? marketOf(ordered[0]) : 'viagogo';
+    let pairs = 0;
+    for (const g of groups.values()) {
+      /* ranks per platform, by the platform's own price */
+      const byM = {};
+      for (const r of g.rows) (byM[r.market] = byM[r.market] || []).push(r.price);
+      for (const r of g.rows) r.rank = rankOf(r.price, byM[r.market]);
+      const usds = g.rows.map(r => r.usd).filter(x => x !== null);
+      const low = usds.length ? Math.min(...usds) : null;
+      for (const r of g.rows) r.anywhere = low !== null && r.usd === low;
+      /* look-alikes (F6, 1b.9): mapped sections only, the same row and
+       * quantities, dollars within 2 %; the closest first, each once */
+      if (g.mapped) {
+        const mine = g.rows.filter(r => r.market === ownMarket && r.usd !== null);
+        const others = g.rows.filter(r => r.market !== ownMarket && r.usd !== null);
+        const cands = [];
+        for (const a of mine) for (const b of others) {
+          if (normRow(a.row) !== normRow(b.row)) continue;
+          if ((a.qtyMin || null) !== (b.qtyMin || null) || (a.qtyMax || null) !== (b.qtyMax || null)) continue;
+          const gap = Math.abs(a.usd - b.usd) / Math.max(a.usd, b.usd);
+          if (gap <= PAIR_GAP) cands.push({ a, b, gap });
+        }
+        cands.sort((x, y) => x.gap - y.gap);
+        for (const c of cands) {
+          if (c.a.pair || c.b.pair) continue;
+          c.a.pair = { market: c.b.market, id: String(c.b.id) };
+          c.b.pair = { market: c.a.market, id: String(c.a.id) };
+          c.b.counted = false;
+          pairs++;
+        }
+      }
+    }
+    const only = ctx.only ? marketOf({ market: ctx.only }) : null;
+    const byMarket = {};
+    const sections = [];
+    for (const g of groups.values()) {
+      let rows = only ? g.rows.filter(r => r.market === only) : g.rows;
+      if (!rows.length) continue;
+      /* a pair with one half filtered out counts its shown half */
+      rows = rows.map(r => (!r.counted && only ? Object.assign({}, r, { counted: true }) : r));
+      rows.sort((a, b) => (a.usd === null) - (b.usd === null) || (a.usd || 0) - (b.usd || 0) || a.price - b.price || (a.market === ownMarket ? -1 : 1));
+      const markets = {};
+      for (const r of rows) {
+        const s = markets[r.market] = markets[r.market] || { listings: 0, tickets: 0, cheapest: null, currency: r.currency || '', cheapestUsd: null };
+        s.listings++;
+        s.tickets += r.qtyMax || 0;
+        if (s.cheapest === null || r.price < s.cheapest) { s.cheapest = r.price; s.currency = r.currency || ''; }
+        if (r.usd !== null && (s.cheapestUsd === null || r.usd < s.cheapestUsd)) s.cheapestUsd = r.usd;
+        const t = byMarket[r.market] = byMarket[r.market] || { listings: 0, tickets: 0 };
+        t.listings++;
+        t.tickets += r.qtyMax || 0;
+      }
+      const counted = rows.filter(r => r.counted);
+      const usds = rows.map(r => r.usd).filter(x => x !== null);
+      sections.push({
+        key: g.key, label: g.label, codes: g.codes, mapped: g.mapped, markets, rows,
+        cheapestUsd: usds.length ? Math.min(...usds) : null,
+        listings: counted.length, tickets: counted.reduce((n, r) => n + (r.qtyMax || 0), 0)
+      });
+    }
+    sections.sort((a, b) => a.label.localeCompare(b.label, 'en', { numeric: true }));
+    return {
+      platforms, sections,
+      totals: {
+        sections: sections.length,
+        listings: sections.reduce((n, s) => n + s.listings, 0),
+        tickets: sections.reduce((n, s) => n + s.tickets, 0),
+        pairs: only ? 0 : pairs, byMarket
+      }
+    };
+  }
+
   SK.market = {
+    marketOf, goneWord, marketLabel, marketChip, mergeScans, MERGE_STALE, PAIR_GAP,
     scanToRow, scanFromRow, mergeSaved, storeOf,
     kindOf, scanSummary, worthSaving, WORTH, agoText, dayKey, dayOf, dayFromRow,
     keyOf, emptyStore, rowsOfSection, putSection, putAll, rememberOwn, rankOf, summarize, sectionsView, totals, axis, isInstant, onlyInstant, fitsQty, qtyWords, byPrice,

@@ -416,6 +416,8 @@
       const one = el('span', 'team-one' + (t.stale ? ' stale' : ''));
       one.append(el('b', null, t.owner), el('span', null, P.formatMoney(t.price, t.currency)));
       if (t.tickets) one.append(el('span', 'm', `${t.tickets}`));
+      /* the team's StubHub listings are in the team's prices too (docs/plans/stubhub.md F8) */
+      if (t.market === 'stubhub') one.append(el('span', 'm sh', 'SH'));
       one.title = `${t.owner} lists ${t.section || 'this section'}${t.row ? ` row ${t.row}` : ''} at ${P.formatMoney(t.price, t.currency)}`
         + `${t.tickets ? ` · ${t.tickets} tickets` : ''} · read ${U.ago(t.seenAt)}${t.stale ? ' — old, check with them' : ''}`;
       line.append(one);
@@ -672,7 +674,7 @@
     } else if (p && p.missing === 'rate' && p.payoutL !== undefined) {
       row('Profit', `waiting for the ${p.currency} rate`);
     }
-    for (const t of r.teamPrices || []) row(`Team · ${t.owner}`, `${P.formatMoney(t.price, t.currency)} · ${t.tickets} listed`);
+    for (const t of r.teamPrices || []) row(`Team · ${t.owner}`, `${P.formatMoney(t.price, t.currency)} · ${t.tickets} listed${t.market === 'stubhub' ? ' · StubHub' : ''}`);
     if (L) {
       const typed = (p.manualRates || []).length ? ` (typed: ${p.manualRates.join(', ')})` : '';
       box.append(el('div', 'mnote', `read on viagogo ${U.ago(L.seenAt)}${p.rateDay ? ` · rates of ${p.rateDay}${typed}` : ''}`));
@@ -840,7 +842,8 @@
     const top = el('div', 'top');
     top.append(el('span', 'num', l.num ? '#' + l.num : sh ? String(l.id).replace(/^sh:/i, '') : l.id));
     if (sh) {
-      const m = el('span', 'pill market-sh', 'StubHub');
+      /* the platform chip (docs/plans/stubhub.md phase 3, F3) */
+      const m = el('span', 'pill market-sh', 'SH');
       m.title = 'A StubHub listing, typed in the app: change it there (and on StubHub)';
       top.append(m);
     }
@@ -1424,7 +1427,7 @@
       const here = s ? (st.teamPrices || []).filter(t => t.eventKey === ev.key && String(t.sectorId) === String(s.id) && /^(active|pending|live)/i.test(t.status || 'active')) : [];
       teamNote.hidden = !here.length;
       teamNote.textContent = here.length
-        ? `Team lists ${s.code} at ${here.map(t => `${SK.profit.formatMoney(t.price, t.currency)} (${t.owner}, ${t.tickets})`).join(' · ')}`
+        ? `Team lists ${s.code} at ${here.map(t => `${SK.profit.formatMoney(t.price, t.currency)} (${t.owner}, ${t.tickets})${t.market === 'stubhub' ? ' · StubHub' : ''}`).join(' · ')}`
         : '';
     };
     const picker = sectorPicker(ev, d.sec, (text, sector) => {

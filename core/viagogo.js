@@ -124,20 +124,21 @@
     return { score, words, dated, rejected: false };
   }
 
-  /* the viagogo event numbers an event's links hold (SK.events.vgIdsOf;
-   * here too, for the pages that load this file alone) */
-  const linkedIds = ev => ((ev && Array.isArray(ev.links)) ? ev.links : [])
-    .filter(l => l && l.market === 'viagogo' && /^\d{5,}$/.test(String(l.id || ''))).map(l => String(l.id));
-  const isLinked = ev => linkedIds(ev).length > 0;
+  /* the viagogo (or StubHub) event numbers an event's links hold
+   * (SK.events.vgIdsOf; here too, for the pages that load this file alone) */
+  const linkedIds = (ev, market) => ((ev && Array.isArray(ev.links)) ? ev.links : [])
+    .filter(l => l && l.market === (market || 'viagogo') && /^\d{5,}$/.test(String(l.id || ''))).map(l => String(l.id));
+  const isLinked = (ev, market) => linkedIds(ev, market).length > 0;
 
   /* The event whose viagogo links hold this viagogo event, or null (plan
    * 2.7: a viagogo event belongs to one event; the database keeps it so).
+   * market 'stubhub': by the StubHub links (docs/plans/stubhub.md C1).
    * events: a list or { key: event } */
-  function eventOfVg(events, vgEventId) {
+  function eventOfVg(events, vgEventId, market) {
     const id = String(vgEventId || '').replace(/\D/g, '');
     if (id.length < 5) return null;
     const list = Array.isArray(events) ? events : Object.values(events || {});
-    return list.find(ev => linkedIds(ev).includes(id)) || null;
+    return list.find(ev => linkedIds(ev, market).includes(id)) || null;
   }
 
   /* Which tracked event a viagogo listing (sale, last sale, page) is on.
@@ -146,9 +147,10 @@
    * listing with no viagogo number is guessed among all of them.
    * -> { key, how } or null when it is not clear */
   function pickEvent(listing, events) {
-    const exact = listing && listing.vgEventId ? eventOfVg(events, listing.vgEventId) : null;
+    const market = (listing && listing.market) || 'viagogo';
+    const exact = listing && listing.vgEventId ? eventOfVg(events, listing.vgEventId, market) : null;
     if (exact) return { key: exact.key, how: 'linked' };
-    if (listing && listing.vgEventId) events = events.filter(ev => !isLinked(ev));
+    if (listing && listing.vgEventId) events = events.filter(ev => !isLinked(ev, market));
     const key = listingKey(listing);
     const remembered = events.filter(e => e.viagogo && Array.isArray(e.viagogo.events) && e.viagogo.events.includes(key));
     if (remembered.length === 1) return { key: remembered[0].key, how: 'remembered' };
@@ -166,15 +168,26 @@
   /* ---------------- which sector ---------------------------------- */
 
   /* -> { code, how }: how is remembered | matched | pick (filter the list) |
-   *    waiting (sectors not loaded yet) | no event */
-  function sectorFor(ev, section) {
+   *    waiting (sectors not loaded yet) | no event, and from the section
+   *    names list (SK.names, docs/plans/stubhub.md):
+   *      zone  a tribune: { code: '', codes: [its sectors' codes] }, no one sector
+   *      off   marked Not a section (parking, a package): { code: '' }
+   * The list comes first (the event's own name, then its venue's: ev.names,
+   * SK.names.attach): one code is matched. Then today's rules. */
+  function sectorFor(ev, section, market) {
     const raw = String(section || '').trim();
     if (!raw) return { code: '', how: '' };
     if (!ev) return { code: raw, how: 'no event' };
     const sectors = ev.sectors || [];
     if (!sectors.length) return { code: raw, how: 'waiting' };
 
-    const learned = ev.viagogo && ev.viagogo.sectors && ev.viagogo.sectors[sectionKey(raw)];
+    /* market: whose name it is (StubHub's drawer, docs/plans/stubhub.md phase 2) */
+    const named = SK.names && ev.names ? SK.names.resolve(ev, raw, market || 'viagogo') : null;
+    if (named && named.how === 'off') return { code: '', how: 'off' };
+    if (named && named.how === 'zone') return { code: '', codes: named.codes, how: 'zone' };
+    if (named) return { code: named.codes[0], how: 'matched' };
+
+    const learned = (!market || market === 'viagogo') && ev.viagogo && ev.viagogo.sectors && ev.viagogo.sectors[sectionKey(raw)];
     const known = learned && sectors.find(s => String(s.id) === String(learned));
     if (known) return { code: known.code, how: 'remembered' };
 

@@ -319,14 +319,29 @@
         listing: l, market: marketOf(l), sale: null, sales: [], reservation: null, elsewhere: false, maybe: false
       }, ownerOf(x, l), o));
     };
-    for (const lot of lotsOf(x)) {
+    /* H5 (docs/plans/stubhub.md phase 4): a StubHub listing whose count went
+     * down to no more than its linked tickets still unsold (a read of My
+     * listings, or lowered in the app) no longer lists a sold one: nothing to
+     * take off it. Ended, it is not live at all. */
+    const lots = lotsOf(x);
+    const unsoldOn = {};
+    for (const lot of lots) {
+      for (const e of lot.tickets) {
+        const gone = e.state === 'sold' || e.state === 'elsewhere' || (e.state === 'reserved' && !!(e.reservation && e.reservation.confirmedAt));
+        if (gone) continue;
+        for (const l of e.links) unsoldOn[l.id] = (unsoldOn[l.id] || 0) + 1;
+      }
+    }
+    const lowered = l => marketOf(l) === 'stubhub' && l.tickets !== null && l.tickets !== undefined && l.tickets !== ''
+      && Number.isFinite(Number(l.tickets)) && Number(l.tickets) <= (unsoldOn[l.id] || 0);
+    for (const lot of lots) {
       if (lot.counted || SK.stages.isOver(lot.at, now)) continue;
       for (const e of lot.tickets) {
         const confirmed = e.state === 'reserved' && !!e.reservation.confirmedAt;
         if (e.state === 'sold' || e.state === 'elsewhere' || confirmed) {
           const from = e.sale ? e.sale.listingId : confirmed ? e.reservation.listingId : null;
           for (const l of e.links) {
-            if (!live(l) || (from && String(from) === String(l.id))) continue;
+            if (!live(l) || (from && String(from) === String(l.id)) || lowered(l)) continue;
             add(lot, e, l, { sale: e.sale, sales: e.sale ? [e.sale] : [], reservation: confirmed ? e.reservation : null, elsewhere: e.state === 'elsewhere' });
           }
           continue;

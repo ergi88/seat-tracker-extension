@@ -203,6 +203,25 @@ const STUB = `(() => {
           localStorage.setItem('__ticks', JSON.stringify(Object.assign(JSON.parse(localStorage.getItem('__ticks') || '{}'), msg.features || {})));
           return setTimeout(() => cb({ ok: true, data: { saved: true } }), 10);
         }
+        /* the team's section names (bg/names.js): kept in __names, so the next state shows them */
+        if (msg.type === 'mapName' || msg.type === 'dropName' || msg.type === 'useAsVenueSections') {
+          (window.__namesSent = window.__namesSent || []).push(JSON.parse(JSON.stringify(msg)));
+          let list = JSON.parse(localStorage.getItem('__names') || '[]');
+          let data;
+          if (msg.type === 'mapName') {
+            const key = SK.names.keyOf(msg.label);
+            const old = list.find(n => n.key === key);
+            const row = Object.assign(old || { id: String(list.length + 1), venueId: null, eventKey: msg.eventKey, market: 'viagogo', key, label: msg.label, platformId: '' },
+              { codes: msg.how === 'off' ? [] : msg.codes, how: msg.how });
+            if (!old) list.push(row);
+            data = { row, rematched: { listings: 2, sales: 0, lastSales: 1 } };
+          } else if (msg.type === 'dropName') {
+            list = list.filter(n => n.id !== msg.id);
+            data = { deleted: true, rematched: { listings: 0, sales: 0, lastSales: 0 } };
+          } else data = { sections: msg.sections.length, filled: 0 };
+          localStorage.setItem('__names', JSON.stringify(list));
+          return setTimeout(() => cb({ ok: true, data }), 10);
+        }
         const cmp =() => { try { return JSON.parse(localStorage.getItem('__compares') || '{}'); } catch (e) { return {}; } };
         /* the last-sales scan: this event is not in it until Scan is pressed */
         if (msg.type === 'setLastSaleEvent') {
@@ -270,7 +289,12 @@ const STUB = `(() => {
             date: 'Sht 26 sht 2026 20:45', archived: false, open: 1, total: 1, teamOpen: 1, teamTotal: 1, otherOwners: [], worst: 'OK',
             cats: {}, currency: '', autoMin: null, autoEvery: 5, lastScanAt: 0, lastScanBy: '', scanner: '', health: null, url: '', viagogo: null,
             links: JSON.parse(localStorage.getItem('__links') || '[]'), kind: 'football', status: 'scheduled',
-            sectors: [sec('1601', 'E101', 58, 1045), sec('1602', 'N102', 440, 545), sec('1603', 'E106', 331, 1045)].concat(JSON.parse(localStorage.getItem('__extraSectors') || '[]')) };
+            sectors: [sec('1601', 'E101', 58, 1045), sec('1602', 'N102', 440, 545), sec('1603', 'E106', 331, 1045)].concat(JSON.parse(localStorage.getItem('__extraSectors') || '[]')),
+            /* the section names that apply to it (none until the Sections checks set __names) */
+            names: localStorage.getItem('__names') ? JSON.parse(localStorage.getItem('__names')) : undefined };
+          /* a hand-made event at a venue with no sections (D9) */
+          if (localStorage.getItem('__noSectors'))
+            Object.assign(ev, { site: null, hasSite: false, siteLabel: 'Football', sectors: [], venueId: 'air-albania', venue: { id: 'air-albania', name: 'Air Albania Stadium', sections: [] } });
           /* your Features on it, in the shape the worker's viewOf sends (core/features.js) */
           const F = SK.features, ticks = JSON.parse(localStorage.getItem('__ticks') || '{}');
           const mine = {};
@@ -315,7 +339,7 @@ const STUB = `(() => {
 })();`;
 
 const FILES = ['core/util.js', 'core/events.js', 'core/features.js', 'core/rules.js', 'core/registry.js', 'core/settings.js', 'core/profit.js', 'core/help.js',
-  'sites/ebileta.js', 'sites/efinity.js', 'sites/posttick.js', 'core/viagogo.js', 'core/market.js', 'core/team.js', 'core/face.js', 'core/lastsales.js', 'ui/components.js',
+  'sites/ebileta.js', 'sites/efinity.js', 'sites/posttick.js', 'core/names.js', 'core/viagogo.js', 'core/market.js', 'core/team.js', 'core/face.js', 'core/lastsales.js', 'ui/components.js',
   'ui/lastsalewatch.js', 'content/sites/viagogo-event.js'];
 /* like a content script at document_idle: after the page's own scripts, on every load */
 const INJECT = STUB + '\nwindow.addEventListener("load", function () {\n' + FILES.map(f => fs.readFileSync(path.join(EXT, f), 'utf8')).join('\n;\n') + '\n});';
@@ -1192,6 +1216,70 @@ const tableRows = t => t.eval(`[...${D}.querySelectorAll('.dr-table tr.sec')].ma
     expect(!!lastRows && /^106\s*→ E106$/.test(lastRows[1][1]) && lastRows[2][2] === '1', 'a matched sector shows its code; tickets per sale', lastRows);
     expect(await t.eval(`!${D}.querySelector('.dr-results')`), 'the tab replaces the listings, which stay untouched');
     console.log('  screenshot:', await t.shot('vg-event-last-sales.png'));
+    await clickButton(t, /^Listings$/);
+
+    console.log('\n== the Sections tab: the team\'s section names (docs/plans/stubhub.md phase 1)');
+    await t.eval("localStorage.setItem('__names', '[]'); true");
+    await t.reload();
+    await openDrawer(t);
+    /* the names come from the scan on screen */
+    await clickButton(t, /^Scan( again)?$/);
+    await until(async () => /Scanned: \d+ listings/.test(await noticeText(t)), 60000);
+    const namesView = () => t.eval(`(${D}.querySelector('.dr-names') || {}).innerText || ''`);
+    const secTab = await until(() => t.eval(`(() => { const b = [...${D}.querySelectorAll('.dr-tabs button')].find(x => /^Sections · /.test(x.textContent)); return b ? b.textContent : null; })()`), 4000);
+    expect(secTab === 'Sections · 1 to map', 'the tab counts the viagogo names no sector is known for: E210', secTab);
+    const nmChip = await buttonState(t, /^1 viagogo name not mapped$/);
+    expect(!!nmChip, 'and the bar warns "1 viagogo name not mapped"', await t.eval(`[...${D}.querySelectorAll('.dr-bar button')].map(b => b.textContent)`));
+    await clickButton(t, /^1 viagogo name not mapped$/);
+    const secText = await until(async () => { const x = await namesView(); return /Not mapped · 1/.test(x) ? x : null; }, 3000);
+    expect(!!secText && /E210/.test(secText) && /Map sectors/.test(secText) && /E101/.test(secText) && /This event's own section names/.test(secText),
+      'the chip opens the tab: E210 not mapped, then each map sector with its names', secText);
+    const secRows = await t.eval(`[...${D}.querySelectorAll('.dr-names-table tr')].slice(1).map(r => [...r.cells].map(c => c.innerText.trim()))`);
+    expect(secRows.length >= 3 && secRows[0][0] === 'E101' && secRows[0][1] === 'E101', 'E101 is matched by its own name', secRows);
+    await clickButton(t, /^Map…$/);
+    const picker = await until(() => t.eval(`(() => { const p = ${D}.querySelector('.dr-pick'); return p ? [...p.querySelectorAll('.dr-pick-list label')].map(l => l.textContent) : null; })()`), 3000);
+    expect(!!picker && picker.length >= 3 && /^E106/.test(picker[2]), 'Map… opens the picker with every sector of the event', picker);
+    await t.eval(`(() => { for (const l of ${D}.querySelectorAll('.dr-pick-list label')) if (/^(E106|S202)/.test(l.textContent)) l.querySelector('input').click(); return true; })()`);
+    await clickButton(t, /^Save$/);
+    const mapped = await until(async () => { const x = await namesView(); return /Tribunes · 1/.test(x) ? x : null; }, 4000);
+    const nmSent = await t.eval('window.__namesSent || []');
+    expect(!!nmSent[0] && nmSent[0].type === 'mapName' && nmSent[0].label === 'E210' && JSON.stringify(nmSent[0].codes) === '["E106","S202"]' && nmSent[0].how === 'picked' && nmSent[0].eventKey === 'ebileta:2153',
+      'Save sends the name with its two sectors', nmSent);
+    expect(!!mapped && /E210/.test(mapped) && /→ E106, S202/.test(mapped) && !/Not mapped ·/.test(mapped), 'two sectors make it a tribune; nothing is left to map', mapped);
+    expect(/E210 → E106, S202 · 3 saved items read again\./.test(await noticeText(t)), 'and it says how many saved items were read again', await noticeText(t));
+    expect(!(await buttonState(t, /not mapped$/)), 'the bar\'s warning is gone');
+    console.log('  screenshot:', await t.shot('vg-event-sections.png'));
+    await clickButton(t, /^Change…$/);
+    await until(() => t.eval(`!!${D}.querySelector('.dr-pick')`), 3000);
+    await clickButton(t, /^Not a section$/);
+    const offText = await until(async () => { const x = await namesView(); return /Not a section · 1/.test(x) ? x : null; }, 4000);
+    expect(!!offText && (await t.eval('window.__namesSent.length')) === 2 && (await t.eval('window.__namesSent[1].how')) === 'off', 'Not a section moves it to its own list', offText);
+    await clickButton(t, /^Undo$/);
+    const undone = await until(async () => { const x = await namesView(); return /Not mapped · 1/.test(x) ? x : null; }, 4000);
+    expect(!!undone && (await t.eval('window.__namesSent[2].how')) === 'auto', 'Undo makes it not mapped again', undone);
+    await clickButton(t, /^Delete$/);
+    const nmDropped = await until(async () => (await t.eval('(window.__namesSent || []).slice(-1)[0]')).type === 'dropName', 3000);
+    expect(!!nmDropped && (await t.eval('window.__namesSent.slice(-1)[0].id')) === '1', 'Delete takes the row off the list');
+    console.log('  (D9) an event with no sectors anywhere');
+    await t.eval("localStorage.setItem('__noSectors', '1'); window.__namesSent = []; true");
+    await t.reload();
+    await openDrawer(t);
+    await clickButton(t, /^Scan( again)?$/);
+    await until(async () => /Scanned: \d+ listings/.test(await noticeText(t)), 60000);
+    await clickButton(t, /^Sections/);
+    const noSec = await until(async () => { const x = await namesView(); return /has no sections/.test(x) ? x : null; }, 4000);
+    expect(!!noSec && /Air Albania Stadium's section names/.test(noSec), 'a venue with no sections says so, and offers its names as sections', noSec);
+    await clickButton(t, /^Use these as the venue's sections$/);
+    const nmAsked = await until(async () => { const x = await namesView(); return /Air Albania Stadium gets \d+ sections: E101/.test(x) ? x : null; }, 3000);
+    expect(!!nmAsked && (await t.eval('(window.__namesSent || []).length')) === 0, 'it asks first, listing the sections', nmAsked);
+    await clickButton(t, /^Yes, use them$/);
+    const used = await until(async () => { const s = await t.eval('window.__namesSent || []'); return s.length ? s : null; }, 3000);
+    expect(!!used && used[0].type === 'useAsVenueSections' && used[0].eventKey === 'ebileta:2153' && used[0].sections.some(s => s.code === 'E210') && used[0].sections.every(s => s.code),
+      'Yes sends the names as sections', used);
+    expect(!!(await until(async () => /Air Albania Stadium now has \d+ sections\./.test(await noticeText(t)), 3000)), 'and says so', await noticeText(t));
+    await t.eval("localStorage.removeItem('__noSectors'); localStorage.removeItem('__names'); true");
+    await t.reload();
+    await openDrawer(t);
     await clickButton(t, /^Listings$/);
 
     console.log('\n== a page no event has (phase 2: plan 2.7)');

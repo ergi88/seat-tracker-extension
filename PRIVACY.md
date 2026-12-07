@@ -1,6 +1,6 @@
 # Seat Tracker privacy policy
 
-Effective 3 December 2026.
+Effective 6 December 2026.
 
 Seat Tracker is a Chrome extension used by one small team that resells event tickets. Only people the
 team has given an account can sign in; nobody can create an account on their own. This policy says
@@ -16,12 +16,14 @@ what the extension reads, what it keeps, where it sends it and who can see it.
 | Seat availability on eBileta, eFinity and Posttick | the public seat maps of the events you track | to check the requests |
 | Your viagogo listings and sales (event, section, quantity, prices, status, seat numbers) | your own viagogo seller pages, while you are signed in to viagogo | to show profit and warn you about selling the same ticket twice. **The buyer's details are never read or saved.** |
 | Listings and prices on viagogo event pages, and viagogo's "just sold" notices | public viagogo pages you open | to compare prices for the team |
+| Listings and prices on StubHub event pages (prices without fees, and which listings StubHub marks as yours) | stubhub.ie event pages you open, only after you turn StubHub on (Chrome asks you first) | to compare prices for the team |
+| Your StubHub listings and sales (event, section, row, quantity, price, payout, status, order number, date) | your own StubHub My listings and My sales pages, while you have them open and are signed in to StubHub, only after you turn StubHub on | to show profit and warn you about selling the same ticket twice. **The buyer's details are dropped inside the page and never read or saved.** |
 | Buying accounts you enter (email, first and last name, birthday, notes), purchases, tickets, payouts and deposits | you | to fill in names on eBileta's checkout page and to keep your stock and money in order |
 | Messages you send to teammates, and commands you send from your phone | you | team coordination |
 | Exchange rates | open.er-api.com (nothing about you is sent) | to show prices in lek |
 
 Seat Tracker does **not** read your browsing history, does not run on any site other than the ticket
-sites and viagogo listed in its permissions, does not track your location (viagogo's own location
+sites, viagogo and (once you turn it on) StubHub listed in its permissions, does not track your location (viagogo's own location
 fields in its page addresses are never kept), and has no analytics, advertising or tracking code.
 
 ## Where it is kept and who can see it
@@ -29,7 +31,7 @@ fields in its page addresses are never kept), and has no analytics, advertising 
 - **On your computer**, in Chrome's extension storage: your session, your settings and a copy of the
   team data, so the extension works between syncs. Signing out removes the session.
 - **In the team's own Supabase database** (supabase.com). Only signed-in members of the team can read
-  anything in it. Events, seat scans, the team's price list and stored viagogo scans are shared with the
+  anything in it. Events, seat scans, the team's price list and stored viagogo and StubHub scans are shared with the
   team. Your listings, sales, buying accounts, purchases, tickets and deposits can be read **only by
   you** (and, for tickets you choose to share with a teammate, by that teammate).
 - **Phone notifications** go through ntfy.sh (or an ntfy server you choose) to the topic you set. They

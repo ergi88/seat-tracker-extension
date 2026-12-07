@@ -62,7 +62,7 @@
     if (d.prefill.forEvent === evKey && !arrived) return;
     const r = VG.sectorFor(ev, d.prefill.section);
     Object.assign(d, { sec: r.code, cats: [] });
-    Object.assign(d.prefill, { forEvent: evKey, how: r.how });
+    Object.assign(d.prefill, { forEvent: evKey, how: r.how, codes: r.codes || [] });
   }
 
   function eventWhy(st, d, l) {
@@ -88,6 +88,8 @@
       case 'matched': return { text: `Section ${p.section} → ${d.sec}.` };
       case 'pick': return { warn: true, text: `Section ${p.section} has no sector with that name here — pick it from the list, already filtered by "${d.sec}".` };
       case 'waiting': return { warn: true, text: `Section ${p.section}: the event's sectors are still loading.` };
+      case 'zone': return { warn: true, text: `Section ${p.section} is a tribune in the team's section names (${SK.names ? SK.names.codesText(p.codes || []) : (p.codes || []).join(', ')}): pick the one sector it is.` };
+      case 'off': return { warn: true, text: `Section ${p.section} is marked Not a section in the team's section names: pick the sector by hand.` };
       default: return { text: `Section ${p.section} is matched once the event is picked.` };
     }
   }

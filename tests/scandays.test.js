@@ -209,3 +209,29 @@ test('the market-store switch is gone from the settings', () => {
   assert.equal('vgMarketStore' in settings.normalize({ vgMarketStore: false }), false);
   assert.equal(settings.normalize({}).vgAutoScan, true);
 });
+
+/* ---------------- StubHub (docs/plans/stubhub.md phase 2) -------------- */
+
+test('StubHub: its own stored list, its own lease (shscan:), its own hold; viagogo\'s untouched', async () => {
+  const w = load({ listVgScans: (id, market) => (market === 'stubhub' ? [] : [listed(NOW - 10 * 60e3)]) });
+  const g = await w.D.gate(ME, EV, NOW, 'stubhub');
+  assert.equal(g.go, true, 'a viagogo scan of the same number this hour does not hold StubHub\'s');
+  assert.deepEqual(w.named('listVgScans')[0], ['listVgScans', EV, 'stubhub']);
+  assert.deepEqual(w.named('readLease')[0], ['readLease', 'shscan:' + EV]);
+  assert.deepEqual(w.named('claimLease')[0], ['claimLease', 'shscan:' + EV, 25 * 60, 'pc1']);
+  await w.D.hold(ME, EV, null, NOW, 'stubhub');
+  assert.deepEqual(w.named('releaseLease')[0], ['releaseLease', 'shscan:' + EV, 'pc1']);
+  assert.equal(w.D.leaseOf(EV), 'vgscan:' + EV);
+  assert.equal((await w.D.gate(ME, EV, NOW)).why, 'recent', 'no market: viagogo');
+});
+
+test('compact: one daily record per platform, event and day; StubHub\'s says so', async () => {
+  const d1 = Date.UTC(2026, 10, 20, 9);
+  const vg = due(EV, d1), sh = Object.assign(due(EV, d1 + HOUR, sumOf(d1 + HOUR, { kind: 'sh|USD' })), { market: 'stubhub' });
+  const w = load({ dueVgScans: () => [vg, sh] });
+  const r = await w.D.compact(ME, NOW);
+  const sent = w.named('compactVgDay').map(c => [c[1], c[2], c[3].join(), c[5]]);
+  assert.deepEqual(sent, [[EV, '2026-11-20', vg.dbId, 'viagogo'], [EV, '2026-11-20', sh.dbId, 'stubhub']]);
+  assert.ok(w.named('compactVgDay')[1][4].kinds['sh|USD'], 'StubHub\'s record is of its own kind');
+  assert.equal(r.done, 2);
+});

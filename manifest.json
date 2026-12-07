@@ -1,10 +1,11 @@
 {
   "manifest_version": 3,
   "name": "Seat Tracker",
-  "version": "7.15.0",
+  "version": "7.16.0",
   "description": "Read-only seat tracker for eBileta, eFinity and Posttick: client requests, blocks of adjacent seats, desktop and phone alerts.",
   "minimum_chrome_version": "116",
-  "permissions": ["storage", "unlimitedStorage", "alarms", "notifications", "offscreen"],
+  "permissions": ["storage", "unlimitedStorage", "alarms", "notifications", "offscreen", "scripting"],
+  "optional_host_permissions": ["https://*.stubhub.ie/*"],
   "host_permissions": [
     "https://al.ebileta.al/*",
     "https://eu.ebileta.al/*",
@@ -155,6 +156,7 @@
         "sites/ebileta.js",
         "sites/efinity.js",
         "sites/posttick.js",
+        "core/names.js",
         "core/viagogo.js",
         "core/market.js",
         "core/sales.js",
@@ -184,6 +186,7 @@
         "sites/ebileta.js",
         "sites/efinity.js",
         "sites/posttick.js",
+        "core/names.js",
         "core/viagogo.js",
         "core/market.js",
         "core/team.js",
@@ -213,7 +216,8 @@
         "https://posttick.com/*",
         "https://sell.viagogo.com/*",
         "https://my.viagogo.com/*",
-        "https://www.viagogo.com/*"
+        "https://www.viagogo.com/*",
+        "https://www.stubhub.ie/*"
       ]
     }
   ]

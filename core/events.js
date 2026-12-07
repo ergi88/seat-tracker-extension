@@ -161,7 +161,7 @@
     if (!link) return '';
     if (link.url) return link.url;
     if (!link.id) return '';
-    return link.market === 'stubhub' ? `https://www.stubhub.com/event/${link.id}` : `https://www.viagogo.com/E-${link.id}`;
+    return link.market === 'stubhub' ? `https://www.stubhub.ie/event/${link.id}/` : `https://www.viagogo.com/E-${link.id}`;
   }
   const linksOf = (ev, market) => ((ev && Array.isArray(ev.links)) ? ev.links : []).filter(l => !market || l.market === market);
   const sameLink = (a, b) => a.market === b.market && (a.id ? a.id === b.id : (!b.id && a.url === b.url));
@@ -173,6 +173,9 @@
   const vgIdsOf = ev => [...new Set(linksOf(ev, 'viagogo').map(l => String(l.id || '')).filter(id => /^\d{5,}$/.test(id)))];
   /* the viagogo numbers the form's links name (the ones that read) */
   const formVgIds = form => [...new Set(((form && form.viagogo) || []).map(t => parseLink(t, 'viagogo')).filter(l => !l.error && l.id).map(l => l.id))];
+  /* the same for StubHub (docs/plans/stubhub.md phase 2: its scans move with them) */
+  const shIdsOf = ev => [...new Set(linksOf(ev, 'stubhub').map(l => String(l.id || '')).filter(id => /^\d{5,}$/.test(id)))];
+  const formShIds = form => [...new Set(((form && form.stubhub) || []).map(t => parseLink(t, 'stubhub')).filter(l => !l.error && /^\d{5,}$/.test(String(l.id || ''))).map(l => l.id))];
   /* the numbers of next that prev did not have: what a save links anew
    * (a link taken away moves nothing back) */
   const newVgIds = (prev, next) => { const had = new Set(prev || []); return [...new Set(next || [])].filter(id => !had.has(id)); };
@@ -622,16 +625,18 @@
     const v = matchVenue(x.venue, venues);
     const parts = String(x.venue || '').split(',').map(s => s.trim()).filter(Boolean);
     d.venueId = v ? v.id : '';
-    const page = x.url && !parseLink(x.url, 'viagogo').error ? String(x.url) : '';
+    /* the page's own platform: viagogo, or StubHub (its drawer, phase 2) */
+    const mk = x.market === 'stubhub' ? 'stubhub' : 'viagogo';
+    const page = x.url && !parseLink(x.url, mk).error ? String(x.url) : '';
     const id = String(x.vgEventId || '').replace(/\D/g, '');
-    d.viagogo = page ? [page] : id.length >= 5 ? [id] : [];
+    d[mk] = page ? [page] : id.length >= 5 ? [id] : [];
     return Object.assign(d, { venueName: v ? '' : (parts[0] || '').slice(0, 120), venueCity: v ? '' : (parts[1] || '').slice(0, 80) });
   }
 
   /* ---------------- the database's words ----------------------------- */
 
   /* "Supabase: link_taken: viagogo event 1 is already on #12 …" -> "viagogo event 1 is already on #12 …" */
-  const CODES = /(?:^|[\s:])(link_taken|slot_taken|no_site|bad_event|bad_link|bad_venue|venue_taken|not_member):\s*([\s\S]+)$/;
+  const CODES = /(?:^|[\s:])(link_taken|slot_taken|no_site|bad_event|bad_link|bad_venue|venue_taken|bad_name|not_member):\s*([\s\S]+)$/;
   function readable(message) {
     const text = String(message || '');
     const m = CODES.exec(text);
@@ -721,21 +726,25 @@
     const apart = new Set(apartOf(ev));
     const ids = new Set([].concat(vgIdsOf(ev), ev.vgEventIds || [], ev.vgEventId || [])
       .map(x => String(x || '')).filter(x => /^\d{5,}$/.test(x)));
+    const sh = new Set(shIdsOf(ev));
     const day = siteDayOf(ev);
     const out = [];
     for (const e of listOf(events)) {
       if (!e || hasSite(e) || e.key === ev.key || apart.has(String(e.key))) continue;
       if (ids.size && vgIdsOf(e).some(id => ids.has(id))) out.push({ event: e, why: 'viagogo' });
+      else if (sh.size && shIdsOf(e).some(id => sh.has(id))) out.push({ event: e, why: 'stubhub' });
       else if (ev.venueId && day && e.venueId === ev.venueId && e.startsOn === day) out.push({ event: e, why: 'day' });
     }
-    return out.sort((a, b) => (a.why === b.why ? 0 : a.why === 'viagogo' ? -1 : 1) || (a.event.num || 0) - (b.event.num || 0));
+    const rank = { viagogo: 0, stubhub: 1, day: 2 };
+    return out.sort((a, b) => rank[a.why] - rank[b.why] || (a.event.num || 0) - (b.event.num || 0));
   }
 
   /* the question on a site event that looks like a hand-made one:
    * "Is #12 SHQIPERI - ITALI (eBileta) the same event as #31 Albania vs
    * Italy? Same venue and day." */
   function lookAlikeText(siteEv, hand, why) {
-    const reason = why === 'viagogo' ? `#${hand.num || '?'} links a viagogo event it is on.` : 'Same venue and day.';
+    const reason = why === 'viagogo' ? `#${hand.num || '?'} links a viagogo event it is on.`
+      : why === 'stubhub' ? `#${hand.num || '?'} links a StubHub event it is on.` : 'Same venue and day.';
     return `Is ${evTag(siteEv)} (${siteLabelOf(siteEv)}) the same event as ${evTag(hand)}? ${reason}`;
   }
 
@@ -780,11 +789,11 @@
     kindOf, kindLabel, statusLabel, venueKindLabel, fieldLabel,
     sellerLabel, sellerValue, sellerChoice, sellerDefault,
     hasSite, newKey, cleanDetails, titleOf,
-    parseLink, linkUrl, linksOf, vgIdsOf, formVgIds, newVgIds, linkText,
+    parseLink, linkUrl, linksOf, vgIdsOf, formVgIds, newVgIds, shIdsOf, formShIds, linkText,
     validDay, validTime, validZone, startsAt, isOver, dateText, whenText, whenFromSite,
     sectionsOf, parseSections, sectionsText, matchVenue, venueLabel, findVenues, withVenues,
     check, venueCheck,
-    eventFromRow, eventRow, venueFromRow, venueRow, formOf, formFields, formLinks, draftFromViagogo,
+    eventFromRow, eventRow, venueFromRow, venueRow, formOf, formFields, formLinks, draftFromViagogo, draftFromPage: draftFromViagogo,
     readable, inUseText, searchText,
     apartOf, siteDayOf, lookAlikes, lookAlikeText, mergeText, mergeRefused, mergedText
   };

@@ -625,7 +625,53 @@ test('dayOf: a day\'s scans as one record, per kind, sold summed from the deltas
 test('dayFromRow: a vg_scan_days row as the app takes it', () => {
   const r = { vg_event_id: '161613516', day: '2026-11-24', event_key: 'ebileta:2153', name: 'Albania v Serbia', start_text: '2026-12-20', scans: 7,
     summary: { v: 1, main: 'in|USD' }, created_at: '2026-12-02T03:00:00Z' };
-  assert.deepEqual(M.dayFromRow(r), { eventId: '161613516', day: '2026-11-24', eventKey: 'ebileta:2153', name: 'Albania v Serbia', start: '2026-12-20',
+  assert.deepEqual(M.dayFromRow(r), { market: 'viagogo', eventId: '161613516', day: '2026-11-24', eventKey: 'ebileta:2153', name: 'Albania v Serbia', start: '2026-12-20',
     scans: 7, summary: { v: 1, main: 'in|USD' }, at: Date.parse('2026-12-02T03:00:00Z') });
   assert.equal(M.dayFromRow({ vg_event_id: '1', day: '2026-11-24', summary: {} }).eventKey, null);
+});
+
+/* ---------------- one list, both platforms (docs/plans/stubhub.md phase 3) ---- */
+/* sections map through the event's ticket site, as in the drawer and the app */
+require('../core/registry.js');
+require('../sites/ebileta.js');
+
+test('mergeScans: both platforms in one list by map sector, ranks per platform, cheapest anywhere in dollars, look-alikes counted once', () => {
+  const ev = { site: 'ebileta', sectors: [{ id: 1, code: 'E105', name: 'E105' }, { id: 2, code: 'E106', name: 'E106' }], viagogo: { sectors: {} } };
+  const r = (id, label, price, currency, extra) => Object.assign({ id, label, row: '10', price, currency, qtyMin: 2, qtyMax: 2, mine: false, sold: false, features: [] }, extra);
+  const vg = { market: 'viagogo', own: true, at: 1000, rows: [r('v1', 'E105', 100, 'USD'), r('v2', 'E105', 120, 'USD', { mine: true }), r('v3', 'Parking', 20, 'USD'), r('v4', 'E106', 90, 'USD', { sold: true })] };
+  const sh = { market: 'stubhub', at: 500, rows: [r('s1', 'E105', 92, 'EUR'), r('s2', 'E105', 200, 'EUR', { row: '11' }), r('s3', 'Floor', 50, 'GBP')] };
+  const toUsd = (n, c) => (c === 'USD' ? n : c === 'EUR' ? n * 1.1 : null);
+  const m = M.mergeScans([sh, vg], { ev, toUsd, now: 1000 + 25 * 3600e3 });
+  assert.deepEqual(m.platforms.map(p => [p.market, p.own, p.stale, p.listings]), [['viagogo', true, false, 3], ['stubhub', false, true, 3]], 'the page\'s own first; the other greyed after 24 h');
+  const e105 = m.sections.find(s => s.key === 'sec:E105');
+  assert.equal(e105.mapped, true);
+  assert.deepEqual(e105.rows.map(x => [x.market, x.id, x.usd, x.rank]), [['viagogo', 'v1', 100, 1], ['stubhub', 's1', 101.2, 1], ['viagogo', 'v2', 120, 2], ['stubhub', 's2', 220, 2]], 'by dollars; rank on its own platform');
+  assert.equal(e105.rows[0].anywhere, true);
+  assert.equal(e105.rows[1].anywhere, false);
+  assert.deepEqual(e105.rows[0].pair, { market: 'stubhub', id: 's1' }, 'same row, same tickets, within 2 % in dollars');
+  assert.equal(e105.rows[1].counted, false, 'the other platform\'s half is not counted');
+  assert.equal(e105.rows[3].pair, null, 'another row never pairs');
+  assert.deepEqual([e105.listings, e105.tickets], [3, 6]);
+  assert.deepEqual(e105.markets.stubhub, { listings: 2, tickets: 4, cheapest: 92, currency: 'EUR', cheapestUsd: 101.2 });
+  assert.ok(m.sections.find(s => s.key === 'name:viagogo:PARKING'), 'a name not mapped: under its own name, per platform');
+  const floor = m.sections.find(s => s.key === 'name:stubhub:FLOOR');
+  assert.equal(floor.rows[0].usd, null, 'no rate: kept, as shown');
+  assert.equal(floor.cheapestUsd, null);
+  assert.equal(m.totals.pairs, 1);
+  assert.deepEqual(m.totals.byMarket, { viagogo: { listings: 3, tickets: 6 }, stubhub: { listings: 3, tickets: 6 } });
+  assert.equal(m.totals.listings, 5, 'six listings, one pair counted once');
+});
+
+test('mergeScans: unmapped sections never pair; a platform filter; a 2 % gap is the edge', () => {
+  const r = (id, label, price) => ({ id, label, row: 'A', price, currency: 'USD', qtyMin: 1, qtyMax: 4, mine: false, sold: false });
+  const near = M.mergeScans([{ market: 'viagogo', own: true, at: 1, rows: [r('v', 'E105', 100)] }, { market: 'stubhub', at: 1, rows: [r('s', 'E105', 102)] }], { now: 2 });
+  assert.equal(near.totals.pairs, 0, 'no event: nothing is mapped, nothing pairs');
+  assert.equal(near.sections.length, 2);
+  const ev = { site: 'ebileta', sectors: [{ id: 1, code: 'E105', name: 'E105' }], viagogo: { sectors: {} } };
+  assert.equal(M.mergeScans([{ market: 'viagogo', own: true, at: 1, rows: [r('v', 'E105', 100)] }, { market: 'stubhub', at: 1, rows: [r('s', 'E105', 102)] }], { ev, now: 2 }).totals.pairs, 1, '2 % pairs');
+  assert.equal(M.mergeScans([{ market: 'viagogo', own: true, at: 1, rows: [r('v', 'E105', 100)] }, { market: 'stubhub', at: 1, rows: [r('s', 'E105', 102.1)] }], { ev, now: 2 }).totals.pairs, 0, 'just over 2 % does not');
+  const only = M.mergeScans([{ market: 'viagogo', own: true, at: 1, rows: [r('v', 'E105', 100)] }, { market: 'stubhub', at: 1, rows: [r('s', 'E105', 101)] }], { ev, now: 2, only: 'stubhub' });
+  assert.deepEqual(only.sections.map(s => s.rows.map(x => [x.id, x.counted])), [[['s', true]]], 'StubHub only: its half shows and counts');
+  assert.equal(M.marketChip('stubhub'), 'SH');
+  assert.equal(M.marketChip('viagogo'), 'vg');
 });

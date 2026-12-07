@@ -82,6 +82,9 @@
      * hour per event for the whole team, and stores the scan for the team
      * unless it adds almost nothing (docs/plans/team-scans.md). This PC only. */
     vgAutoScan: true,
+    /* the same for StubHub's event pages, once this PC pressed Turn on StubHub
+     * (docs/plans/stubhub.md E3, E4) */
+    shAutoScan: true,
 
     /* notifications */
     notify: {},                 // { <type>: { desktop, phone } }, filled from NOTIFY_TYPES
@@ -164,6 +167,7 @@
       lastSaleScanMin: num(s.lastSaleScanMin, 30, 0, 1440),
       lastSaleScan: s.lastSaleScan !== false,
       vgAutoScan: s.vgAutoScan !== false,
+      shAutoScan: s.shAutoScan !== false,
       lastSaleEvents: lastSaleEventsOf(s.lastSaleEvents),
       cooldownMin: num(s.cooldownMin, 10, 0, 1440),
       repeatWarnMin: num(s.repeatWarnMin, 15, 0, 1440),
@@ -232,7 +236,8 @@
 
   /* pages that show the sidebar but are not ticket sites: nothing is scanned there */
   function helperPages() {
-    return [{ id: 'viagogo', label: 'viagogo', pages: [{ key: 'confirmed', label: 'listing confirmed page' }, { key: 'listings', label: 'my listings page' }, { key: 'sales', label: 'my sales page' }, { key: 'price', label: 'setting a price (sell)' }, { key: 'sell', label: 'selling: last sales' }, { key: 'event', label: 'event page drawer' }], badges: null }];
+    return [{ id: 'viagogo', label: 'viagogo', pages: [{ key: 'confirmed', label: 'listing confirmed page' }, { key: 'listings', label: 'my listings page' }, { key: 'sales', label: 'my sales page' }, { key: 'price', label: 'setting a price (sell)' }, { key: 'sell', label: 'selling: last sales' }, { key: 'event', label: 'event page drawer' }], badges: null },
+      { id: 'stubhub', label: 'StubHub', pages: [{ key: 'event', label: 'event page drawer' }, { key: 'listings', label: 'my listings page' }, { key: 'sales', label: 'my sales page' }], badges: null }];
   }
 
   function notifyType(key) { return NOTIFY_TYPES.find(t => t.key === key); }
@@ -263,7 +268,7 @@
    *   device - this PC only (look and on-site panels)
    *   user   - each person (notifications, topics, defaults for new requests) */
   const TEAM_KEYS = ['autoMin', 'eventCheckMin', 'sweepMin', 'lastSaleScanMin', 'lastSaleEvents', 'fxOverride', 'buyLimits', 'eventBuyLimits'];
-  const DEVICE_KEYS = ['theme', 'sidebarMode', 'panels', 'listSort', 'selectSeats', 'pcNotify', 'lastSaleScan', 'vgAutoScan'];
+  const DEVICE_KEYS = ['theme', 'sidebarMode', 'panels', 'listSort', 'selectSeats', 'pcNotify', 'lastSaleScan', 'vgAutoScan', 'shAutoScan'];
 
   function scopeOf(key) {
     if (TEAM_KEYS.includes(key)) return 'team';

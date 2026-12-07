@@ -4,6 +4,8 @@
  * 10.2): a watched event is swept with no request, Sectors on sale and Scan
  * failing go by the ticks, the daily summary line, the Last sale, Estimated
  * sales, Cheapest moved and Scan reminder pushes, and saving ticks.
+ * docs/plans/stubhub.md phase 5: the Marketplace boxes on StubHub too, and
+ * the summary's market line.
  */
 'use strict';
 const test = require('node:test');
@@ -67,6 +69,9 @@ function rig(over) {
   N.send = async (type, msg) => { log.sent.push({ type, userId: msg.userId, title: msg.title, message: msg.message, click: msg.click }); return { ok: true }; };
   R.markHandled = async id => { if (log.handled.has(id)) return false; log.handled.add(id); return true; };
   R.saveFeatures = async (uid, key, features, numbers) => { log.saved.push({ uid, key, features, numbers }); return null; };
+  /* the newest stored scans, both platforms (keyed by SK.features.latestKey) */
+  log.latest = {};
+  R.latestMarketScans = async () => log.latest;
   return { W, S, F, m, row, log, Al, R, settingsFor };
 }
 
@@ -161,7 +166,7 @@ test('Scan reminder: the list, and one push when a viagogo event turns stale', a
   const { m, row, log, Al, R } = rig();
   m.features = Object.fromEntries([row(A, 'ebileta:2153', { vgStale: true }), row(B, 'posttick:7001', { vgStale: true })]);
   let latest = { 161613653: { at: Date.now() - 4 * H, by: 'PC 2' }, 161613601: { at: Date.now() - H, by: 'PC 3' } };
-  R.latestVgScans = async () => latest;
+  R.latestMarketScans = async () => latest;
   await Al.staleViagogo();
   eq(log.sent.map(x => [x.type, x.userId]), [['vgStale', A]], 'Posttick\'s was stored an hour ago');
   assert.match(log.sent[0].message, /^\[53\] Albania vs Serbia · viagogo not scanned for 4 h · open it to scan$/);
@@ -182,4 +187,51 @@ test('saving ticks: a box that can\'t run here can\'t be ticked; numbers are che
   await W.saveFeatures({ eventKey: 'ev:9', features: { seats: false } }, A);
   eq(log.saved[1].features.seats, false, 'one already ticked can be unticked');
   await assert.rejects(W.saveFeatures({ eventKey: 'ebileta:2153', numbers: { vgPricePct: 0 } }, A), /Percent: a whole number from 1 to 100/);
+});
+
+/* ---------------- docs/plans/stubhub.md phase 5: StubHub too ---------------- */
+
+const SH_LINK = { market: 'stubhub', id: '107524102', url: 'https://www.stubhub.ie/albania-vs-serbia-tickets-11-14-2026/event/107524102/' };
+
+test('phase 5: a stored StubHub scan pushes "removed" (same number) and Cheapest moved against any StubHub scan in the same currency, opening StubHub', async () => {
+  const { m, row, log, Al } = rig();
+  m.events['ebileta:2153'].links.push(SH_LINK);
+  m.features = Object.fromEntries([row(A, 'ebileta:2153', { vgSales: true, vgPrice: true }, { vgSalesMin: 6 })]);
+  const scan = {
+    market: 'stubhub', eventId: '107524102', signedIn: true, userId: A, currency: 'USD',
+    summary: { sections: { 10: { label: 'Section 107' } }, delta: { from: Date.now() - H, gone: { tickets: 4, value: 900 }, less: { tickets: 2, value: 400 }, sections: { 10: { min: [200, 240] } } } }
+  };
+  await Al.market('ebileta:2153', scan, { market: 'stubhub', signedIn: false, userId: B, currency: 'USD' });
+  eq(log.sent.map(x => [x.type, x.title]), [['vgSales', '6 tickets removed on StubHub'], ['vgPrice', 'Cheapest moved on StubHub · Section 107']],
+    'signed in against signed out, another person: the same price on StubHub');
+  assert.match(log.sent[0].message, /^\[53\] Albania vs Serbia · StubHub · 6 tickets removed since \S/);
+  assert.match(log.sent[1].message, /^\[53\] Albania vs Serbia · StubHub · cheapest moved: Section 107 \$200\.00 → \$240\.00 \(\+20%\)$/);
+  assert.equal(log.sent[0].click, SH_LINK.url, 'StubHub\'s page, from its link');
+  log.sent.length = 0;
+  await Al.market('ebileta:2153', scan, { market: 'stubhub', signedIn: true, userId: A, currency: 'EUR' });
+  eq(log.sent.map(x => x.type), ['vgSales'], 'another currency: no price push');
+});
+
+test('phase 5: Scan reminder on a StubHub link: the list and one push, keyed apart from viagogo\'s same number', async () => {
+  const { m, row, log, Al, W } = rig();
+  m.events['ev:9'].links = [SH_LINK];
+  m.features = Object.fromEntries([row(A, 'ev:9', { vgStale: true })]);
+  log.latest = { 'sh-107524102': { at: Date.now() - 5 * H, by: 'PC 2' }, 107524102: { at: Date.now(), by: 'PC 9' } };
+  await Al.staleViagogo();
+  eq(log.sent.map(x => [x.type, x.userId, x.click]), [['vgStale', A, SH_LINK.url]]);
+  assert.match(log.sent[0].message, /^\[9\] Albania vs Serbia · StubHub not scanned for 5 h · open it to scan$/);
+  assert.ok(log.handled.has(`once:stale:${A}:sh-107524102:${log.latest['sh-107524102'].at}`), 'claimed under StubHub\'s key');
+  await Al.staleViagogo();
+  assert.equal(log.sent.length, 1, 'once per stale stretch');
+});
+
+test('phase 5: the daily summary has each event\'s market line: viagogo\'s and StubHub\'s newest stored scan', async () => {
+  const { m, row, log, Al } = rig();
+  m.events['ebileta:2153'].links.push(SH_LINK);
+  m.features = Object.fromEntries([row(A, 'ebileta:2153', { inSummary: true, seats: true })]);
+  m.settingsFor(A).summaryMode = 'daily';
+  m.scanMeta = { 'ebileta:2153': { 1: { at: Date.now() - H, summary: { available: 40 } } } };
+  log.latest = { 161613653: { at: Date.now() - 2 * H } };
+  await Al.summary('Daily summary', null, A);
+  assert.match(log.sent[0].message, /\nmarket: viagogo scanned 2 h ago · StubHub not stored$/);
 });

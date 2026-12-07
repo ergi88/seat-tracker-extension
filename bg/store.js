@@ -83,6 +83,8 @@ const EMPTY_MIRROR = {
   lastSales: {},       // id -> a sale viagogo's "just sold" toast showed on a sell page (the team's)
   /* features per event (2026-12-05, core/features.js): each one's ticks, read by the team */
   features: {},        // '<userId>|<eventKey>' -> { userId, eventKey, features: { [key]: bool }, numbers }
+  /* section names (2026-12-05, docs/plans/stubhub.md phase 1, core/names.js): the team's */
+  sectionNames: {},    // id -> { venueId | eventKey, market, key, label, platformId, codes, how, firstSeen, lastSeen, updatedBy }
   fingerprints: {}
 };
 
@@ -137,6 +139,8 @@ async function model() {
   const m = Object.assign(emptyMirror(), s.mirror || {});
   /* each event gets its venue row; a hand-made one its venue's sections as sectors */
   SK.events.withVenues(m.events, m.venues);
+  /* and the section names that apply to it (ev.names: its venue's, its own) */
+  SK.names.attach(m.events, m.sectionNames);
   const me = s.auth && s.auth.user ? s.auth.user : null;
   const cache = new Map();
   const settingsFor = uid => {

@@ -14,10 +14,10 @@
 'use strict';
 
 importScripts(
-  'core/util.js', 'core/events.js', 'core/features.js', 'core/rules.js', 'core/registry.js', 'core/settings.js', 'core/config.js', 'core/viagogo.js', 'core/profit.js', 'core/team.js', 'core/market.js', 'core/sales.js', 'core/stages.js', 'core/whose.js', 'core/ticketalerts.js', 'core/lastsales.js', 'core/face.js', 'core/update.js',
+  'core/util.js', 'core/events.js', 'core/names.js', 'core/features.js', 'core/rules.js', 'core/registry.js', 'core/settings.js', 'core/config.js', 'core/viagogo.js', 'core/profit.js', 'core/team.js', 'core/market.js', 'core/sales.js', 'core/stages.js', 'core/whose.js', 'core/ticketalerts.js', 'core/lastsales.js', 'core/face.js', 'core/update.js',
   'sites/ebileta.js', 'sites/efinity.js', 'sites/posttick.js',
   'bg/net.js', 'bg/store.js', 'bg/supabase.js', 'bg/remote.js',
-  'bg/events.js', 'bg/alerts.js', 'bg/notify.js', 'bg/commands.js', 'bg/importer.js', 'bg/fx.js', 'bg/lastsalescan.js', 'bg/scandays.js'
+  'bg/events.js', 'bg/alerts.js', 'bg/notify.js', 'bg/commands.js', 'bg/importer.js', 'bg/fx.js', 'bg/lastsalescan.js', 'bg/scandays.js', 'bg/names.js', 'bg/stubhub.js'
 );
 
 const ALARM = { sync: 'sync', events: 'event-list', digest: 'daily-summary' };
@@ -288,6 +288,9 @@ async function doTick() {
     if (ticks % 240 === 121) {
       try { if (await Remote.claimLease('vgdays', 3 * 3600, device.id)) await ScanDays.compact(m, Date.now()); } catch (e) { /* next time */ }
     }
+    /* section names (docs/plans/stubhub.md D12): the lists built once from
+     * the scans already stored, by one PC for the team (bg/names.js) */
+    if (ticks % 20 === 7) { try { await Names.buildOnce(await model()); } catch (e) { /* next time */ } }
     await syncAlarms();
     await updateBadge();
   }
@@ -520,6 +523,12 @@ chrome.alarms.onAlarm.addListener(alarm => {
 
 function boot() {
   ensureDevice().then(syncAlarms).then(updateBadge).then(tick).catch(() => {});
+  /* StubHub's drawer scripts, there exactly when this PC turned StubHub on (bg/stubhub.js) */
+  StubHub.sync().catch(() => {});
+}
+if (chrome.permissions && chrome.permissions.onAdded) {
+  chrome.permissions.onAdded.addListener(() => { StubHub.sync().catch(() => {}); });
+  chrome.permissions.onRemoved.addListener(() => { StubHub.sync().catch(() => {}); });
 }
 chrome.runtime.onInstalled.addListener(boot);
 chrome.runtime.onStartup.addListener(boot);
@@ -710,6 +719,12 @@ async function buildState(msg) {
        * where links are typed; not on a ticket-site event (schema.sql fills its viagogo links from what it carries) */
       warnings: ev.site ? [] : E.check(Object.assign(E.formOf(ev), { links: E.linksOf(ev) }), { events: m.events, venues: m.venues, key: ev.key, now: Date.now() }).warnings,
       viagogo: (ev.extra && ev.extra.viagogo) || null,
+      /* the section names that apply to it (core/names.js, docs/plans/stubhub.md):
+       * its venue's and its own; none on an event that is over */
+      names: ev.startsOn && E.isOver(ev, undefined, Date.now()) ? [] : (ev.names || []).map(n => ({
+        id: n.id, venueId: n.venueId, eventKey: n.eventKey, market: n.market, key: n.key, label: n.label,
+        platformId: n.platformId, codes: n.codes, how: n.how, lastSeen: n.lastSeen
+      })),
       /* phase 3 (plan 2.8): the hand-made events this ticket-site event looks
        * like, for "Is this #31? Merge / Keep apart", while it is to come */
       twins: ev.site && !siteDayPast(ev) ? E.lookAlikes(ev, m.events).map(x => ({
@@ -754,7 +769,7 @@ async function buildState(msg) {
   /* teammates' sell prices in one sector: a suggestion, never their payout */
   const teamPricesAt = (eventKey, sectorId) => Object.values(m.teamPrices)
     .filter(t => t.userId !== me && t.eventKey === eventKey && String(t.sectorId) === String(sectorId) && ACTIVE_LISTING.test(t.status || 'active'))
-    .map(t => ({ owner: ownerName(t.userId), price: t.price, currency: t.currency, tickets: t.tickets, seenAt: t.seenAt }));
+    .map(t => ({ owner: ownerName(t.userId), price: t.price, currency: t.currency, tickets: t.tickets, seenAt: t.seenAt, market: t.market || 'viagogo' }));
 
   const requests = m.requests.filter(r => r.userId === me).map(r => {
     const ev = m.events[r.eventKey];
@@ -831,6 +846,8 @@ async function buildState(msg) {
       : (ev && sectorId ? buyOf(m, r, ev, sectorId, l) : null);
     return {
       id: l.id, title: l.title, when: l.when, section: l.section, row: l.row, status: l.status, history: l.history, vgEventId: l.vgEventId,
+      /* 'app': a StubHub one typed there; else the PC that read it. Its StubHub event (phase 4) */
+      seenBy: l.seenBy || '', shEventId: l.shEventId || '',
       sectorId: sectorId || null,
       requestId: r ? r.id : null, num: r ? r.num : null, done: r ? r.done : false,
       code: r ? codeOf(m, r) : ((sectorOf(ev, sectorId) || {}).code || l.section),
@@ -867,7 +884,9 @@ async function buildState(msg) {
   });
   const teamPrices = Object.values(m.teamPrices).filter(t => t.userId !== me).map(t => ({
     listingId: t.id, userId: t.userId, owner: ownerName(t.userId), eventKey: t.eventKey, sectorId: t.sectorId,
-    section: t.section, row: t.row, price: t.price, currency: t.currency, tickets: t.tickets, status: t.status, seenAt: t.seenAt
+    section: t.section, row: t.row, price: t.price, currency: t.currency, tickets: t.tickets, status: t.status, seenAt: t.seenAt,
+    /* viagogo, or StubHub's read on My listings (docs/plans/stubhub.md H8) */
+    market: t.market || 'viagogo'
   }));
   /* teammates' open requests: whose, where and how many — never their client,
    * buy price or payout. Shown on viagogo's price step for the section being listed. */
@@ -887,17 +906,18 @@ async function buildState(msg) {
     .sort((a, b) => String(a.name).localeCompare(String(b.name)));
 
   /* Features: "Not scanned lately" (your running Scan reminders whose viagogo
-   * event has no stored scan in 3 hours: meta.vgLatest, every 10 minutes and
-   * after each store), and what the team's sweeps cost */
+   * or StubHub event has no stored scan in 3 hours: meta.vgLatest, keyed by
+   * SK.features.latestKey, every 10 minutes and after each store;
+   * docs/plans/stubhub.md I3), and what the team's sweeps cost */
   const vgLatest = m.meta && m.meta.vgLatest;
   const stale = [];
   if (vgLatest && vgLatest.at) {
     for (const ev of Object.values(m.events)) {
       if (!F.running(m.features || {}, ev, 'vgStale', fctx).includes(me)) continue;
       for (const row of F.staleOf(ev, vgLatest.list || {}, Date.now())) {
-        const link = E.linksOf(ev).find(l => l.market === 'viagogo' && String(l.id) === row.vgEventId);
+        const link = E.linksOf(ev).find(l => l.market === row.market && String(l.id) === row.vgEventId);
         stale.push(Object.assign({ eventKey: ev.key, num: ev.num || 0, text: F.staleRowText(ev, row, Date.now()),
-          url: E.linkUrl(link || { market: 'viagogo', id: row.vgEventId }) }, row));
+          url: E.linkUrl(link || { market: row.market, id: row.vgEventId }) }, row));
       }
     }
     stale.sort((a, b) => a.at - b.at || a.num - b.num);
@@ -912,11 +932,17 @@ async function buildState(msg) {
     sales,
     lastSales: lastSalesOf(m),
     lastSaleScan: await LastSaleScan.status(m).catch(() => null),
+    /* StubHub on this PC: turned on, and its bot-page pause (bg/stubhub.js) */
+    stubhub: await StubHub.status().catch(() => null),
     update: updateState(m),
     /* the buy tracker, yours alone: the eBileta checkout drawer fills names from these and adds purchases */
     buyAccounts: Object.values(m.accounts || {}).filter(a => a.userId === me).sort((a, b) => a.email.localeCompare(b.email)),
     purchases: Object.values(m.purchases || {}).filter(p => p.userId === me),
     fx: { day: today.day, rates: today.rates, fetched: (today.day && m.fx[today.day]) || {}, manual: today.manual, source: 'ExchangeRate-API' },
+    /* the rates of the last 14 days and the team's own: the drawer's one list
+     * shows both platforms in dollars at each scan's day (docs/plans/stubhub.md phase 3) */
+    fxDays: Object.fromEntries(Object.entries(m.fx || {}).filter(([d]) => d >= SK.util.dayStamp(Date.now() - 14 * 864e5))),
+    fxOverride: SK.settings.normalize(m.team || {}).fxOverride || {},
     snoozeUntil: (m.profiles[me] || {}).snoozeUntil || 0
   });
 }
@@ -1105,21 +1131,24 @@ function moneyOf(m, listing, buy) {
 /* scans started by a UI action run in the background; the screens update when they finish */
 function scanSoon(key, scope) { scanEvent(key, scope, { reuse: true }).catch(() => {}); }
 
-/* Features, after this PC stored a viagogo scan: "Not scanned lately" knows
- * at once, and the Estimated sales / Cheapest moved pushes go out, against
- * the stored scan its delta was taken from (in the list save_vg_scan gave back) */
-async function afterVgStore(m, ev, scan, row, list) {
+/* Features, after this PC stored a viagogo or StubHub scan (market): "Not
+ * scanned lately" knows at once, and the Estimated sales / Cheapest moved
+ * pushes go out, against the stored scan its delta was taken from (in the
+ * list save_vg_scan gave back; docs/plans/stubhub.md phase 5) */
+async function afterVgStore(m, ev, scan, row, list, market) {
+  const mk = market === 'stubhub' ? 'stubhub' : 'viagogo';
   const at = Date.parse(row.scanned_at) || Date.now();
   const latest = Object.assign({}, ((m.meta && m.meta.vgLatest) || {}).list);
-  const had = latest[row.vg_event_id];
-  if (!had || had.at < at) latest[row.vg_event_id] = { at, by: row.saved_by, userId: m.meId };
+  const key = SK.features.latestKey(mk, row.vg_event_id);
+  const had = latest[key];
+  if (!had || had.at < at) latest[key] = { at, by: row.saved_by, userId: m.meId };
   await setMeta({ vgLatest: Object.assign({}, m.meta && m.meta.vgLatest, { list: latest }) });
   if (!ev) return;
   const d = scan && scan.summary && scan.summary.delta;
   const from = d && d.fromId ? (list || []).find(x => String(x.dbId) === String(d.fromId)) : null;
   await Alerts.market(ev.key,
-    Object.assign({}, scan, { eventId: row.vg_event_id, signedIn: row.signed_in, currency: row.currency, userId: m.meId }),
-    from ? { signedIn: from.signedIn, userId: from.userId, currency: from.currency } : null);
+    Object.assign({}, scan, { market: mk, eventId: row.vg_event_id, signedIn: row.signed_in, currency: row.currency, userId: m.meId }),
+    from ? { market: mk, signedIn: from.signedIn, userId: from.userId, currency: from.currency } : null);
 }
 
 async function me() {
@@ -1422,29 +1451,48 @@ const HANDLERS = {
   cartHold: msg => noteCartHold(msg),
   sweepListings: msg => me().then(m => sweepListings(msg, m.meId)),
   putCompare: msg => putCompare(msg.compare),
-  /* the team's stored scans of a viagogo event (bg/scandays.js, docs/plans/team-scans.md):
+  /* the team's stored scans of a viagogo event (bg/scandays.js, docs/plans/team-scans.md),
+   * or a StubHub one (market 'stubhub', docs/plans/stubhub.md phase 2):
    * may this PC scan and store it by itself now (once an hour for the team),
    * and holding or letting go of the event after the scan */
-  vgScanGate: msg => model().then(m => ScanDays.gate(m, msg.vgEventId)),
-  vgScanHold: msg => me().then(m => ScanDays.hold(m, msg.vgEventId, msg.until || null)),
-  /* { scan (with summary and currency), replaceId, auto } -> { answer, list } */
+  vgScanGate: msg => model().then(m => ScanDays.gate(m, msg.vgEventId, null, msg.market)),
+  vgScanHold: msg => me().then(m => ScanDays.hold(m, msg.vgEventId, msg.until || null, null, msg.market)),
+  /* { scan (with summary, currency and market), replaceId, auto } -> { answer, list } */
   saveVgScan: msg => model().then(m => {
     if (!m.meId) return { answer: { stored: false, reason: 'signed-out' }, list: null };
-    /* the event that links this viagogo event first (exact); else the drawer's
-     * pick. save_vg_scan does the same on the database's side. */
-    const ev = SK.viagogo.eventOfVg(m.events, msg.scan && msg.scan.eventId) || (msg.eventKey ? m.events[msg.eventKey] : null);
+    const market = SK.market.marketOf(msg.scan);
+    /* the event that links this viagogo (StubHub) event first (exact); else
+     * the drawer's pick. save_vg_scan does the same on the database's side. */
+    const ev = SK.viagogo.eventOfVg(m.events, msg.scan && msg.scan.eventId, market) || (msg.eventKey ? m.events[msg.eventKey] : null);
     const row = SK.market.scanToRow(msg.scan, { eventKey: ev ? ev.key : null, by: m.device.name || m.device.id });
     return Remote.saveVgScan(row, msg.replaceId || null, !!msg.auto).then(async res => {
-      if (res && res.answer && res.answer.stored) await afterVgStore(m, ev, msg.scan, row, res.list).catch(() => {});
+      if (res && res.answer && res.answer.stored) {
+        /* Features: Not scanned lately and the market pushes, both platforms (phase 5) */
+        await afterVgStore(m, ev, msg.scan, row, res.list, market).catch(() => {});
+        /* the names it saw join the event's list (bg/names.js, docs/plans/stubhub.md D2, D3) */
+        await Names.afterStore(m, ev, msg.scan && msg.scan.summary, msg.mapNames, market).catch(e => console.warn('[seat-tracker] section names:', e.message));
+      }
       return res;
     });
   }),
+  /* StubHub on this PC (bg/stubhub.js): the drawer saw StubHub's bot page,
+   * and the popup's Turn on (the permission is asked by the popup) / off */
+  shBlocked: () => StubHub.blocked(),
+  shStatus: () => StubHub.status(),
+  shSync: () => StubHub.sync(),
+  shTurnOff: () => StubHub.turnOff(),
+  /* section names (bg/names.js): map one on an event { eventKey, market,
+   * label, codes, how, only }, delete one { id }, and an event's names as its
+   * venue's sections { eventKey, sections } */
+  mapName: msg => me().then(m => Names.map(m, msg)),
+  dropName: msg => me().then(m => Names.drop(m, msg.id)),
+  useAsVenueSections: msg => me().then(m => Names.useAsVenueSections(m, msg.eventKey, msg.sections, m.meId)),
   /* null when signed out: "Supabase has none" would make the drawer drop its copies */
-  vgScans: msg => me().then(m => (m.meId ? Remote.listVgScans(msg.vgEventId) : null)),
+  vgScans: msg => me().then(m => (m.meId ? Remote.listVgScans(msg.vgEventId, msg.market) : null)),
   /* the rows of the saved scans picked to compare (the list comes without them) */
   vgScanRows: msg => me().then(m => (m.meId ? Remote.vgScanRows(msg.ids) : null)),
   /* only the event's newest stored scan: { id, vgEventId } -> { answer, list } */
-  deleteVgScan: msg => me().then(() => Remote.deleteVgScan(msg.id, msg.vgEventId)),
+  deleteVgScan: msg => me().then(() => Remote.deleteVgScan(msg.id, msg.vgEventId, msg.market)),
   saveSales: msg => me().then(m => saveSales(msg.items, m.meId)),
   setSalesBuy: msg => me().then(m => setSalesBuy(msg.ids, msg.price, msg.currency, m.meId)),
   /* a "just sold" toast read on a sell page: saved, and it counts as that event's turn of the scan */

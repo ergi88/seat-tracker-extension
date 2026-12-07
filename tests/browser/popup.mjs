@@ -110,8 +110,11 @@ const STUB = `(() => {
     hand.features = featuresOf(hand, { key: hand.key, site: null, status: 'scheduled', links: hand.links, extra: {} });
     hand.yours = hand.features.any;
     const stale = (ticks['ev:e1'] || {}).vgStale
-      ? [{ eventKey: 'ev:e1', num: 2, vgEventId: '159000001', at: 0, by: '', url: 'https://www.viagogo.com/E-159000001',
-          text: '[2] Albania vs Serbia · viagogo E-159000001 · never stored' }] : [];
+      ? [{ eventKey: 'ev:e1', num: 2, market: 'viagogo', vgEventId: '159000001', at: 0, by: '', url: 'https://www.viagogo.com/E-159000001',
+          text: '[2] Albania vs Serbia · viagogo E-159000001 · never stored' },
+        /* docs/plans/stubhub.md phase 5: a StubHub link too */
+        { eventKey: 'ev:e1', num: 2, market: 'stubhub', vgEventId: '107524102', at: 0, by: '', url: 'https://www.stubhub.ie/x/event/107524102/',
+          text: '[2] Albania vs Serbia · StubHub 107524102 · never stored' }] : [];
     return {
       stale, sweepLoad: { events: 1, perHour: { 'ebileta-ks': 4 }, text: 'The team sweeps 1 event: about 4 eBileta Kosovo requests an hour.' },
       now: Date.now(),
@@ -462,6 +465,8 @@ const READ = `window.__t = {
     const staleCard = await t.eval(`(() => { const c = document.querySelector('#events .stale-card'); return c ? { text: c.innerText.replace(/\\s+/g, ' '), first: c === document.querySelector('#events').querySelector('.stale-card, .event'), buttons: [...c.querySelectorAll('button')].map(b => b.textContent) } : null; })()`);
     expect(!!staleCard && /Not scanned lately/i.test(staleCard.text) && /\[2\] Albania vs Serbia · viagogo E-159000001 · never stored/.test(staleCard.text)
       && staleCard.buttons.includes('Open on viagogo ↗') && staleCard.first, 'Not scanned lately sits on top of Events, one row per ticked viagogo event', staleCard);
+    expect(!!staleCard && /StubHub 107524102 · never stored/.test(staleCard.text) && staleCard.buttons.filter(b => /^Open on/.test(b)).join('|') === 'Open on viagogo ↗|Open on StubHub ↗',
+      'phase 5: a StubHub row too, with Open on StubHub', staleCard && staleCard.buttons);
     await t.eval(`[...document.querySelectorAll('#events .stale-card button')].find(b => b.textContent === 'Open on viagogo ↗').click()`);
     const openedVg = await until(() => t.eval(`window.__opened.concat(window.__updated).includes('https://www.viagogo.com/E-159000001')`), 2000);
     expect(!!openedVg, 'Open on viagogo opens the event page, where the drawer scans it');
@@ -480,7 +485,7 @@ const READ = `window.__t = {
           notes: r.querySelector('.ff-notes') ? r.querySelector('.ff-notes').innerText.replace(/\\s+/g, ' ').trim() : '' })) }; })()`;
     const siteForm = await until(() => t.eval(formOf('#events .event:not(.hand)')), 2000);
     const rowOf = (form, label) => form && form.rows.find(r => r.label === label);
-    expect(!!siteForm && siteForm.rows.length === 8 && siteForm.groups.join('|') === 'Seats on the ticket site|viagogo market',
+    expect(!!siteForm && siteForm.rows.length === 8 && siteForm.groups.join('|') === 'Seats on the ticket site|Marketplace',
       'Features… opens the 8 boxes, in their two groups', siteForm);
     const seatsRow = rowOf(siteForm, 'Watch seats');
     expect(!!seatsRow && !seatsRow.on && !seatsRow.disabled && /also on for Ana/.test(seatsRow.notes) && /The team sweeps 1 event: about 4 eBileta Kosovo requests an hour\./.test(seatsRow.notes),
@@ -908,6 +913,29 @@ const READ = `window.__t = {
     await t.eval(`(() => { document.getElementById('vital').scrollIntoView(); return true; })()`);
     await sleep(200);
     console.log('  screenshot:', await t.shot('popup-shared.png'));
+    expect(t.errors.length === 0, 'nothing thrown', t.errors);
+
+    /* the platform filter (docs/plans/stubhub.md phase 3): once a StubHub listing is there */
+    console.log('\n== viagogo and StubHub listings');
+    await t.eval(`(() => {
+      const base2 = window.__state;
+      window.__state = () => { const st = base2();
+        st.listings.push(Object.assign({}, st.listings[0], { id: 'sh:5551', market: 'stubhub', section: 'E105', code: 'E105', shared: null, part: null, forTag: '', sales: [], reservations: [] }));
+        return st; };
+      document.getElementById('muteBtn').click();
+      return true; })()`);
+    await t.eval(`(() => { [...document.querySelectorAll('#muteMenu button')].find(b => b.textContent === '30 min').click(); return true; })()`);
+    const plats = await until(() => t.eval(`(() => { const b = [...document.querySelectorAll('#listings .plat-chips button')].map(n => n.textContent); return b.length ? b : null; })()`), 3000);
+    expect(!!plats && plats.join() === 'All 6,viagogo 5,StubHub 1', 'All / viagogo / StubHub, with their counts', plats);
+    const shPill = await t.eval(`(() => { const p = document.querySelector('#listings .pill.market-sh'); return p ? p.textContent : null; })()`);
+    expect(shPill === 'SH', 'a StubHub listing carries the SH chip', shPill);
+    await t.eval('window.__t.press("#listings .plat-chips button", "StubHub 1")');
+    await sleep(150);
+    const shCards = await t.eval('window.__t.cards()');
+    expect(shCards.length === 1 && /SH E105/.test(shCards[0]), 'StubHub: only its listing', shCards);
+    await t.eval('window.__t.press("#listings .plat-chips button", "All 6")');
+    await sleep(150);
+    expect((await t.eval('window.__t.cards()')).length === 6, 'All brings every listing back');
     expect(t.errors.length === 0, 'nothing thrown', t.errors);
 
     console.log(failures ? `\n✗ ${failures} check(s) failed · ${Math.round((Date.now() - t0) / 1000)} s`

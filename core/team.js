@@ -1,8 +1,12 @@
 /* ------------------------------------------------------------------
  * Seat Tracker - what the team lists, section by section
  *
- * Pure functions over the team's viagogo prices (every member's sell price
- * per section, never their payout) and the rows read on a viagogo event page.
+ * Pure functions over the team's prices (every member's sell price per
+ * section, never their payout) and the rows read on a viagogo event page.
+ * Since docs/plans/stubhub.md phase 4 (H8, F8) the team's StubHub listings
+ * read on My listings are in them too, each with its market: where.market
+ * keeps one platform's (a page's rows are only ever that platform's), and
+ * priceText says StubHub on theirs.
  *
  * viagogo shows every viewer its own "display" price, so a teammate's row on
  * the page cannot be found by its price. It is found by what does carry over:
@@ -24,8 +28,10 @@
   const norm = s => String(s == null ? '' : s).trim().toUpperCase().replace(/^SECTION\s+/, '');
 
   /* Teammates' listings in one section of one event, cheapest first.
-   * where = { eventKey, section, sectorId? }. Without an event key nothing
-   * matches: the same section name exists in every stadium. */
+   * where = { eventKey, section, sectorId?, market? }. Without an event key
+   * nothing matches: the same section name exists in every stadium. With a
+   * market, only that platform's listings. */
+  const marketOf = t => (t && (t.market === 'stubhub' || /^sh:/i.test(String(t.listingId || t.id || ''))) ? 'stubhub' : 'viagogo');
   function teamAt(state, where, now) {
     const w = where || {};
     if (!w.eventKey) return [];
@@ -34,6 +40,7 @@
       .filter(t => {
         if (!ACTIVE.test(t.status || 'active')) return false;
         if (t.eventKey !== w.eventKey) return false;
+        if (w.market && marketOf(t) !== w.market) return false;
         if (w.sectorId && t.sectorId) return String(t.sectorId) === String(w.sectorId);
         return !!norm(w.section) && norm(t.section) === norm(w.section);
       })
@@ -111,13 +118,13 @@
     };
   }
 
-  /* "Ana Krasniqi $22 · Ben $25" — full names, as the team knows each other */
+  /* "Ana Krasniqi $22 · Ben $25 (StubHub)" — full names, as the team knows each other */
   function priceText(team, money) {
     const fmt = money || (t => `${t.currency || ''}${t.price}`);
-    return (team || []).map(t => `${t.owner} ${fmt(t)}${t.stale ? ' (old)' : ''}`).join(' · ');
+    return (team || []).map(t => `${t.owner} ${fmt(t)}${marketOf(t) === 'stubhub' ? ' (StubHub)' : ''}${t.stale ? ' (old)' : ''}`).join(' · ');
   }
 
-  SK.team = { ACTIVE, FRESH_MS, norm, teamAt, whoIsHere, score, conflicts, priceText };
+  SK.team = { ACTIVE, FRESH_MS, norm, marketOf, teamAt, whoIsHere, score, conflicts, priceText };
 
   if (typeof module === 'object' && module.exports) module.exports = SK;
 })(globalThis);

@@ -65,6 +65,7 @@ and Posttick: client requests, blocks of adjacent seats, desktop and phone alert
 | `alarms` | Syncs with the team's database every 30 seconds and re-checks tracked events on a schedule the user sets. |
 | `notifications` | Desktop alerts when a client request can or can no longer be filled, and the double-sale alarm. |
 | `offscreen` | Plays the double-sale alarm sound (a service worker cannot play audio). Reason: AUDIO_PLAYBACK. |
+| `scripting` | Registers the StubHub panels (the event-page drawer, and the sidebar on the user's own My listings and My sales pages) only after the user turns StubHub on and Chrome grants the optional stubhub.ie permission; they are unregistered when they turn it off. |
 
 **Host permission justification** (the dashboard has one box for all of them):
 
@@ -75,7 +76,10 @@ and Posttick: client requests, blocks of adjacent seats, desktop and phone alert
 > sales, and public event listings for price comparison). It also connects to
 > mqnukcyvjvifvgunhtpf.supabase.co (the team's own database and sign-in), ntfy.sh (phone notifications
 > and phone commands) and open.er-api.com (daily exchange rates, to show prices in lek). It runs on no
-> other site.
+> other site. Optional, asked only when the user presses "Turn on StubHub": *.stubhub.ie (public event
+> listings, read from the page the user has open, for price comparison; and the user's own listings and
+> sales, read from StubHub's own lists while the user has their My listings or My sales page open and
+> is signed in, buyer details dropped inside the page and never stored).
 
 **Remote code:** No. Every script is in the package; the extension only exchanges data (JSON) with the
 services above.

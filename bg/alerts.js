@@ -22,8 +22,10 @@
  *
  * Features per event (core/features.js): Sectors on sale goes only to the
  * people who ticked it; Scan failing to request holders and whoever ticked
- * it; the daily summary gets a line per ticked event. lastSale(), market()
- * and staleViagogo() are the viagogo boxes' pushes.
+ * it; the daily summary gets a line per ticked event, and a market line
+ * (viagogo's and StubHub's newest stored scan) per event that links one.
+ * lastSale() (viagogo's), market() and staleViagogo() (both platforms since
+ * docs/plans/stubhub.md phase 5) are the Marketplace boxes' pushes.
  * ------------------------------------------------------------------ */
 'use strict';
 
@@ -236,11 +238,17 @@ const Alerts = (() => {
       .filter(k => m.events[k] && (!onlyKeys || onlyKeys.includes(k)))
       .sort(byEventNumber(m));
     if (!keys.length && onlyKeys) return;
+    /* each event's marketplaces: when the team last stored a scan of them
+     * (docs/plans/stubhub.md I5); none when the database cannot be asked */
+    const latest = await Remote.latestMarketScans(keys.map(k => m.events[k])).catch(() => null);
+    const marketOf = k => (latest ? SK.features.marketLine(m.events[k], latest) : '');
     const blockOf = k => {
       const reqs = openRequests(m, k, userId);
-      if (!reqs.length) return SK.features.summaryLine(m.events[k], m.scanMeta[k]);
+      const mk = marketOf(k);
+      if (!reqs.length) return [SK.features.summaryLine(m.events[k], m.scanMeta[k]), mk].filter(Boolean).join('\n');
       const head = [eventName(m, k)];
       if (featured.has(k)) head.push(SK.features.summaryLine(m.events[k], m.scanMeta[k], true));
+      if (mk) head.push(mk);
       return [...head, ...reqs.map(r => alertLine(m, r))].join('\n');
     };
     const message = keys.map(blockOf).join('\n\n') || 'No open requests.';
@@ -497,10 +505,14 @@ const Alerts = (() => {
   /* ---------------- the viagogo boxes (Features) ----------------------- */
 
   /* a viagogo event's page: the event's own link when it has one */
-  const vgPageOf = (ev, vgEventId) => {
-    const link = ((ev && ev.links) || []).find(l => l && l.market === 'viagogo' && String(l.id) === String(vgEventId));
-    return SK.events.linkUrl(link || { market: 'viagogo', id: String(vgEventId) });
+  /* the event's page on a platform (StubHub's from its link, which keeps the
+   * page's address; docs/plans/stubhub.md phase 5) */
+  const vgPageOf = (ev, vgEventId, market) => {
+    const mk = market === 'stubhub' ? 'stubhub' : 'viagogo';
+    const link = ((ev && ev.links) || []).find(l => l && l.market === mk && String(l.id) === String(vgEventId));
+    return SK.events.linkUrl(link || { market: mk, id: String(vgEventId) });
   };
+  const openOn = market => `Open on ${SK.features.platformOf(market)}`;
 
   /* A new last sale (bg/events.js saveLastSale): a push to each person whose
    * Last sale runs on its event, once per sale and person whichever PC
@@ -529,37 +541,45 @@ const Alerts = (() => {
   /* A scan this PC just stored (background.js saveVgScan): the Estimated
    * sales and Cheapest moved pushes, each by the person's own number. No
    * claim: only the PC that stored a scan gets here.
-   * scan: { signedIn, userId, currency, summary, eventId }; prev: the stored
-   * scan its delta was taken against ({ signedIn, userId, currency }) or null */
+   * scan: { market, signedIn, userId, currency, summary, eventId }; prev: the
+   * stored scan its delta was taken against ({ market, signedIn, userId,
+   * currency }) or null. A StubHub scan (phase 5, I2): "removed", never sold,
+   * by the same number; Cheapest moved against any StubHub scan in the same
+   * currency. */
   async function market(key, scan, prev) {
     const m = await model();
     const ev = m.events[key];
     if (!ev || !scan || !scan.summary || !scan.summary.delta) return { sent: 0 };
     const F = SK.features;
     const ctx = featureCtx(m);
-    const click = vgPageOf(ev, scan.eventId);
+    const mk = scan.market === 'stubhub' ? 'stubhub' : 'viagogo';
+    const click = vgPageOf(ev, scan.eventId, mk);
+    const clickLabel = openOn(mk);
     let sent = 0;
     for (const userId of F.running(m.features || {}, ev, 'vgSales', ctx)) {
       const n = (F.rowOf(m.features, userId, ev.key) || F.normalize({})).numbers;
       const moves = F.marketMoves(scan, prev, n);
       if (!(moves.sold >= n.vgSalesMin)) continue;
-      await Notify.send('vgSales', { userId, eventKey: ev.key, title: `~${moves.sold} tickets gone on viagogo`, message: F.salesText(ev, moves), click, clickLabel: 'Open on viagogo', noScan: true });
+      const title = mk === 'stubhub' ? `${moves.sold} tickets removed on StubHub` : `~${moves.sold} tickets gone on viagogo`;
+      await Notify.send('vgSales', { userId, eventKey: ev.key, title, message: F.salesText(ev, moves), click, clickLabel, noScan: true });
       sent += 1;
     }
     for (const userId of F.running(m.features || {}, ev, 'vgPrice', ctx)) {
       const n = (F.rowOf(m.features, userId, ev.key) || F.normalize({})).numbers;
       const moves = F.marketMoves(scan, prev, n);
       if (!moves.moved.length) continue;
-      await Notify.send('vgPrice', { userId, eventKey: ev.key, title: `Cheapest moved · ${moves.moved.slice(0, 3).map(x => x.label).join(', ')}`, message: F.priceText(ev, moves), click, clickLabel: 'Open on viagogo', noScan: true });
+      const title = `Cheapest moved${mk === 'stubhub' ? ' on StubHub' : ''} · ${moves.moved.slice(0, 3).map(x => x.label).join(', ')}`;
+      await Notify.send('vgPrice', { userId, eventKey: ev.key, title, message: F.priceText(ev, moves), click, clickLabel, noScan: true });
       sent += 1;
     }
     return { sent };
   }
 
   /* Every 10 minutes (background.js doTick): the newest stored scan of each
-   * viagogo event someone's Scan reminder runs on, kept in meta.vgLatest for
-   * "Not scanned lately", and one push per person when one turns stale: once
-   * per stale stretch (once:stale:<user>:<vg id>:<newest stored at, 0 = none>),
+   * viagogo and StubHub event someone's Scan reminder runs on (phase 5, I3),
+   * kept in meta.vgLatest for "Not scanned lately" (keyed by
+   * SK.features.latestKey), and one push per person when one turns stale: once
+   * per stale stretch (once:stale:<user>:<latestKey>:<newest stored at, 0 = none>),
    * whichever PC claims it. This PC remembers what it claimed, so it asks
    * the database about each only once. */
   const FEATURE_SENT_KEEP = 60 * 24 * 3600000;
@@ -570,8 +590,7 @@ const Alerts = (() => {
     const now = Date.now();
     const ctx = featureCtx(m, now);
     const watched = Object.values(m.events).map(ev => ({ ev, users: F.running(m.features || {}, ev, 'vgStale', ctx) })).filter(x => x.users.length);
-    const ids = [...new Set(watched.flatMap(x => F.vgIds(x.ev)))];
-    const latest = ids.length ? await Remote.latestVgScans(ids) : {};
+    const latest = watched.length ? await Remote.latestMarketScans(watched.map(x => x.ev)) : {};
     await setMeta({ vgLatest: { at: now, list: latest } });
     const { featureAlertsSent } = await readLocal(['featureAlertsSent']);
     const known = Object.assign({}, featureAlertsSent);
@@ -580,7 +599,7 @@ const Alerts = (() => {
     outer: for (const { ev, users } of watched) {
       for (const row of F.staleOf(ev, latest, now)) {
         for (const userId of users) {
-          const id = `once:stale:${userId}:${row.vgEventId}:${row.at || 0}`;
+          const id = `once:stale:${userId}:${F.latestKey(row.market, row.vgEventId)}:${row.at || 0}`;
           if (known[id]) continue;
           let won;
           try { won = await Remote.markHandled(id, userId); } catch (e) { break outer; }   // unreachable: the rest next time
@@ -588,8 +607,8 @@ const Alerts = (() => {
           if (!won) continue;
           await Notify.send('vgStale', {
             userId, eventKey: ev.key, title: 'Not scanned lately',
-            message: F.staleText(ev, row.vgEventId, row.at, now),
-            click: vgPageOf(ev, row.vgEventId), clickLabel: 'Open on viagogo', noScan: true
+            message: F.staleText(ev, row.vgEventId, row.at, now, row.market),
+            click: vgPageOf(ev, row.vgEventId, row.market), clickLabel: openOn(row.market), noScan: true
           });
           sent += 1;
         }

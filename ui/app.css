@@ -403,6 +403,13 @@
 .sk-app .team-one span { font-variant-numeric: tabular-nums; }
 .sk-app .team-one .m { color: var(--muted); font-size: 10.5px; }
 .sk-app .team-one.stale { background: var(--soft); color: var(--muted); }
+/* a teammate's StubHub listing (docs/plans/stubhub.md phase 4, F8) */
+.sk-app .team-one .m.sh { font-weight: 700; letter-spacing: .02em; }
+/* StubHub My listings / My sales (content/sites/stubhub.js) */
+.sk-app li.sh-ev { font-weight: 650; margin: 8px 0 2px; }
+.sk-app li.sh-row { padding: 3px 0; border-bottom: 1px solid var(--line); font-size: 12px; }
+.sk-app li.sh-row small { color: var(--muted); }
+.sk-app .sh-unseen { border-left: 3px solid var(--low); padding-left: 6px; }
 
 .sk-app .msg-box { display: grid; gap: 6px; }
 .sk-app .msg-who { display: flex; flex-wrap: wrap; gap: 8px 14px; }

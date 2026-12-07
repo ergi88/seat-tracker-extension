@@ -185,3 +185,46 @@ test('viewOf: one person\'s checklist, with who else has each box on', () => {
   assert.equal(v.any, true);
   assert.equal(F.viewOf({}, ev({ site: null }), A, { now: NOW }, null).mine.seats.state, 'cannot');
 });
+
+/* ---------------- docs/plans/stubhub.md phase 5: Marketplace boxes ---------------- */
+
+const SH = { market: 'stubhub', id: '107524102' };
+
+test('phase 5: the Marketplace boxes need a viagogo or a StubHub link; Last sale stays viagogo\'s', () => {
+  const s = (key, c) => F.stateOf(key, ctx(c));
+  const shOnly = ev({ links: [SH] });
+  assert.equal(F.GROUPS.find(g => g.key === 'viagogo').label, 'Marketplace');
+  for (const k of ['vgStale', 'vgSales', 'vgPrice']) {
+    assert.equal(s(k, { ev: shOnly }).state, 'running', `${k} on a StubHub link alone`);
+    assert.deepEqual(s(k, { ev: ev({ links: [] }) }), { state: 'cannot', text: 'needs a viagogo or StubHub link', fix: 'addViagogo' });
+  }
+  assert.deepEqual(s('lastSale', { ev: shOnly }), { state: 'cannot', text: 'needs a viagogo link', fix: 'addViagogo' });
+  assert.deepEqual(F.marketIds(ev({ links: [SH, { market: 'viagogo', id: '161613600' }] })), [{ market: 'viagogo', id: '161613600' }, { market: 'stubhub', id: '107524102' }]);
+});
+
+test('phase 5: Not scanned lately covers StubHub links, keyed apart; its texts name StubHub', () => {
+  const e = ev({ links: [{ market: 'viagogo', id: '161613600' }, SH] });
+  const latest = { 161613600: { at: NOW - H, by: 'PC 1' }, [F.latestKey('stubhub', '107524102')]: { at: NOW - 4 * H, by: 'PC 2' } };
+  assert.equal(F.latestKey('stubhub', '107524102'), 'sh-107524102');
+  assert.deepEqual(F.staleOf(e, latest, NOW), [{ market: 'stubhub', vgEventId: '107524102', at: NOW - 4 * H, by: 'PC 2' }]);
+  assert.deepEqual(F.staleOf(e, { 107524102: { at: NOW } }, NOW).map(r => r.market), ['viagogo', 'stubhub'], 'viagogo\'s scan of the same number is not StubHub\'s');
+  assert.equal(F.staleText(e, '107524102', NOW - 4 * H, NOW, 'stubhub'), '[12] Albania vs Serbia · StubHub not scanned for 4 h · open it to scan');
+  assert.equal(F.staleRowText(e, { market: 'stubhub', vgEventId: '107524102', at: 0 }, NOW), '[12] Albania vs Serbia · StubHub 107524102 · never stored');
+  assert.equal(F.marketLine(e, latest, NOW), 'market: viagogo scanned 1 h ago · StubHub scanned 4 h ago');
+  assert.equal(F.marketLine(e, {}, NOW), 'market: viagogo not stored · StubHub not stored');
+  assert.equal(F.marketLine(ev({ links: [] }), latest, NOW), '');
+});
+
+test('phase 5: StubHub moves: "removed", and Cheapest moved against any StubHub scan in the same currency', () => {
+  const e = ev();
+  const scan = { market: 'stubhub', signedIn: true, userId: A, currency: 'USD',
+    summary: { sections: { 7: { label: 'Section 107' } }, delta: { from: NOW - H, gone: { tickets: 4, value: 900 }, less: { tickets: 2, value: 1 }, sections: { 7: { min: [200, 150] } } } } };
+  const moves = F.marketMoves(scan, { market: 'stubhub', signedIn: false, currency: 'USD' }, { vgPricePct: 10 });
+  assert.deepEqual([moves.market, moves.sold, moves.moved.map(x => x.pct)], ['stubhub', 6, [-25]]);
+  assert.match(F.salesText(e, moves), /^\[12\] Albania vs Serbia · StubHub · 6 tickets removed since \S.*$/);
+  assert.doesNotMatch(F.salesText(e, moves), /≈|~/, 'never an estimate of sales');
+  assert.equal(F.priceText(e, moves), '[12] Albania vs Serbia · StubHub · cheapest moved: Section 107 $200.00 → $150.00 (−25%)');
+  assert.deepEqual(F.marketMoves(scan, { market: 'stubhub', currency: 'EUR' }, {}).moved, [], 'another currency');
+  assert.deepEqual(F.marketMoves(scan, { market: 'viagogo', signedIn: true, userId: A, currency: 'USD' }, {}).moved, [], 'never against viagogo\'s');
+  assert.equal(F.sameViewer({ signedIn: true, userId: A, currency: 'USD' }, { signedIn: false, currency: 'USD' }), false, 'viagogo: as before');
+});

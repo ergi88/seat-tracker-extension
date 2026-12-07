@@ -125,3 +125,12 @@ test('price colors: dearest first, the same for the same price', () => {
   assert.notEqual(t.colorOf(3500), t.colorOf(2500));
   assert.equal(t.colorOf(1), F.NO_PRICE);
 });
+
+test('the team\'s section names list comes after this PC\'s pick and before any rule (stubhub plan D10)', () => {
+  const face = F.fromPreview(preview);
+  /* "A" alone would not match A TRIBINE by itself; the list says it is */
+  assert.deepEqual(F.match(face, 'Tribune A', {}, ['a tribine']), { code: 'A TRIBINE', codes: ['A TRIBINE'], how: 'listed' });
+  assert.deepEqual(F.match(face, 'Upper', {}, ['A TRIBINE', 'B TRIBINE']).codes, ['A TRIBINE', 'B TRIBINE'], 'a tribune: several');
+  assert.equal(F.match(face, 'Tribune A', { TRIBUNEA: 'B TRIBINE' }, ['A TRIBINE']).how, 'picked', 'this PC\'s own pick still wins');
+  assert.equal(F.match(face, 'B TRIBINE', {}, ['NOT HERE']).how, 'matched', 'codes the face read lacks: the rules decide');
+});
