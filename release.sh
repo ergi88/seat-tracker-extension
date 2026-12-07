@@ -10,7 +10,8 @@
 #
 # Before zipping it checks the package: every file the extension names
 # (manifest.json, the service worker's importScripts, the pages' scripts and
-# styles, chrome.runtime.getURL) is in it, the description fits the Store's
+# styles, chrome.runtime.getURL, the scripts the worker registers for
+# StubHub) is in it, the description fits the Store's
 # 132 characters, and no email address or secret key slipped in. It lists
 # any shipped file nothing names, so dead files don't ship unnoticed.
 #
@@ -96,6 +97,14 @@ for (const f of files) {
     for (const x of s.matchAll(/getURL\(\s*['"`]([^'"`$]+)['"`]/g)) name(x[1], f);
     for (const x of s.matchAll(/\b(?:path|url):\s*['"`]([\w\/.-]+\.(?:html|css|js|png))/g)) name(x[1], f);
   }
+}
+/* scripts the worker registers itself (chrome.scripting.registerContentScripts,
+   e.g. bg/stubhub.js's lists for the optional StubHub host) */
+for (const f of files) {
+  if (!f.endsWith('.js')) continue;
+  const s = text(f);
+  if (!/registerContentScripts\(/.test(s)) continue;
+  for (const x of s.matchAll(/['"`]((?:core|sites|content|ui)\/[\w\/.-]+\.(?:js|css))['"`]/g)) name(x[1], f);
 }
 
 for (const [f, from] of named) if (!files.includes(f)) problems.push(`${f} is named in ${from} but is not in the package`);

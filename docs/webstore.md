@@ -31,6 +31,8 @@ and Posttick: client requests, blocks of adjacent seats, desktop and phone alert
 > • Finds blocks of adjacent seats and shows them on the site's own map.
 > • Reads your own viagogo listings and sales to show profit per sale, warns before the same ticket is
 > sold twice, and compares prices on viagogo event pages.
+> • Optional, off until you turn it on (Chrome asks first): the same on StubHub (stubhub.ie) event
+> pages and your own StubHub listings and sales.
 > • Shares scans across the team: one computer scans, everyone's requests are checked from that scan.
 > • Desktop notifications, plus phone notifications through ntfy.
 >

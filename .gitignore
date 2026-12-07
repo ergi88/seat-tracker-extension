@@ -4,6 +4,8 @@ supabase/team.sql
 *.zip
 .DS_Store
 node_modules/
+# an unpacked copy of the extension (the Store install replaces it)
+/seat-tracker/
 # local tool state, never part of the extension
 .omc/
 graphify-out/20*/
