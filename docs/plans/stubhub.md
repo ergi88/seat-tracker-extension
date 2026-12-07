@@ -133,7 +133,7 @@ in the user's own browser, from the page, as on viagogo.
 | J4 | Sales map / Sold | viagogo only |
 | K1 | Scan tables | The same tables gain a `market` column (viagogo by default) |
 | K2 | Storage | Accepted |
-| K3 | Require | Each phase is required once live |
+| K3 | Require | **7.16.0** is required once live (changed 2026-12-08; first answer: each phase required on its own) |
 | L1 | Read-only | Never log in, buy, list, edit or delete on StubHub; only "Show more"; nothing in the background |
 | L2 | Own reads | From StubHub's own list on the page, with your login, only when you are there |
 | L3 | Fixtures | Scrubbed copies in the public repo |

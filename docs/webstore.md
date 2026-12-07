@@ -75,14 +75,15 @@ and Posttick: client requests, blocks of adjacent seats, desktop and phone alert
 > charts they use), www.viagogo.com, sell.viagogo.com and my.viagogo.com (the user's own listings and
 > sales, and public event listings for price comparison). It also connects to
 > mqnukcyvjvifvgunhtpf.supabase.co (the team's own database and sign-in), ntfy.sh (phone notifications
-> and phone commands) and open.er-api.com (daily exchange rates, to show prices in lek). It runs on no
-> other site. Optional, asked only when the user presses "Turn on StubHub": *.stubhub.ie (public event
-> listings, read from the page the user has open, for price comparison; and the user's own listings and
-> sales, read from StubHub's own lists while the user has their My listings or My sales page open and
-> is signed in, buyer details dropped inside the page and never stored).
+> and phone commands) and iliria98.com (an exchange office's public page of exchange rates, read every
+> 12 hours to show prices in lek). It runs on no other site. Optional, asked only when the user presses
+> "Turn on StubHub": *.stubhub.ie (public event listings, read from the page the user has open, for price
+> comparison; and the user's own listings and sales, read from StubHub's own lists while the user has
+> their My listings or My sales page open and is signed in, buyer details dropped inside the page and
+> never stored).
 
-**Remote code:** No. Every script is in the package; the extension only exchanges data (JSON) with the
-services above.
+**Remote code:** No. Every script is in the package; the extension only exchanges data with the
+services above: JSON, and iliria98.com's public rates page, read as text for its numbers.
 
 **Data usage** (tick these):
 

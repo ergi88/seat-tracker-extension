@@ -188,6 +188,18 @@ const STUB = `(() => {
           const data = code ? { sectorId: extra[extra.length - 1].id, code, how: 'twin', price: Number(msg.amount) > 0 ? { amount: Number(msg.amount), currency: msg.currency } : null } : { amount: msg.amount, currency: msg.currency };
           return setTimeout(() => cb({ ok: true, data }), 10);
         }
+        /* Passed / Undo passed (bg/events.js setStagePin): the pin the next state shows */
+        if (msg.type === 'setStagePin') {
+          (window.__pins = window.__pins || []).push(JSON.parse(JSON.stringify(msg)));
+          /* your listing 13981313702 is on this viagogo event: the team sees it Listed */
+          if (msg.passed) localStorage.setItem('__pin', 'listed'); else localStorage.removeItem('__pin');
+          return setTimeout(() => cb({ ok: true, data: { stagePin: msg.passed ? 'passed' : null, pinnedOver: msg.passed ? 'listed' : null } }), 10);
+        }
+        /* the prices panel's Save for team (bg/events.js savePricesForTeam): recorded, nothing stored */
+        if (msg.type === 'savePricesForTeam') {
+          (window.__teamPrices = window.__teamPrices || []).push(JSON.parse(JSON.stringify(msg)));
+          return setTimeout(() => cb({ ok: true, data: { eventKey: msg.eventKey || 'ev:new', created: !msg.eventKey, added: [], saved: msg.prices.length, unmatched: [] } }), 10);
+        }
         /* phase 2: New event / Edit event from the drawer (plan 2.7) */
         if (msg.type === 'updateEventInfo' || msg.type === 'createEvent') {
           (window.__evSent = window.__evSent || []).push(JSON.parse(JSON.stringify(msg)));
@@ -309,7 +321,12 @@ const STUB = `(() => {
               /* scanning and storing by themselves: off for the checks that press the buttons, on in their own section */
               vgAutoScan: !!localStorage.getItem('__auto') }),
             venues: [{ id: 'air-albania', name: 'Air Albania Stadium', city: 'Tirana', country: 'AL', tz: 'Europe/Tirane', kind: 'stadium', aliases: ['Air Albania'], sections: [] }],
-            sites: [], events: [ev, { key: 'posttick:maxamini2027/show', num: 2, site: 'posttick', siteId: 'maxamini2027/show', title: 'Max Amini', date: '27.11.2026', archived: false, sectors: [], cats: {} }], requests: [], scans: {}, catalog: [], devices: [], snoozeUntil: 0, meta: {},
+            sites: [], events: [ev, { key: 'posttick:maxamini2027/show', num: 2, site: 'posttick', siteId: 'maxamini2027/show', title: 'Max Amini', date: '27.11.2026', archived: false, sectors: [], cats: {} }]
+              /* __hand: a hand-made event this page is linked to, with its Passed pin (__pin: what it was set over) */
+              .concat(localStorage.getItem('__hand') ? [{ key: 'ev:e7', num: 7, site: null, hasSite: false, siteLabel: 'Football', title: 'Albania vs Belarus', date: '', archived: false,
+                sectors: [], cats: {}, kind: 'football', status: 'scheduled', links: [{ market: 'viagogo', id: '161613516', url: 'https://www.viagogo.com' + location.pathname }],
+                stagePin: localStorage.getItem('__pin') ? 'passed' : null, pinnedOver: localStorage.getItem('__pin') || null }] : []),
+            requests: [], scans: {}, catalog: [], devices: [], snoozeUntil: 0, meta: {},
             team: [{ userId: 'me', name: 'Sam Rivers', me: true }, { userId: 'u2', name: 'Ana Krasniqi', me: false }],
             teamPrices: [
               /* Ana's listing is the page's 900040 */
@@ -317,9 +334,9 @@ const STUB = `(() => {
               { listingId: 'a2', userId: 'u2', owner: 'Ana Krasniqi', eventKey: ev.key, sectorId: null, section: 'S202', row: '', price: 92, currency: 'USD', tickets: 6, status: 'active', seenAt: Date.now() },
               { listingId: 'a3', userId: 'u2', owner: 'Ana Krasniqi', eventKey: ev.key, sectorId: null, section: 'E106', row: '', price: 95, currency: 'USD', tickets: 6, status: 'active', seenAt: Date.now() }
             ],
-            listings: [{ id: '13981313702', vgEventId: '161613516', eventKey: ev.key, money },
+            listings: [{ id: '13981313702', userId: 'me', vgEventId: '161613516', eventKey: ev.key, money },
               /* N102's listing: its request is Bought, so it counts as instant whatever viagogo says */
-              { id: '14048806484', vgEventId: '161613516', eventKey: ev.key, state: 'bought', reqStatus: 'BOUGHT' }],
+              { id: '14048806484', userId: 'me', vgEventId: '161613516', eventKey: ev.key, state: 'bought', reqStatus: 'BOUGHT' }],
             compares: Object.values(cmp()),
             lastSaleScan: { every: 30, here: true, holder: '', blockedUntil: Number(localStorage.getItem('__blocked') || 0), pausedUntil: 0, events: 0, list: JSON.parse(localStorage.getItem('__lsw') || '[]') },
             /* the "just sold" toasts: by viagogo ID, by tracked event, by name — and one of another event */
@@ -339,7 +356,7 @@ const STUB = `(() => {
 })();`;
 
 const FILES = ['core/util.js', 'core/events.js', 'core/features.js', 'core/rules.js', 'core/registry.js', 'core/settings.js', 'core/profit.js', 'core/help.js',
-  'sites/ebileta.js', 'sites/efinity.js', 'sites/posttick.js', 'core/names.js', 'core/viagogo.js', 'core/market.js', 'core/team.js', 'core/face.js', 'core/lastsales.js', 'ui/components.js',
+  'sites/ebileta.js', 'sites/efinity.js', 'sites/posttick.js', 'core/names.js', 'core/viagogo.js', 'core/market.js', 'core/team.js', 'core/face.js', 'core/score.js', 'core/lastsales.js', 'ui/components.js',
   'ui/lastsalewatch.js', 'content/sites/viagogo-event.js'];
 /* like a content script at document_idle: after the page's own scripts, on every load */
 const INJECT = STUB + '\nwindow.addEventListener("load", function () {\n' + FILES.map(f => fs.readFileSync(path.join(EXT, f), 'utf8')).join('\n;\n') + '\n});';
@@ -461,7 +478,9 @@ const openDrawer = async t => {
   return until(() => t.eval(`!!${D}.querySelector('.dr-body')`), 5000);
 };
 const stored = t => t.eval(`JSON.parse(sessionStorage.getItem('seat-tracker:vg-event:161613516') || 'null')`);
-const tableRows = t => t.eval(`[...${D}.querySelectorAll('.dr-table tr.sec')].map(tr => [...tr.children].map(td => td.textContent.trim()))`);
+const tableRows = t => t.eval(`[...${D}.querySelectorAll('.dr-table tr.sec')].map(tr => [...tr.children].filter(td => !td.classList.contains('dr-sec-score')).map(td => td.textContent.trim()))`);
+/* the listing score's cells, by section */
+const secScores = t => t.eval(`Object.fromEntries([...${D}.querySelectorAll('.dr-table tr.sec')].map(tr => [tr.children[0].querySelector('b').textContent, (tr.querySelector('.dr-sec-score') || {}).textContent]))`);
 
 (async () => {
   const t0 = Date.now();
@@ -537,6 +556,86 @@ const tableRows = t => t.eval(`[...${D}.querySelectorAll('.dr-table tr.sec')].ma
     const labels = await t.eval(`[...${D}.querySelectorAll('.dr-stats .dr-chart text.lab')].map(x => x.textContent)`);
     expect(labels.length === 5, 'the overview graph has a row for each of the 5 sections', labels);
 
+    /* the listing score (docs/plans/listing-score.md): the tracked event's price list is the face value */
+    const scoreLine = await t.eval(`(${D}.querySelector('.dr-score-line') || {}).textContent || ''`);
+    expect(/^Score \d+/.test(scoreLine) && /best E1\d\d|best N102/.test(scoreLine) && /3 of 5 sections priced/.test(scoreLine),
+      'the Listings tab starts with the event\'s score, its best sections and how many are priced', scoreLine);
+    const marginLine = await t.eval(`(${D}.querySelector('.dr-margin-line') || {}).textContent || ''`);
+    expect(marginLine === 'Margin 15% (default) · viagogo cut 10%', 'no team listing in the scan fits (64% and 82% gaps are noise): the default margin, said so', marginLine);
+    const secs = await secScores(t);
+    /* E101: $16 at the 25th percentile sells for $16.94; face 1,045 L is $12.54: x1.35 = 57.6, profit $4.40 −6.6, 18 tickets no war +5.2 */
+    expect(secs.E101 === '56' && secs.S202 === '—' && secs.E210 === '—' && /^\d+/.test(secs.N102) && /^\d+/.test(secs.E106),
+      'each section shows its score: E101 56; S202 and E210 have no price, so none', secs);
+    await t.eval(`(() => { [...${D}.querySelectorAll('.dr-table tr.sec')].find(tr => tr.textContent.startsWith('E101')).click(); return true; })()`);
+    const mults = await until(() => t.eval(`(() => { const d = ${D}.querySelector('.dr-detail'); return d && [...d.querySelectorAll('.dr-list li .dr-mult')].map(x => x.textContent); })()`), 3000);
+    expect(!!mults && mults.length === 3 && mults.every(x => /^x1\.\d$/.test(x)), 'each listing of E101 shows its multiplier', mults);
+    const why = await t.eval(`(() => { const w = ${D}.querySelector('.dr-detail .dr-score-why'); return w && w.innerText.replace(/\\s+/g, ' '); })()`);
+    expect(!!why && /Score 56/.test(why) && /x1\.4/.test(why) && /base 58/.test(why) && /profit −7/.test(why) && /demand 0/.test(why) && /competition \+5/.test(why) && /1,045 L/.test(why),
+      'and how its score is made: the multiplier, its base, each adjustment and the face value', why);
+    await t.eval(`(() => { [...${D}.querySelectorAll('.dr-table tr.sec')].find(tr => tr.textContent.startsWith('E101')).click(); return true; })()`);
+    await until(() => t.eval(`!${D}.querySelector('.dr-detail')`), 3000);
+    await t.eval(`(() => { [...${D}.querySelectorAll('.dr-table tr.sec')].find(tr => tr.textContent.startsWith('S202')).click(); return true; })()`);
+    const noFace = await until(() => t.eval(`(() => { const d = ${D}.querySelector('.dr-detail'); return d && [...d.querySelectorAll('.dr-list li .dr-mult')].map(x => x.textContent); })()`), 3000);
+    expect(!!noFace && noFace.length === 2 && noFace.every(x => x === '—'), 'a section with no face value shows — for its listings', noFace);
+    await t.eval(`(() => { [...${D}.querySelectorAll('.dr-table tr.sec')].find(tr => tr.textContent.startsWith('S202')).click(); return true; })()`);
+    await until(() => t.eval(`!${D}.querySelector('.dr-detail')`), 3000);
+
+    /* the Score filter and the Best score sort */
+    const scoreChip = n => t.eval(`(() => { const b = [...${D}.querySelectorAll('.dr-scorechips button')].find(x => x.textContent === '${n}'); if (!b) return false; b.click(); return true; })()`);
+    const scoreLabels = await t.eval(`(() => { const g = ${D}.querySelector('.dr-scorechips'); return g && [...g.children].map(x => x.textContent); })()`);
+    expect(JSON.stringify(scoreLabels) === '["Score","Any","50+","80+","90+"]', 'Score chips: Any, 50+, 80+, 90+', scoreLabels);
+    await scoreChip('80+');
+    const at80 = await until(async () => { const s = await secScores(t); return Object.keys(s).length && !('E101' in s) ? s : null; }, 3000);
+    expect(!!at80 && Object.values(at80).length > 0 && Object.values(at80).every(v => parseInt(v, 10) >= 80), '80+ leaves only the sections scoring 80 or more: E101 (56) goes', at80);
+    await scoreChip('Any');
+    expect(await until(async () => (await tableRows(t)).length === 5, 3000), 'Any brings every section back, those with no score too');
+    const sortTo = v => t.eval(`(() => { const s = ${D}.querySelector('#sk-vg-sort'); s.value = '${v}'; s.dispatchEvent(new Event('change')); return true; })()`);
+    await sortTo('score');
+    const byScore = await until(async () => { const s = await secScores(t); const v = Object.values(s); return v.length === 5 && v[3] === '—' ? Object.entries(s) : null; }, 3000);
+    const nums = (byScore || []).slice(0, 3).map(([, v]) => parseInt(v, 10));
+    expect(!!byScore && nums.every((n, i) => !i || n <= nums[i - 1]) && byScore[3][1] === '—' && byScore[4][1] === '—',
+      'Sort: best score puts the best section first and the unscored last', byScore);
+    await sortTo('gap');
+    await until(async () => (await tableRows(t)).length === 5, 3000);
+
+    /* the prices panel (docs/plans/listing-score.md 6): Add prices, paste, Use here, Save for team */
+    const ppPriceLine = () => t.eval(`(${D}.querySelector('.dr-score-line') || {}).textContent || ''`);
+    expect(await clickButton(t, /^Add prices$/), 'the score line offers Add prices while sections have no face value');
+    const ppPRows = await until(() => t.eval(`(() => { const p = ${D}.querySelector('.dr-prices-panel'); return p && [...p.querySelectorAll('.dr-prices-row b')].map(x => x.textContent); })()`), 3000);
+    expect(JSON.stringify(ppPRows) === '["E210","S202"]', 'the panel has a row for each section with listings and no face value', ppPRows);
+    expect(await t.eval(`${D}.querySelector('.dr-prices-panel select').value`) === 'ALL', 'in the currency of the event\'s price list');
+    await t.eval(`(() => { const a = ${D}.querySelector('.dr-prices-paste'); a.value = 'S202 4500, E210: 3.000, ZZZ 9, E101 1045'; a.dispatchEvent(new Event('input')); return true; })()`);
+    await clickButton(t, /^Fill$/);
+    const ppFilled = await until(() => t.eval(`(() => { const v = [...${D}.querySelectorAll('.dr-prices-row input')].map(i => i.value); return v.length && v.every(Boolean) ? v : null; })()`), 3000);
+    expect(JSON.stringify(ppFilled) === '["3000","4500"]', 'Fill puts each pasted price in its section\'s box', ppFilled);
+    const ppUnknownLine = await t.eval(`(${D}.querySelector('.dr-prices-unknown') || {}).textContent || ''`);
+    expect(/Not on this page: ZZZ/.test(ppUnknownLine) && /Has a face value already: E101/.test(ppUnknownLine), 'and says which pasted names it did not use, and why', ppUnknownLine);
+    await clickButton(t, /^Use here$/);
+    const ppHere = await until(async () => { const k = await t.eval('window.__kept()'); return (k.ui && k.ui.vgPrices && k.ui.vgPrices['161613516']) || null; }, 3000);
+    expect(!!ppHere && ppHere.currency === 'ALL' && ppHere.prices.S202 === 4500 && ppHere.prices.E210 === 3000 && ppHere.until > Date.now(),
+      'Use here keeps the prices on this PC, for this viagogo event', ppHere);
+    const ppHereScores = await until(async () => { const s = await secScores(t); return /^\d/.test(s.S202 || '') && /^\d/.test(s.E210 || '') ? s : null; }, 3000);
+    expect(!!ppHereScores, 'and the score uses them at once: S202 and E210 are scored', ppHereScores || await secScores(t));
+    expect(/5 of 5 sections priced/.test(await ppPriceLine()), 'every section is priced now', await ppPriceLine());
+    await clickButton(t, /^Save for team$/);
+    const ppPair = await until(() => t.eval(`(() => { const a = ${D}.querySelector('.dr-prices-ask'); return a && a.innerText.replace(/\\s+/g, ' '); })()`), 3000);
+    expect(!!ppPair && /Yes, it's #1 Shqiperi - Bjellorusi/.test(ppPair) && /No, a new event/.test(ppPair), 'the event is only guessed: Save for team asks the pairing question first', ppPair);
+    expect(!(await t.eval('window.__teamPrices || null')), 'and saves nothing before the answer');
+    const ppEvSentBefore = (await t.eval('window.__evSent || []')).length;
+    await clickButton(t, /^Yes, it's #1/);
+    const ppTeamSent = await until(() => t.eval('(window.__teamPrices || [])[0] || null'), 4000);
+    const ppLinkSent = (await t.eval('window.__evSent || []')).slice(ppEvSentBefore);
+    expect(ppLinkSent.length === 1 && ppLinkSent[0].type === 'updateEventInfo' && ppLinkSent[0].key === 'ebileta:2153' && ppLinkSent[0].fields.viagogo.some(x => /161613516/.test(x)),
+      'Yes links this page to the event…', ppLinkSent);
+    expect(!!ppTeamSent && ppTeamSent.eventKey === 'ebileta:2153' && ppTeamSent.vgEventId === '161613516' && ppTeamSent.currency === 'ALL'
+      && JSON.stringify(ppTeamSent.prices) === '[{"label":"E210","amount":3000},{"label":"S202","amount":4500}]', '…then saves the prices there', ppTeamSent);
+    const ppTeamNote = await until(async () => /^2 prices saved for the team\./.test(await noticeText(t)) ? await noticeText(t) : null, 4000);
+    expect(!!ppTeamNote, 'and says so', await noticeText(t));
+    const ppHereGone = await until(async () => { const k = await t.eval('window.__kept()'); return k.ui && k.ui.vgPrices && k.ui.vgPrices['161613516'] ? null : true; }, 3000);
+    expect(!!ppHereGone && !(await t.eval(`!!${D}.querySelector('.dr-prices-panel')`)), 'the prices kept on this PC go once saved, and the panel closes');
+    expect(await until(async () => /3 of 5 sections priced/.test(await ppPriceLine()), 3000), 'the page stub stores nothing: back to 3 of 5 priced', await ppPriceLine());
+    await t.eval('window.__evSent = []; true');
+
     /* the search box over the table: sections by name, and by listing ID */
     const search = v => t.eval(`(() => { const i = ${D}.querySelector('.dr-search'); i.value = ${JSON.stringify(v)}; i.dispatchEvent(new Event('input')); return true; })()`);
     await search('E1');
@@ -569,7 +668,7 @@ const tableRows = t => t.eval(`[...${D}.querySelectorAll('.dr-table tr.sec')].ma
 
     /* by price: every listing of every section in one list, cheapest first, by tickets wanted */
     const layout = name => t.eval(`(() => { [...${D}.querySelectorAll('.dr-layout button')].find(b => b.textContent === '${name}').click(); return true; })()`);
-    const priceRows = () => t.eval(`[...${D}.querySelectorAll('.dr-prices tbody tr')].map(tr => [...tr.children].map(td => td.textContent))`);
+    const priceRows = () => t.eval(`[...${D}.querySelectorAll('.dr-prices tbody tr')].map(tr => [...tr.children].filter(td => !td.classList.contains('dr-mult')).map(td => td.textContent))`);
     await layout('By price');
     const pr = await until(async () => { const r = await priceRows(); return r.length ? r : null; }, 3000);
     const prices = (pr || []).map(r => Number(r[1].replace(/[^0-9.]/g, '')));
@@ -577,6 +676,9 @@ const tableRows = t => t.eval(`[...${D}.querySelectorAll('.dr-table tr.sec')].ma
       && !(await t.eval(`!!${D}.querySelector('#sk-vg-sort')`)),
       'By price: all 22 listings of the 5 sections in one list, cheapest first, no section sort', pr && pr.slice(0, 3));
     expect(pr && pr.some(r => r[2] === 'E101' && /yours/.test(r[5])), 'your listings are marked in it');
+    const multCol = await t.eval(`[...${D}.querySelectorAll('.dr-prices tbody tr')].map(tr => [tr.children[3].textContent, (tr.querySelector('.dr-mult') || {}).textContent])`);
+    expect(multCol.length === 22 && multCol.every(([sec, m]) => (['S202', 'E210'].includes(sec) ? m === '—' : /^x\d/.test(m))),
+      'By price: every listing shows its multiplier, — where its section has no face value', multCol.slice(0, 6));
     const qty = n => t.eval(`(() => { [...${D}.querySelectorAll('.dr-qty button')].find(b => b.textContent === '${n}').click(); return true; })()`);
     await qty('2');
     const two = await until(() => t.eval(`(() => { const c = ${D}.querySelector('.dr-qty-count'); return c && c.textContent; })()`), 3000);
@@ -585,7 +687,7 @@ const tableRows = t => t.eval(`[...${D}.querySelectorAll('.dr-table tr.sec')].ma
     await qty('7');
     const seven = await until(() => t.eval(`(() => { const p = ${D}.querySelector('.dr-empty'); return p && p.textContent; })()`), 3000);
     expect(/No listing sells 7 tickets/.test(seven || ''), '7 tickets: none of them goes above 6', seven);
-    const order = await t.eval(`[...${D}.querySelectorAll('.dr-qty:not(.dr-stands):not(.dr-groups):not(.dr-diff-kinds) button')].map(b => b.textContent)`);
+    const order = await t.eval(`[...${D}.querySelectorAll('.dr-qty:not(.dr-stands):not(.dr-groups):not(.dr-diff-kinds):not(.dr-scorechips) button')].map(b => b.textContent)`);
     expect(JSON.stringify(order) === '["Any","Single","1","2","3","4","5","6","7","8","9","10","10+"]', 'the chips: Any, Single, 1 to 10, then 10+', order);
     await qty('Single');
     const single = await until(() => t.eval(`(() => { const p = ${D}.querySelector('.dr-empty'); return p && /single/.test(p.textContent) ? p.textContent : null; })()`), 3000);
@@ -669,6 +771,7 @@ const tableRows = t => t.eval(`[...${D}.querySelectorAll('.dr-table tr.sec')].ma
     expect(!!panel && panel.length === 2 && /^E210 not on the event — eBileta removed it/.test(panel[0]) && /^S202 not on the event/.test(panel[1]),
       '"No price" lists E210 and S202, which the tracked event has no sector for', panel);
     expect(/price list, shared with the team/.test(await t.eval(`${D}.querySelector('.dr-noprice-head').innerText`)), 'and says where a price goes');
+    expect(await t.eval(`[...${D}.querySelectorAll('.dr-noprice-head button')].some(b => b.textContent === 'Add prices')`), 'and opens the prices panel too (Add prices)');
     await t.eval(`(() => { const li = [...${D}.querySelectorAll('.dr-noprice li')].find(x => x.textContent.startsWith('S202')); const i = li.querySelector('input'); i.value = '4500'; i.dispatchEvent(new Event('input')); li.querySelector('button').click(); return true; })()`);
     const keptNote = await until(async () => /S202 is back on \[1\] as a removed sector/.test(await noticeText(t)) ? await noticeText(t) : null, 4000);
     const asked = await t.eval(`(window.__prices || [])[0] || null`);
@@ -698,6 +801,10 @@ const tableRows = t => t.eval(`[...${D}.querySelectorAll('.dr-table tr.sec')].ma
       'nothing stored yet: no question, stored for the team at once, its 22 listings kept here, with who stored it', { savedNote, list });
     expect(vgSent.length === 1 && vgSent[0].eventKey === 'ebileta:2153' && !vgSent[0].auto && !vgSent[0].replaceId && vgSent[0].summary && vgSent[0].summary.kind === 'in|USD' && vgSent[0].summary.delta === null,
       'sent with the tracked event and its summary (nothing to compare with yet)', vgSent);
+    const snapScore = vgSent[0] && vgSent[0].summary && vgSent[0].summary.score;
+    expect(!!snapScore && snapScore.v === 1 && snapScore.state === 'scored' && snapScore.priced === 4 && snapScore.of === 5 && snapScore.margin.from === 'default'
+      && snapScore.sections['1844496'] && snapScore.sections['1844496'].score > 55 && snapScore.sections['1844496'].faceCur === 'ALL',
+      'and the score as it stood (S202 priced since), for the app and the margin later', snapScore);
     expect((await buttonState(t, /^Stored ✓$/) || {}).disabled === true, 'the button then says Stored and cannot store it twice');
     expect(await changesTab() === 'Changes · 1', 'the Changes tab counts the stored scans');
     const oneNote = await until(() => t.eval(`(() => { const v = ${D}.querySelector('.dr-diff-view'); return v && v.innerText; })()`), 3000);
@@ -1090,7 +1197,7 @@ const tableRows = t => t.eval(`[...${D}.querySelectorAll('.dr-table tr.sec')].ma
     await clickButton(t, /^Scan$/);
     await until(async () => /Scanned: 22 listings/.test(await noticeText(t)), 60000);
     const listHeads = async () => t.eval(`[...${D}.querySelectorAll('.dr-results .dr-table th')].map(th => th.textContent).join('|')`);
-    expect(await listHeads() === 'Section|Listings|Cheapest|Tickets|Rank|Gap|eBileta free|Profit|Real prices', 'the listings table is the listings table: nothing about face value in it', await listHeads());
+    expect(await listHeads() === 'Section|Score|Listings|Cheapest|Tickets|Rank|Gap|eBileta free|Profit|Real prices', 'the listings table: its columns, with the listing score (the owner, 2026-12-06: face value shows there now)', await listHeads());
     expect(!(await buttonState(t, /^Face values/)), 'and no face-value button in the bar either');
     await clickButton(t, /^Face value$/);
     await sleep(200);
@@ -1320,7 +1427,29 @@ const tableRows = t => t.eval(`[...${D}.querySelectorAll('.dr-table tr.sec')].ma
     expect(!!filled && filled.length === 1 && filled[0].key === 'ebileta:2153' && !filled[0].confirmed && JSON.stringify(filled[0].fields.viagogo) === JSON.stringify([PAGE_LINK]),
       'an event linked by the number alone gets this page\'s address, once', filled);
     expect(await linkBar() === '', 'a page an event links has no bar');
+    const stageLine = () => t.eval(`(() => { const s = ${D}.querySelector('.dr-stage-line'); return s ? { text: s.textContent, buttons: s.querySelectorAll('button').length } : null; })()`);
+    await t.eval(`(() => { const b = [...${D}.querySelectorAll('.dr-tabs button')].find(x => x.textContent === 'Listings'); if (b) b.click(); return true; })()`);
+    const trackedStage = await until(stageLine, 3000);
+    expect(!!trackedStage && trackedStage.text === 'Stage: Tracked' && trackedStage.buttons === 0, 'a tracked event this page is on is Tracked, never Passed', trackedStage);
     await t.eval("localStorage.removeItem('__links')");
+
+    console.log('\n== the stage of a hand-made event this page is on (listing-score.md 7)');
+    await t.eval(`localStorage.setItem('__hand', '1'); true`);
+    await t.reload();
+    await openDrawer(t);
+    const handStage = await until(async () => { const s = await stageLine(); return s && /Listed/.test(s.text) ? s : null; }, 4000);
+    expect(!!handStage && handStage.text === 'Stage: ListedPassed' && handStage.buttons === 1, 'on #7, made by hand, with your listing on its viagogo event: Listed, and Passed', handStage || await stageLine());
+    await clickButton(t, /^Passed$/);
+    const pinSent = await until(() => t.eval('(window.__pins || [])[0] || null'), 3000);
+    expect(!!pinSent && pinSent.eventKey === 'ev:e7' && pinSent.passed === true, 'Passed asks the worker to pin it, for the team', pinSent);
+    const passedStage = await until(async () => { const s = await stageLine(); return s && /^Stage: Passed/.test(s.text) ? s : null; }, 4000);
+    expect(!!passedStage && /Undo passed$/.test(passedStage.text), 'then it is Passed, with Undo passed', passedStage || await stageLine());
+    expect(/is Passed, for the whole team/.test(await noticeText(t)), 'and says so', await noticeText(t));
+    await clickButton(t, /^Undo passed$/);
+    const unpin = await until(() => t.eval('(window.__pins || [])[1] || null'), 3000);
+    expect(!!unpin && unpin.eventKey === 'ev:e7' && unpin.passed === false, 'Undo passed clears it', unpin);
+    expect(!!(await until(async () => { const s = await stageLine(); return s && s.text === 'Stage: ListedPassed'; }, 4000)), 'and it is Listed again');
+    await t.eval(`localStorage.removeItem('__hand'); localStorage.removeItem('__pin'); true`);
     expect(t.errors.length === 0, 'no errors on the page', t.errors);
   } catch (e) {
     console.log('  ✗ crashed:', e.message);

@@ -102,7 +102,13 @@
     cmdTopic: '',
 
     /* money (team): lek per unit typed by hand, over the daily rates, e.g. { USD: 83.36 } */
-    fxOverride: {}
+    fxOverride: {},
+
+    /* the viagogo listing score (team, docs/plans/listing-score.md): the
+     * default margin a scan shows under the listed price (a $100 listing
+     * shows as $85), viagogo's cut, and the most each adjustment moves a
+     * score by */
+    vgScore: { margin: 0.15, cut: 0.10, adjProfit: 8, adjDemand: 8, adjCompetition: 6 }
   };
 
   function fxOverrideOf(v) {
@@ -130,6 +136,24 @@
     const n = Number(v);
     if (!Number.isFinite(n)) return dflt;
     return Math.min(hi, Math.max(lo, Math.round(n)));
+  }
+
+  /* a fraction kept between lo and hi, to 4 places */
+  function frac(v, dflt, lo, hi) {
+    const n = Number(v);
+    if (v === null || v === '' || !Number.isFinite(n)) return dflt;
+    return Math.round(Math.min(hi, Math.max(lo, n)) * 10000) / 10000;
+  }
+
+  function vgScoreOf(v) {
+    const d = DEFAULTS.vgScore, x = v && typeof v === 'object' ? v : {};
+    return {
+      margin: frac(x.margin, d.margin, 0, 0.5),
+      cut: frac(x.cut, d.cut, 0, 0.5),
+      adjProfit: num(x.adjProfit, d.adjProfit, 0, 20),
+      adjDemand: num(x.adjDemand, d.adjDemand, 0, 20),
+      adjCompetition: num(x.adjCompetition, d.adjCompetition, 0, 20)
+    };
   }
 
   function pick(v, allowed, dflt) { return allowed.includes(v) ? v : dflt; }
@@ -180,7 +204,8 @@
       cmdTopic: String(s.cmdTopic || '').trim(),
       fxOverride: fxOverrideOf(s.fxOverride),
       buyLimits: buyLimitsOf(s.buyLimits, /^[a-z0-9-]+$/i),
-      eventBuyLimits: buyLimitsOf(s.eventBuyLimits, /^[a-z0-9-]+:\S+$/i)
+      eventBuyLimits: buyLimitsOf(s.eventBuyLimits, /^[a-z0-9-]+:\S+$/i),
+      vgScore: vgScoreOf(s.vgScore)
     };
 
     const q = Object.assign({}, DEFAULTS.quiet, s.quiet || {});
@@ -267,7 +292,7 @@
    *   team   - shared by everyone (how often events are scanned)
    *   device - this PC only (look and on-site panels)
    *   user   - each person (notifications, topics, defaults for new requests) */
-  const TEAM_KEYS = ['autoMin', 'eventCheckMin', 'sweepMin', 'lastSaleScanMin', 'lastSaleEvents', 'fxOverride', 'buyLimits', 'eventBuyLimits'];
+  const TEAM_KEYS = ['autoMin', 'eventCheckMin', 'sweepMin', 'lastSaleScanMin', 'lastSaleEvents', 'fxOverride', 'buyLimits', 'eventBuyLimits', 'vgScore'];
   const DEVICE_KEYS = ['theme', 'sidebarMode', 'panels', 'listSort', 'selectSeats', 'pcNotify', 'lastSaleScan', 'vgAutoScan', 'shAutoScan'];
 
   function scopeOf(key) {

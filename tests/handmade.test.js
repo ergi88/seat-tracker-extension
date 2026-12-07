@@ -343,3 +343,167 @@ test('the phone commands leave hand-made events out of scans and requests', () =
   assert.ok(/purpose !== 'get' && !m\.events\[key\]\.site/.test(src), 'event=<n> of a hand-made event is refused for scan, prices, add, set');
   assert.ok(/SK\.events\.kindLabel\(ev\.kind\)/.test(src), 'the events list names its type instead of a site');
 });
+
+/* ---------------- listing score: what counts as a face value (docs/plans/listing-score.md 4.3) ---------------- */
+
+test('a price learned from a lot is "learned", never the price list', () => {
+  const m = fakeModel({ sectorPrices: { [SITE_EV.key]: { 70: { amount: 3000, currency: 'ALL', source: 'learned' } } } });
+  const sec = m.events[SITE_EV.key].sectors[0];
+  assert.equal(W.sectorPriceOf(m, m.events[SITE_EV.key], sec, 'u1').source, 'learned');
+  m.sectorPrices[SITE_EV.key][70].source = 'typed';
+  assert.equal(W.sectorPriceOf(m, m.events[SITE_EV.key], sec, 'u1').source, 'list');
+  delete m.sectorPrices[SITE_EV.key][70].source;
+  assert.equal(W.sectorPriceOf(m, m.events[SITE_EV.key], sec, 'u1').source, 'list', 'a row from before the column is typed');
+});
+
+test('a price typed in the drawer is saved as typed', async () => {
+  const m = fakeModel({ sectorPrices: {} });
+  const rows = [];
+  await withWorker(m, { saveSectorPrice: async row => { rows.push(row); return row; } }, () =>
+    W.setSectorPrice({ eventKey: SITE_EV.key, sectorId: '70', amount: 4500, currency: 'ALL' }));
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].source, 'typed');
+});
+
+/* ---------------- listing score: Save for team (docs/plans/listing-score.md 6) ---------------- */
+
+/* every write recorded, the model kept in step as the database would */
+function pricesWorld(over, stubOver) {
+  const m = fakeModel(Object.assign({ sectorPrices: {} }, over));
+  const calls = [];
+  const stubs = Object.assign({
+    pull: async () => ({}),
+    linkEventItems: async () => null,
+    createEvent: async r => {
+      calls.push(['createEvent', r]);
+      const ev = Object.assign({ num: 40, sectors: [], extra: {}, cats: {} }, SK.events.eventFromRow(r), { key: r.key, title: r.title, site: null, siteId: null });
+      m.events[r.key] = ev;
+      SK.events.withVenues(m.events, m.venues);
+      return ev;
+    },
+    patchVenue: async (id, row) => {
+      calls.push(['patchVenue', id, row]);
+      m.venues[id] = Object.assign({}, m.venues[id], { sections: row.sections });
+      SK.events.withVenues(m.events, m.venues);
+      return m.venues[id];
+    },
+    saveSectorPrice: async row => { calls.push(['saveSectorPrice', row]); (m.sectorPrices[row.event_key] = m.sectorPrices[row.event_key] || {})[row.sector_id] = row; return row; }
+  }, stubOver || {});
+  return { m, calls, stubs };
+}
+const DRAFT = { kind: 'football', details: { home: 'Albania', away: 'Belarus' }, titleAuto: true, title: '', venueId: 'air-albania', startsOn: '2027-05-01', startsTime: '20:45',
+  status: 'scheduled', viagogo: ['https://www.viagogo.com/Sports-Tickets/x/E-161613999'], stubhub: [], ticketUrl: '', faceCurrency: '', notes: '' };
+const pricesOf = calls => calls.filter(c => c[0] === 'saveSectorPrice').map(c => [c[1].sector_id, c[1].amount, c[1].currency, c[1].source]);
+
+test('Save for team with no event: a hand-made event from the page, the venue\'s new sections, a price each', async () => {
+  const { m, calls, stubs } = pricesWorld();
+  const out = await withWorker(m, stubs, () => W.savePricesForTeam({ eventKey: null, draft: DRAFT, vgEventId: '161613999', currency: 'EUR',
+    prices: [{ label: 'N101', amount: 30 }, { label: 'VIP', amount: 120 }] }, 'u1'));
+  const made = calls.filter(c => c[0] === 'createEvent');
+  assert.equal(made.length, 1);
+  assert.equal(made[0][1].links[0].id, '161613999', 'the event links this viagogo event');
+  assert.equal(out.created, true);
+  assert.equal(out.eventKey, made[0][1].key);
+  assert.deepEqual([...out.added], ['VIP'], 'N101 is on the venue already');
+  assert.deepEqual(calls.find(c => c[0] === 'patchVenue')[2].sections.map(s => s.code), ['N101', 'N102', 'VIP']);
+  assert.deepEqual(pricesOf(calls), [['N101', 30, 'EUR', 'typed'], ['VIP', 120, 'EUR', 'typed']]);
+  assert.equal(out.saved, 2);
+});
+
+test('Save for team on a hand-made event: no new event, only the missing sections added', async () => {
+  const { m, calls, stubs } = pricesWorld();
+  const out = await withWorker(m, stubs, () => W.savePricesForTeam({ eventKey: HAND.key, draft: null, vgEventId: '159000001', currency: 'EUR',
+    prices: [{ label: 'N102', amount: 25 }, { label: 'E1', amount: 40 }] }, 'u1'));
+  assert.equal(calls.filter(c => c[0] === 'createEvent').length, 0);
+  assert.equal(out.created, false);
+  assert.deepEqual([...out.added], ['E1']);
+  assert.deepEqual(pricesOf(calls), [['N102', 25, 'EUR', 'typed'], ['E1', 40, 'EUR', 'typed']]);
+  /* nothing missing: the venue is not written */
+  const again = pricesWorld();
+  await withWorker(again.m, again.stubs, () => W.savePricesForTeam({ eventKey: HAND.key, vgEventId: '159000001', currency: 'EUR', prices: [{ label: 'N101', amount: 25 }] }, 'u1'));
+  assert.equal(again.calls.filter(c => c[0] === 'patchVenue').length, 0);
+});
+
+test('Save for team on a ticket-site event: prices on its sectors, the rest reported, the venue left alone', async () => {
+  const { m, calls, stubs } = pricesWorld();
+  const out = await withWorker(m, stubs, () => W.savePricesForTeam({ eventKey: SITE_EV.key, vgEventId: '161613516', currency: 'ALL',
+    prices: [{ label: 'E106', amount: 1045 }, { label: 'ZZZ', amount: 9 }] }, 'u1'));
+  assert.deepEqual(pricesOf(calls), [['70', 1045, 'ALL', 'typed']]);
+  assert.deepEqual([...out.unmatched], ['ZZZ']);
+  assert.deepEqual([...out.added], []);
+  assert.equal(calls.filter(c => c[0] === 'patchVenue').length, 0);
+});
+
+test('Save for team skips prices at 0 or below, and refuses when none is left', async () => {
+  const { m, calls, stubs } = pricesWorld();
+  const out = await withWorker(m, stubs, () => W.savePricesForTeam({ eventKey: HAND.key, vgEventId: '159000001', currency: 'EUR',
+    prices: [{ label: 'N101', amount: 0 }, { label: 'N102', amount: -5 }, { label: 'N101', amount: 'x' }, { label: 'N102', amount: 30 }] }, 'u1'));
+  assert.deepEqual(pricesOf(calls), [['N102', 30, 'EUR', 'typed']]);
+  assert.equal(out.saved, 1);
+  await assert.rejects(withWorker(m, stubs, () => W.savePricesForTeam({ eventKey: HAND.key, currency: 'EUR', prices: [{ label: 'N101', amount: 0 }] }, 'u1')), /No price to save/);
+});
+
+test('Save for team with no event asks first when listings or sales would move onto the new one', async () => {
+  const { m, calls, stubs } = pricesWorld({}, { linkEventItems: async (key, apply) => (apply ? { total: 2 } : { total: 2, mine: { listings: 2 } }) });
+  const out = await withWorker(m, stubs, () => W.savePricesForTeam({ eventKey: null, draft: DRAFT, vgEventId: '161613999', currency: 'EUR', prices: [{ label: 'N101', amount: 30 }] }, 'u1'));
+  assert.ok(out.confirm && /2/.test(out.text), 'the question, in words');
+  assert.equal(calls.length, 0, 'nothing written before the answer');
+  const yes = await withWorker(m, stubs, () => W.savePricesForTeam({ eventKey: null, draft: DRAFT, vgEventId: '161613999', currency: 'EUR', prices: [{ label: 'N101', amount: 30 }], confirmed: true }, 'u1'));
+  assert.equal(yes.created, true);
+  assert.equal(yes.saved, 1);
+});
+
+/* ---------------- the stage: Passed (docs/plans/listing-score.md 7) ---------------- */
+
+test('Passed pins a hand-made event over what the team sees; Undo clears it; a tracked event refuses', async () => {
+  const patches = [];
+  const stubs = { pull: async () => ({}), patchEvent: async (key, row) => { patches.push([key, JSON.parse(JSON.stringify(row))]); return row; } };
+  const m = fakeModel({ teamPrices: {} });
+  await withWorker(m, stubs, () => W.setStagePin({ eventKey: HAND.key, passed: true }));
+  assert.deepEqual(patches.pop(), [HAND.key, { stage_pin: 'passed', pinned_over: 'review' }]);
+  /* a teammate lists on its viagogo event: the pin goes over Listed */
+  m.teamPrices = { l9: { id: 'l9', userId: 'u2', eventKey: null, vgEventId: '159000001', status: 'active' } };
+  await withWorker(m, stubs, () => W.setStagePin({ eventKey: HAND.key, passed: true }));
+  assert.deepEqual(patches.pop(), [HAND.key, { stage_pin: 'passed', pinned_over: 'listed' }]);
+  await withWorker(m, stubs, () => W.setStagePin({ eventKey: HAND.key, passed: false }));
+  assert.deepEqual(patches.pop(), [HAND.key, { stage_pin: null, pinned_over: null }]);
+  await assert.rejects(withWorker(m, stubs, () => W.setStagePin({ eventKey: SITE_EV.key, passed: true })), /A tracked event can't be passed/);
+  assert.equal(patches.length, 0, 'nothing written for the tracked event');
+});
+
+test('viagogo score settings: one field saved keeps the team\'s other four (popup sends one field at a time)', async () => {
+  const m = fakeModel({ team: { autoMin: 5, vgScore: { margin: 0.18, cut: 0.1, adjProfit: 5, adjDemand: 8, adjCompetition: 6 } } });
+  let saved = null;
+  await withWorker(m, { saveTeam: async d => { saved = JSON.parse(JSON.stringify(d)); } }, async () => {
+    await W.saveSettingsFor('u1', { vgScore: { cut: 0.125 } });
+  });
+  assert.deepEqual(saved, { autoMin: 5, vgScore: { margin: 0.18, cut: 0.125, adjProfit: 5, adjDemand: 8, adjCompetition: 6 } });
+  const fresh = SK.settings.normalize({ vgScore: { cut: 0.125 } }).vgScore;
+  assert.deepEqual({ ...fresh }, { margin: 0.15, cut: 0.125, adjProfit: 8, adjDemand: 8, adjCompetition: 6 }, 'a team with no vgScore yet gets the defaults for the rest');
+});
+
+test('Save for team reads the team first: a section a teammate just added to the venue is kept', async () => {
+  const { m, calls, stubs } = pricesWorld({}, {
+    pull: async () => {
+      /* what the database holds now: a teammate added N103 since this PC last synced */
+      const v = m.venues[VENUE.id];
+      m.venues[VENUE.id] = Object.assign({}, v, { sections: (v.sections || []).concat([{ code: 'N103', name: 'N103' }]) });
+      SK.events.withVenues(m.events, m.venues);
+      return {};
+    }
+  });
+  await withWorker(m, stubs, () => W.savePricesForTeam({ eventKey: HAND.key, vgEventId: '159000001', currency: 'EUR', prices: [{ label: 'E1', amount: 40 }] }, 'u1'));
+  assert.deepEqual(calls.find(c => c[0] === 'patchVenue')[2].sections.map(s => s.code), ['N101', 'N102', 'N103', 'E1']);
+});
+
+test('a learned price-list row keeps the site\'s own price beside it, for the score (listing score 4.3)', () => {
+  const m = fakeModel({
+    sectorPrices: { 'ebileta:2153': { 70: { amount: 3200, currency: 'ALL', source: 'learned' } } },
+    scanMeta: { 'ebileta:2153': { 70: { summary: { price: { min: 2000, max: 2500, currency: 'ALL' } } } } }
+  });
+  const ev = m.events['ebileta:2153'];
+  const p = W.sectorPriceOf(m, ev, ev.sectors[0], 'u1');
+  assert.equal(p.source, 'learned', 'the price list still says what was paid');
+  assert.equal(p.amount, 3200);
+  assert.deepEqual({ ...p.site, range: [...p.site.range] }, { amount: 2500, currency: 'ALL', source: 'site', range: [2000, 2500] });
+});

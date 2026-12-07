@@ -171,6 +171,15 @@ ok(/row-level security/.test(await fails(B, `insert into public.listings (listin
 await as(B, `insert into public.fx_rates (day, lek_per, source) values ('2026-09-17', '{"USD": 83.36}', 'test')`);
 ok((await as(A, 'select lek_per from public.fx_rates')).rows[0].lek_per.USD === 83.36, 'exchange rates are shared by the team');
 ok((await as(X, 'select * from public.fx_rates')).rows.length === 0, 'a stranger sees no rates');
+await as(B, `insert into public.fx_rates (day, lek_per, source, rates_at) values ('2026-09-18', '{"USD": 82.1}', 'test', '2026-09-18T07:30:00Z')`);
+ok(new Date((await as(A, `select rates_at from public.fx_rates where day = '2026-09-18'`)).rows[0].rates_at).toISOString() === '2026-09-18T07:30:00.000Z', 'a day keeps when its source last updated the rates');
+ok((await as(A, `select rates_at from public.fx_rates where day = '2026-09-17'`)).rows[0].rates_at === null, 'a day read without that time has none');
+const firstRead = (await as(A, `select updated_at from public.fx_rates where day = '2026-09-18'`)).rows[0].updated_at;
+await as(A, `insert into public.fx_rates (day, lek_per, source, rates_at) values ('2026-09-18', '{"USD": 82.4}', 'test', '2026-09-18T19:30:00Z')
+  on conflict (day) do update set lek_per = excluded.lek_per, source = excluded.source, rates_at = excluded.rates_at`);
+const reread = (await as(B, `select lek_per, updated_at from public.fx_rates where day = '2026-09-18'`)).rows[0];
+ok(reread.lek_per.USD === 82.4 && new Date(reread.updated_at) >= new Date(firstRead), 'a teammate\'s reading 12 hours later replaces the day\'s rates, and the team sees when');
+await db.query(`delete from public.fx_rates where day = '2026-09-18'`);
 ok((await db.query(`select count(*)::int n from information_schema.columns where table_name = 'requests' and column_name in ('buy_price', 'buy_currency')`)).rows[0].n === 2,
   'requests have a buy price and currency');
 
@@ -453,6 +462,27 @@ ok(Number((await as(A, `select amount from public.sector_prices`)).rows[0].amoun
 ok((await as(X, 'select * from public.sector_prices')).rows.length === 0, 'a stranger sees no prices');
 ok(/check/.test(await fails(A, `insert into public.sector_prices (event_key, sector_id, amount) values ('ebileta:2153', '1638', 0)`)), 'a price must be above 0');
 ok(/\|1$/.test((await as(B, 'select public.sync_status() s')).rows[0].s.prices), 'sync status counts the list for everyone');
+/* typed or learned (docs/plans/listing-score.md 4.3): only typed prices are face values */
+ok((await as(A, `select source from public.sector_prices where sector_id = '1637'`)).rows[0].source === 'typed', 'a price is typed unless it says otherwise');
+ok(/sector_prices_source_check/.test(await fails(A, `insert into public.sector_prices (event_key, sector_id, amount, source) values ('ebileta:2153', '1639', 10, 'guessed')`)), 'a price is typed or learned');
+await db.query(`insert into public.buy_accounts (id, user_id, email) values ('acc-learn', $1, 'learn@example.com')`, [A]);
+await db.query(`insert into public.purchases (id, user_id, account_id, event_key, sector_id, qty, price, currency) values ('pu-learn', $1, 'acc-learn', 'ebileta:2153', '1640', 1, 3000, 'ALL')`, [A]);
+/* a database from before the column: the prices it already holds */
+await db.exec(`alter table public.sector_prices drop column source`);
+await db.query(`insert into public.sector_prices (event_key, sector_id, amount, currency) values ('ebileta:2153', '1640', 3000, 'ALL'), ('ebileta:2153', '1641', 3000, 'ALL')`);
+await db.exec(SCHEMA);
+const learnt = Object.fromEntries((await db.query(`select sector_id, source from public.sector_prices where sector_id in ('1637', '1640', '1641')`)).rows.map(r => [r.sector_id, r.source]));
+ok(learnt['1640'] === 'learned' && learnt['1641'] === 'typed' && learnt['1637'] === 'typed',
+  'the run that adds the column marks a price that equals a lot on its sector as learned, and leaves the others typed', learnt);
+/* buying at face value is the point: a price typed later that equals a lot stays typed */
+await db.query(`insert into public.purchases (id, user_id, account_id, event_key, sector_id, qty, price, currency) values ('pu-learn2', $1, 'acc-learn', 'ebileta:2153', '1642', 1, 2500, 'ALL')`, [A]);
+await as(A, `insert into public.sector_prices (event_key, sector_id, amount, currency) values ('ebileta:2153', '1642', 2500, 'ALL')`);
+await db.exec(SCHEMA);
+const again = Object.fromEntries((await db.query(`select sector_id, source from public.sector_prices where sector_id in ('1640', '1642')`)).rows.map(r => [r.sector_id, r.source]));
+ok(again['1642'] === 'typed' && again['1640'] === 'learned', 'running schema.sql again changes no price: one typed since stays typed, a learned one stays learned', again);
+await db.query(`delete from public.sector_prices where sector_id in ('1640', '1641', '1642')`);
+await db.query(`delete from public.purchases where id in ('pu-learn', 'pu-learn2')`);
+await db.query(`delete from public.buy_accounts where id = 'acc-learn'`);
 
 console.log('\n== viagogo scans: the team\'s, stored through save_vg_scan, rolled up into daily records');
 /* a database from before 2026-12-01: scans one person's each (own_rows, one
@@ -975,6 +1005,41 @@ ok(await addFails(B, { key: 'ev:6', title: 'Jerry Seinfeld', venue_id: 'kongrese
 ok(await addFails(B, game('ev:7', { title: 'Albania vs Serbia (old date)', status: 'cancelled' })) === '', 'a cancelled event does not take its slot');
 ok(/slot_taken/.test(await fails(B, `update public.events set status = 'scheduled' where key = 'ev:7'`)), 'putting it back on is refused while the slot is taken');
 ok((await as(B, `update public.events set notes = ' Gates open 19:00 ', status = 'postponed' where key = 'ev:1' returning notes`)).rows[0].notes === 'Gates open 19:00', 'anyone on the team edits any event');
+/* the Stage's one stored part (docs/plans/listing-score.md, 7): Passed, over the team's stage then */
+ok((await as(B, `update public.events set stage_pin = 'passed', pinned_over = 'review' where key = 'ev:4' returning stage_pin, pinned_over`)).rows[0].pinned_over === 'review',
+  'anyone on the team marks a hand-made event Passed, with the stage it was set over');
+ok(/events_stage_pin_check/.test(await fails(B, `update public.events set stage_pin = 'maybe', pinned_over = 'review' where key = 'ev:4'`)), 'Passed is the only pin');
+ok(/events_stage_pin_check/.test(await fails(B, `update public.events set stage_pin = 'passed', pinned_over = 'holding' where key = 'ev:4'`)), 'set over listed or review only: holding is private');
+ok(/events_stage_pin_check/.test(await fails(B, `update public.events set pinned_over = null where key = 'ev:4'`)), 'a pin always says what it was set over');
+ok(/events_stage_pin_check/.test(await fails(A, `update public.events set stage_pin = 'passed', pinned_over = 'review' where key = 'ebileta:2153'`)), 'a tracked event is never Passed');
+ok((await as(B, `update public.events set stage_pin = null, pinned_over = null where key = 'ev:4' returning stage_pin`)).rows[0].stage_pin === null, 'Undo passed clears it');
+/* the pin drops when a team viagogo listing on the event appears or goes, whoever's PC writes it */
+const pinOf = async () => (await db.query(`select stage_pin from public.events where key = 'ev:4'`)).rows[0].stage_pin;
+const pinOver = over => as(B, `update public.events set stage_pin = 'passed', pinned_over = '${over}' where key = 'ev:4'`);
+await as(B, `update public.events set links = '[{"url":"https://www.viagogo.com/Sports-Tickets/Kosovo-vs-Sweden/E-161600044"}]'::jsonb where key = 'ev:4'`);
+await pinOver('review');
+await as(A, `insert into public.listings (listing_id, user_id, event_key, market, status, price, currency) values ('sh:pin-1', $1, 'ev:4', 'stubhub', 'Active', 90, 'EUR')`, [A]);
+ok(await pinOf() === 'passed', 'a StubHub listing is its owner\'s alone: Passed stays');
+await as(A, `insert into public.listings (listing_id, user_id, event_key, status, price, currency) values ('vg-pin-1', $1, 'ev:4', 'Active', 90, 'EUR')`, [A]);
+ok(await pinOf() === null, 'a team viagogo listing appearing on a Passed event drops the pin');
+await pinOver('listed');
+await as(A, `update public.listings set price = 95 where listing_id = 'vg-pin-1'`);
+ok(await pinOf() === 'passed', 'a price change is neither appearing nor going: Passed stays');
+await as(A, `update public.listings set status = 'Sold' where listing_id = 'vg-pin-1'`);
+ok(await pinOf() === null, 'the listing selling out drops it too, so it does not come back once the stage returns');
+await pinOver('review');
+await as(A, `insert into public.listings (listing_id, user_id, vg_event_id, status, price, currency) values ('vg-pin-2', $1, '161600044', 'Pending', 90, 'EUR')`, [A]);
+ok(await pinOf() === null, 'a listing on one of its viagogo events counts as on it');
+await pinOver('listed');
+await as(A, `delete from public.listings where listing_id = 'vg-pin-2'`);
+ok(await pinOf() === null, 'a live listing deleted is a listing gone');
+await as(A, `insert into public.listings (listing_id, user_id, event_key, status, price, currency) values ('vg-pin-3', $1, 'ev:1', 'Active', 90, 'EUR')`, [A]);
+await pinOver('review');
+await as(A, `update public.listings set event_key = 'ev:4' where listing_id = 'vg-pin-3'`);
+ok(await pinOf() === null, 'a live listing moved onto it (Link and save) appears on it');
+await db.query(`delete from public.listings where listing_id = 'vg-pin-3'`);
+await db.query(`delete from public.listings where listing_id in ('sh:pin-1', 'vg-pin-1')`);
+await as(B, `update public.events set links = '[]'::jsonb where key = 'ev:4'`);
 ok((await as(B, `update public.events set details = '{"artist":"x"}', kind = 'concert' where key = 'ev:1' returning details`)).rows[0].details.artist === 'x', 'a new type takes its own fields');
 await as(B, `update public.events set details = '{"home":"Albania","away":"Serbia"}', kind = 'football', status = 'scheduled' where key = 'ev:1'`);
 ok(/no_site: this event has no ticket site to scan/.test(await fails(A, `insert into public.requests (id, user_id, event_key, sec) values ('rq-ev', $1, 'ev:1', 'E106')`, [A])), 'no request on an event with no ticket site');

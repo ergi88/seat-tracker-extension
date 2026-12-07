@@ -161,7 +161,7 @@
   let notice = null;
   let host = null,
     app = null;
-  const view = { open: false, height: 340, onlyMine: false, instant: false, sort: "section", layout: "sections", qty: 0, price: 0, q: "", closed: [], tab: "listings", stands: [], diffKind: "all", diffOnly: true, priceCur: "", plat: "all", chOther: false };
+  const view = { open: false, height: 340, onlyMine: false, instant: false, sort: "section", layout: "sections", qty: 0, price: 0, q: "", closed: [], tab: "listings", stands: [], diffKind: "all", diffOnly: true, priceCur: "", plat: "all", chOther: false, minScore: 0 };
 
   /* ---------------- the other platform (docs/plans/stubhub.md phase 3) --
    * The event's other platform: StubHub on a viagogo page, viagogo on a
@@ -974,6 +974,7 @@
     try {
       const { ui: u } = await chrome.storage.local.get("ui");
       faceLinks = (u && u[ON_SH ? "shFace" : "vgFace"]) || {};
+      vgPrices = keptPrices((u && u.vgPrices) || {});
     } catch (e) {
       /* nothing linked */
     }
@@ -1822,7 +1823,7 @@
         return { text: w.changed ? `Not stored: almost nothing changed (${U.plural(w.changed, "listing")}) since the scan stored ${ago}.`
           : `Not stored: nothing changed since the scan stored ${ago}.` };
       }
-      const scan = Object.assign({}, snap, { summary: M.scanSummary(snap, prev) });
+      const scan = withScore(Object.assign({}, snap, { summary: M.scanSummary(snap, prev) }));
       const r = await ui.send("saveVgScan", { scan, eventKey: trackedKey(), auto: true, mapNames: PL.readSections() });
       holdEvent(id, null);
       return id === eventId ? takeAnswer(r, scan) : null;
@@ -1898,7 +1899,7 @@
 
   async function storeByHand(snap, base, replaceId) {
     const id = eventId;
-    const scan = Object.assign({}, snap, { summary: M.scanSummary(snap, base) });
+    const scan = withScore(Object.assign({}, snap, { summary: M.scanSummary(snap, base) }));
     note("Storing…");
     try {
       const r = await ui.send("saveVgScan", { scan, eventKey: trackedKey(), replaceId: replaceId || null, mapNames: PL.readSections() });
@@ -3298,6 +3299,8 @@
     const box = ui.el("div", "dr-detail-box");
     const team = teamAt(s, tracked);
     const who = T.whoIsHere(s.rows, team);
+    const why = scoreWhyBox(s);
+    if (why) box.append(why);
     const chart = ladder(s);
     if (chart) box.append(chart);
     const list = ui.el("ul", "dr-list");
@@ -3325,6 +3328,7 @@
         .filter(Boolean)
         .join(" · ");
       li.append(ui.el("span", "p", r.price !== null ? price(r.price) : "—"));
+      if (!ON_SH) li.append(multEl("span", r));
       if (r.was) li.append(ui.el("s", "m", price(r.was)));
       /* signed out, a row of yours has no ID of its own: it is the listing it matched */
       const lid = r.anon ? r.mineId : r.id;
@@ -3490,6 +3494,7 @@
     const head = ui.el("tr");
     const heads = [
       ["Section", ""],
+      ON_SH ? null : ["Score", "The section's listing score, 0–100: x2 net is 80. Open a section for how it is made"],
       ["Listings", "Yours / all listings viagogo shows in this section"],
       ["Cheapest", "The cheapest price viagogo shows here"],
       ["Tickets", "All tickets listed here, yours in brackets — \"1-8 together\" counts as 8"],
@@ -3533,6 +3538,7 @@
       }
       tr.append(
         first,
+        ...(ON_SH ? [] : [secScoreCell(s)]),
         ui.el(
           "td",
           "n",
@@ -3704,6 +3710,220 @@
     return out;
   }
 
+  /* ---------------- the listing score (docs/plans/listing-score.md) ---- *
+   * Each listing's sell price (the scan's price taken back through the
+   * margin, less viagogo's cut) over its section's face value, on the
+   * owner's curve: x2 net is 80. A face value is the team's price list or
+   * the site's own price, never what someone paid; else prices kept on this
+   * PC with Use here (the prices panel); else a face-value code linked on
+   * this PC (the dearest of a split section). Worked out once per
+   * drawing (curScore), and kept with every stored scan (summary.score). */
+
+  const SC = SK.score;
+  let curScore = null; // the event's score as this drawing shows it
+  let scoreWhy = false; // the event score's breakdown is open
+  const bandClass = (score) => (score === null || score === undefined ? "" : "sc-" + SC.band(score));
+  const signedNum = (n) => {
+    const r = Math.round(n);
+    return (r > 0 ? "+" : r < 0 ? "−" : "") + Math.abs(r);
+  };
+  const scoreSettings = () => (state && state.settings && state.settings.vgScore) || SK.settings.normalize({}).vgScore;
+
+  /* skipHere: leave out the prices kept on this PC (the prices panel's rows)
+   * -> { amount, currency, split } | null */
+  function faceForScore(s, tracked, skipHere) {
+    if (tracked) {
+      const r = VG.sectorFor(tracked, s.label);
+      const sec = ["matched", "remembered"].includes(r.how) && tracked.sectors.find((x) => x.code === r.code);
+      /* the price list, else the site's price (a learned row: the site's beside it); a range at its dearest */
+      const face = sec && SC.faceOfPrice(sec.price);
+      if (face) return face;
+    }
+    if (!skipHere) {
+      const h = hereFace(s);
+      if (h) return h;
+    }
+    const f = faceOf(s.label);
+    if (f && f.secs.length) {
+      return { amount: f.secs[0].price, currency: f.L.face.currency, split: f.secs[0].price !== f.secs[f.secs.length - 1].price };
+    }
+    return null;
+  }
+
+  /* the team's viagogo listings on this event, yours and your teammates':
+   * the margin is measured on the ones the scan shows */
+  function teamListingsHere(tracked) {
+    const own = ((state && state.listings) || [])
+      .filter((l) => (l.market || "viagogo") === "viagogo" && String(l.vgEventId || "") === String(eventId))
+      .map((l) => {
+        const real = l.money && l.money.listing;
+        return { listingId: l.id, price: l.price || (real && real.price) || 0, currency: l.currency || (real && real.currency) || "" };
+      });
+    const mates = ((state && state.teamPrices) || [])
+      .filter((x) => (x.vgEventId ? String(x.vgEventId) === String(eventId) : !!tracked && x.eventKey === tracked.key))
+      .map((x) => ({ listingId: x.listingId, price: x.price, currency: x.currency }));
+    return own.concat(mates).filter((x) => x.price > 0);
+  }
+
+  /* the score of a scan (the one on screen, or one being stored) */
+  function scoreOf(tracked, st) {
+    st = st || store;
+    const set = scoreSettings();
+    const rows = Object.values(st.sections).flatMap((s) => s.rows);
+    const kind = M.kindOf({ signedIn: rows.some((r) => !r.anon), rows });
+    const stored = saved.filter((x) => x.summary && x.summary.kind === kind);
+    const margin = SC.marginOf({
+      rows, teamListings: teamListingsHere(tracked), rates: fxRates(), kind, settings: set,
+      snapshots: stored.filter((x) => x.summary.score).map((x) => ({ at: x.at, kind, margin: x.summary.score.margin })),
+    });
+    /* demand: the stored scans' deltas; viagogo's last sales only with under 2 of them */
+    const now = Date.now();
+    const recent = stored.filter((x) => x.at >= now - 7 * 864e5).map((x) => x.summary);
+    const sales = recent.length < 2 ? lastSalesHere(tracked) : null;
+    const demand = {};
+    for (const s of Object.values(st.sections)) {
+      demand[s.key] = sales ? SC.demandFromLastSales(sales, s.label, now) : SC.demandOf(recent, s.key, now, kind);
+    }
+    const cur = (rows.find((r) => r.currency) || {}).currency || "USD";
+    return SC.event(st, { faceOf: (s) => faceForScore(s, tracked), rates: fxRates(), margin, settings: set, demand, scanCurrency: cur });
+  }
+
+  /* never in the way of the drawer: a score that cannot be worked out is none */
+  function scoreNow(tracked, st) {
+    /* viagogo's margin and cut: StubHub's prices have neither, so no score there */
+    if (ON_SH) return null;
+    try {
+      return scoreOf(tracked, st);
+    } catch (e) {
+      console.warn("[Seat Tracker] listing score:", e);
+      return null;
+    }
+  }
+
+  /* the score as it stood, kept with a scan being stored */
+  function withScore(scan) {
+    const e = scoreNow(signedIn() ? trackedEvent() : null, M.storeOf(scan));
+    if (e) scan.summary.score = SC.snapshotOf(e);
+    return scan;
+  }
+
+  /* the top of the Listings tab: "Score 82 · best E106 91 · …", the margin */
+  function scoreBlock(e) {
+    const wrap = ui.el("div", "dr-score-block");
+    const line = ui.el("div", "dr-score-line");
+    wrap.append(line);
+    if (e.state === "review") {
+      line.append(ui.el("b", "sc-review", "Under review"), ui.el("span", "m", "no listings on viagogo"));
+      return wrap;
+    }
+    const main = ui.el("span", "dr-score-main");
+    if (e.state === "unpriced") main.append(ui.el("b", null, "No score yet"));
+    else {
+      main.append(ui.button(`Score ${SC.text(e.score, e.plus)}`, "dr-score " + bandClass(e.score), () => {
+        scoreWhy = !scoreWhy;
+        lastBodySig = null;
+        render();
+      }, "How the event's score is made"));
+      const best = e.best.map((k) => e.sections[k]).map((x) => `${x.label} ${SC.text(x.score, x.plus)}`);
+      if (best.length) main.append(document.createTextNode(` · best ${best.join(" · ")}`));
+    }
+    line.append(main, ui.el("span", "m dr-priced", `${e.priced} of ${e.of} ${e.of === 1 ? "section" : "sections"} priced`));
+    if (e.priced < e.of || hereNow())
+      line.append(ui.button(pricesOpen ? "Close prices" : "Add prices", "mini dr-addprices", () => (pricesOpen ? closePrices() : openPrices()),
+        "Face values for the sections with none: kept on this PC, or saved for the team"));
+    wrap.append(ui.el("div", "dr-margin-line", SC.marginLine(e.margin, scoreSettings())));
+    if (scoreWhy && e.state === "scored") {
+      const why = ui.el("div", "dr-score-why");
+      why.append(ui.el("span", "m", "The sections' scores, weighted by the tickets listed in each; sections with no face value are left out."));
+      const list = Object.values(e.sections).filter((x) => x.score !== null).sort((a, b) => b.score - a.score);
+      for (const x of list) why.append(ui.el("span", bandClass(x.score), `${x.label} ${SC.text(x.score, x.plus)} · ${U.plural(x.tickets, "ticket")}`));
+      wrap.append(why);
+    }
+    return wrap;
+  }
+
+  /* Score: Any / 50+ / 80+ / 90+ (sections By section, listings By price) */
+  const SCORE_MINS = [0, 50, 80, 90];
+  /* the filter counts only once something has a score */
+  const scoreFilter = () => (curScore && curScore.state === "scored" && SCORE_MINS.includes(view.minScore) ? view.minScore : 0);
+  const secScore = (s) => {
+    const x = curScore && curScore.sections[s.key];
+    return x && x.score !== null ? x.score : null;
+  };
+  const passesSection = (s) => {
+    const min = scoreFilter();
+    const v = secScore(s);
+    return !min || (v !== null && v >= min);
+  };
+  const passesListing = (r) => {
+    const min = scoreFilter();
+    const x = curScore && curScore.listings[String(r.id)];
+    return !min || (!!x && x.score >= min);
+  };
+
+  function scoreChips() {
+    const box = ui.el("div", "dr-qty dr-scorechips");
+    box.append(ui.el("span", "m", "Score"));
+    const on = scoreFilter();
+    for (const n of SCORE_MINS) {
+      box.append(ui.button(n ? `${n}+` : "Any", on === n ? "on" : "", () => {
+        view.minScore = n;
+        saveView();
+        lastBodySig = null;
+        render();
+      }, n ? `Only ${view.layout === "price" ? "listings" : "sections"} scoring ${n} or more` : "Every score, and sections with none"));
+    }
+    return box;
+  }
+
+  /* a section's score, in the By section table */
+  function secScoreCell(s) {
+    const x = curScore && curScore.sections[s.key];
+    const td = ui.el("td", "n dr-sec-score");
+    if (x && x.noRate) {
+      td.textContent = "no rate";
+      td.title = `No exchange rate today for ${x.faceCur}: no score`;
+    } else if (!x || x.score === null) {
+      td.textContent = "—";
+      td.title = "No face value for this section: no score";
+    } else {
+      td.classList.add(bandClass(x.score));
+      td.textContent = SC.text(x.score, x.plus);
+      if (x.lowData) td.append(ui.el("small", null, "low data"));
+      td.title = `${F.multText(x.mult)} at the cheapest 25% of tickets${x.lowData ? " · fewer than 3 listings" : ""} · open the section for how it is made`;
+    }
+    return td;
+  }
+
+  /* a listing's multiplier: "x1.4" in its score's colour, "—" with no face value */
+  function multEl(tag, r) {
+    const x = !r.sold && curScore ? curScore.listings[String(r.id)] : null;
+    const sec = curScore && curScore.sections[M.keyOf(r)];
+    const el = ui.el(tag, "dr-mult" + (x ? " " + bandClass(x.score) : ""), x ? F.multText(x.mult) : sec && sec.noRate ? "no rate" : "—");
+    if (x && sec) {
+      const cur = r.currency || currencyOfStore();
+      const sell = SC.sellPrice(r.price, curScore.margin.pct, scoreSettings().cut);
+      el.title = `Score ${SC.text(x.score, x.plus)} · sells for ${P.formatMoney(sell, cur)} after the margin and viagogo's cut · face ${faceMoney(sec.face, sec.faceCur)}`;
+    }
+    return el;
+  }
+
+  /* how a section's score is made, in its detail */
+  function scoreWhyBox(s) {
+    const x = curScore && curScore.sections[s.key];
+    if (!x || x.score === null) return null;
+    const cur = currencyOfStore();
+    const sell = SC.sellPrice(x.p25, curScore.margin.pct, scoreSettings().cut);
+    const box = ui.el("div", "dr-score-why");
+    box.append(
+      ui.el("b", bandClass(x.score), `Score ${SC.text(x.score, x.plus)}${x.lowData ? " · low data" : ""}`),
+      ui.el("span", null, `${F.multText(x.mult)} → base ${Math.round(x.base)}`),
+      ui.el("span", null, `profit ${signedNum(x.adj.profit)} · demand ${signedNum(x.adj.demand)} · competition ${signedNum(x.adj.competition)}`),
+      ui.el("span", "m", `the cheapest 25% of tickets, ${P.formatMoney(x.p25, cur)}, sells for ${P.formatMoney(sell, cur)} · face ${faceMoney(x.face, x.faceCur)}${x.split ? " (the dearest of the section's prices)" : ""}`),
+    );
+    return box;
+  }
+
   /* ---------------- stands (eBileta at Air Albania) ------------------ *
    * N, E, S, V and W by the section code's letter, and the corners as their
    * own group. Several can be on at once; none on is everything. */
@@ -3746,6 +3966,397 @@
       if (!here.length) b.classList.add("none");
       box.append(b);
     }
+    return box;
+  }
+
+  /* ---------------- the stage (docs/plans/listing-score.md 7) ---------- *
+   * The event this page is linked to: Tracked, Listed, Holding (yours alone),
+   * Under review, or Passed — set here for the whole team on a hand-made one. */
+
+  /* -> { listed, holding } as you see them: the team's live viagogo listings
+   * on it (yours too), your purchases on it */
+  /* the stage's facts, as the app works them out (SK.events.stageFactsOf):
+   * the team's viagogo listings (teammates' here, yours added: team_prices
+   * holds both), your own listings on any market, your lots */
+  function stageFacts(ev) {
+    const me = state && state.auth && state.auth.userId;
+    const own = ((state && state.listings) || []).filter((l) => l.userId === me)
+      .map((l) => ({ market: l.market || "viagogo", eventKey: l.eventKey, vgEventId: l.vgEventId, status: l.status || "" }));
+    return SK.events.stageFactsOf(ev, {
+      teamPrices: ((state && state.teamPrices) || []).concat(own.filter((l) => l.market === "viagogo")),
+      listings: own,
+      purchases: (state && state.purchases) || [],
+    });
+  }
+
+  function stageNow() {
+    const E = SK.events;
+    const ev = E && E.laneOf && signedIn() ? linkedEvent() : null;
+    if (!ev) return null;
+    const facts = stageFacts(ev);
+    return { ev, lane: E.laneOf(ev, facts), pinned: E.pinnedOf(ev, facts) };
+  }
+
+  function stageLine() {
+    const st = stageNow();
+    if (!st) return null;
+    const line = ui.el("div", "dr-stage-line");
+    line.append(ui.el("span", "m", "Stage: "), ui.el("b", "lane-" + st.lane, SK.events.laneLabel(st.lane)));
+    if (st.ev.site) return line; // a tracked event is never Passed
+    const b = ui.button(st.pinned ? "Undo passed" : "Passed", "mini", () => setPassed(st.ev, !st.pinned, b),
+      st.pinned ? "Back to the stage the team sees"
+        : "Passed, for the whole team: it stays so until a team listing appears or goes, or the event gets tracked");
+    line.append(b);
+    return line;
+  }
+
+  async function setPassed(ev, passed, btn) {
+    if (btn) btn.disabled = true;
+    try {
+      await ui.send("setStagePin", { eventKey: ev.key, passed });
+      note(passed ? `#${ev.num} ${ev.title} is Passed, for the whole team.` : `#${ev.num} ${ev.title} is no longer Passed.`);
+      await refresh();
+    } catch (e) {
+      note(e.message, true);
+    }
+    if (btn) btn.disabled = false;
+    lastBodySig = null;
+    render();
+  }
+
+  /* ---------------- the prices panel (docs/plans/listing-score.md 6) --- *
+   * Face values for the sections that have none, typed or pasted. Use here
+   * keeps them on this PC for this viagogo event (ui.vgPrices, until the day
+   * after the event) and the score uses them at once. Save for team puts
+   * them on the team's price list: on the event this page is linked to; on
+   * a guessed event only once you say it is that one (the pairing question);
+   * with no event, on a hand-made event made from the page. */
+
+  let vgPrices = {}; // viagogo event id -> { currency, prices: { label: amount }, until }
+  let pricesOpen = false;
+  const pricesTyped = new Map(); // section label -> what is typed, kept across redraws
+  let pricesPaste = "";
+  let pricesUnknown = null; // { missing: [name], priced: [name] } from the last Fill
+  let pricesCur = ""; // the currency picked in the panel
+  let pricesAsk = null; // { step: "pair" | "link" | "move", key, num, title, text }
+  let pricesBusy = false;
+
+  /* the ones whose event is not over */
+  function keptPrices(all) {
+    const now = Date.now();
+    return Object.fromEntries(Object.entries(all || {}).filter(([, x]) => x && x.prices && !(x.until && x.until < now)));
+  }
+  const hereNow = () => {
+    const x = eventId && vgPrices[eventId];
+    return x && x.prices && !(x.until && x.until < Date.now()) ? x : null;
+  };
+  function hereFace(s) {
+    const x = hereNow();
+    const a = x ? Number(x.prices[s.label]) : 0;
+    return a > 0 ? { amount: a, currency: x.currency, split: false } : null;
+  }
+  async function saveHere() {
+    try {
+      const { ui: u } = await chrome.storage.local.get("ui");
+      await chrome.storage.local.set({ ui: Object.assign({}, u || {}, { vgPrices }) });
+    } catch (e) {
+      /* kept in memory for this page */
+    }
+  }
+  /* kept until the day after the event, and at least a day (a page still
+   * selling an event whose day has passed: postponed, or misread); 60 days
+   * when its day is not known */
+  function hereUntil(tracked) {
+    const start = (tracked && tracked.startsAt) || Date.parse(info.start || "") || 0;
+    return start > 0 ? Math.max(start, Date.now()) + 864e5 : Date.now() + 60 * 864e5;
+  }
+
+  function openPrices() {
+    pricesOpen = true;
+    pricesAsk = null;
+    lastBodySig = null;
+    render();
+    const b = app.querySelector(".dr-body");
+    if (b) b.scrollTop = 0;
+  }
+  function closePrices() {
+    pricesOpen = false;
+    pricesAsk = null;
+    lastBodySig = null;
+    render();
+  }
+
+  /* the sections with listings and no face value from the team, the site or
+   * a face link; those priced with Use here stay, so their prices can change */
+  function pricesRows(tracked) {
+    if (!curScore) return [];
+    return Object.values(store.sections)
+      .filter((s) => {
+        const x = curScore.sections[s.key];
+        return x && x.listings > 0 && !faceForScore(s, tracked, true);
+      })
+      .sort((a, b) => a.label.localeCompare(b.label, "en", { numeric: true }));
+  }
+
+  /* the venue this page names, when Seat Tracker has it */
+  function pageVenue() {
+    const venues = (state && state.venues) || [];
+    if (!SK.events || !venues.length) return null;
+    const d = SK.events.draftFromViagogo({ name: info.name, start: info.start, venue: info.venue, vgEventId: eventId, url: pageLink() }, venues);
+    return d.venueId ? venues.find((v) => v.id === d.venueId) || null : null;
+  }
+
+  /* picked; else what is kept here; else the event's face-value currency, its
+   * price list's, its venue's country's; else EUR */
+  function pricesCurrency(tracked) {
+    const ok = (c) => !!c && P.CURRENCIES.includes(c);
+    if (ok(pricesCur)) return pricesCur;
+    const x = hereNow();
+    if (x && ok(x.currency)) return x.currency;
+    if (tracked && ok(tracked.faceCurrency)) return tracked.faceCurrency;
+    if (tracked && tracked.site) return listCurrency(tracked);
+    const venue = (tracked && tracked.venue) || pageVenue();
+    return SC.currencyOfCountry(venue && venue.country);
+  }
+
+  /* what a section's box holds: typed, else the price kept here */
+  function boxOf(label) {
+    if (pricesTyped.has(label)) return pricesTyped.get(label);
+    const x = hereNow();
+    return x && Number(x.prices[label]) > 0 ? String(x.prices[label]) : "";
+  }
+  /* -> { prices: [{ label, amount }], bad: [label] } (a box that is not a price) */
+  function pricesOfBoxes(rows) {
+    const prices = [], bad = [];
+    for (const s of rows) {
+      const raw = String(boxOf(s.label)).trim();
+      if (!raw) continue;
+      const n = SC.parseAmount(raw);
+      if (n > 0) prices.push({ label: s.label, amount: n });
+      else bad.push(s.label);
+    }
+    return { prices, bad };
+  }
+
+  function fillPrices(rows) {
+    const { prices, unknown } = SC.parsePriceList(pricesPaste, rows.map((s) => s.label));
+    for (const p of prices) pricesTyped.set(p.label, String(p.amount));
+    const onPage = new Set(Object.values(store.sections).map((s) => U.normKey(s.label)));
+    pricesUnknown = {
+      missing: unknown.filter((n) => !onPage.has(U.normKey(n))),
+      priced: unknown.filter((n) => onPage.has(U.normKey(n))),
+    };
+    lastBodySig = null;
+    render();
+  }
+
+  function useHere(rows, tracked) {
+    const { prices, bad } = pricesOfBoxes(rows);
+    if (bad.length) return note(`Not a price: ${bad.join(", ")}.`, true);
+    const was = hereNow();
+    const keep = {};
+    /* a section not in the rows now (no listings in this scan) keeps its price */
+    if (was) for (const [k, v] of Object.entries(was.prices)) if (!rows.some((s) => s.label === k)) keep[k] = v;
+    for (const p of prices) keep[p.label] = p.amount;
+    if (Object.keys(keep).length) vgPrices[eventId] = { currency: pricesCurrency(tracked), prices: keep, until: hereUntil(tracked) };
+    else delete vgPrices[eventId];
+    saveHere();
+    pricesTyped.clear();
+    note(prices.length
+      ? `${U.plural(prices.length, "price")} kept on this PC for this event: the score uses ${prices.length === 1 ? "it" : "them"} now.`
+      : "No price is kept on this PC for this event now.");
+    lastBodySig = null;
+    render();
+  }
+
+  /* Save for team. step: "start" (the button), "yes" (it is the guessed
+   * event: link it, then save), "new" (a hand-made event from the page).
+   * opts: { key, confirmed } */
+  async function pricesGo(step, rows, tracked, opts) {
+    const E = SK.events;
+    opts = opts || {};
+    const { prices, bad } = pricesOfBoxes(rows);
+    if (bad.length) return note(`Not a price: ${bad.join(", ")}.`, true);
+    if (!prices.length) return note("Type a price first.", true);
+    const linked = linkedEvent();
+    /* prices never go onto a guessed event without the answer */
+    if (step === "start" && !linked && tracked) {
+      pricesAsk = { step: "pair", key: tracked.key, num: tracked.num, title: tracked.title };
+      lastBodySig = null;
+      render();
+      return;
+    }
+    const currency = pricesCurrency(tracked);
+    pricesBusy = true;
+    lastBodySig = null;
+    render();
+    try {
+      let msg = null;
+      if (linked) msg = { eventKey: linked.key };
+      else if (step === "yes") {
+        const ev = (state.events || []).find((e) => e.key === opts.key);
+        if (!ev) throw new Error("That event no longer exists.");
+        const d = E.formOf(ev);
+        if (!d.viagogo.some((x) => E.parseLink(x, "viagogo").id === eventId)) d.viagogo.push(pageLink());
+        const out = await ui.send("updateEventInfo", { key: ev.key, fields: E.formFields(d), confirmed: !!opts.confirmed });
+        if (out && out.confirm) pricesAsk = { step: "link", key: ev.key, text: out.text };
+        else msg = { eventKey: ev.key };
+      } else {
+        const d = E.draftFromViagogo(
+          { name: info.name, start: info.start, venue: info.venue, vgEventId: eventId, url: pageLink() },
+          (state && state.venues) || [],
+        );
+        if (!d.venueId) {
+          /* the one thing a new event needs and the page cannot say: the venue, in the form */
+          pricesAsk = null;
+          note("Seat Tracker does not have this page's venue yet: create the event with its venue, then save the prices.", true);
+          openCreate();
+        } else {
+          d.faceCurrency = currency;
+          msg = { eventKey: null, draft: E.formFields(d), confirmed: !!opts.confirmed };
+        }
+      }
+      if (msg) {
+        const out = await ui.send("savePricesForTeam", Object.assign(msg, { vgEventId: eventId, currency, prices }));
+        if (out && out.confirm) pricesAsk = { step: "move", text: out.text };
+        else pricesSaved(out, prices);
+      }
+    } catch (e) {
+      note(e.message, true);
+    }
+    pricesBusy = false;
+    lastBodySig = null;
+    render();
+  }
+
+  function pricesSaved(out, prices) {
+    const unmatched = out.unmatched || [];
+    const x = hereNow();
+    if (x) {
+      /* saved: no longer this PC's; a section the event has no sector for stays here */
+      for (const p of prices) if (!unmatched.includes(p.label)) delete x.prices[p.label];
+      if (!Object.keys(x.prices).length) delete vgPrices[eventId];
+      saveHere();
+    }
+    pricesTyped.clear();
+    pricesPaste = "";
+    pricesUnknown = null;
+    pricesAsk = null;
+    pricesOpen = false;
+    const parts = [`${U.plural(out.saved, "price")} saved for the team${out.created ? " on a new event made from this page" : ""}.`];
+    if (out.added && out.added.length) parts.push(`Added to the venue: ${out.added.join(", ")}.`);
+    if (unmatched.length) parts.push(`No sector on the event for ${unmatched.join(", ")}: not saved.`);
+    note(parts.join(" "));
+    refresh();
+  }
+
+  function pricesQuestion(rows, tracked) {
+    const a = pricesAsk;
+    const box = ui.el("div", "dr-prices-ask warn");
+    const back = ui.button("Back", "ghost", () => { pricesAsk = null; lastBodySig = null; render(); });
+    const go = (label, cls, fn, why) => {
+      const b = ui.button(label, cls, fn, why);
+      b.disabled = pricesBusy;
+      return b;
+    };
+    if (a.step === "pair") {
+      box.append(
+        ui.el("span", null, `Is this page #${a.num} ${a.title}?`),
+        go(`Yes, it's #${a.num} ${a.title}`, "primary", () => pricesGo("yes", rows, tracked, { key: a.key }),
+          "Adds this page as a viagogo link of that event, then saves the prices on it"),
+        go("No, a new event", "", () => pricesGo("new", rows, tracked), "A new event made from this page, with these prices"),
+        back,
+      );
+    } else if (a.step === "link") {
+      box.append(ui.el("span", null, a.text), go("Link and save", "primary", () => pricesGo("yes", rows, tracked, { key: a.key, confirmed: true })), back);
+    } else {
+      box.append(ui.el("span", null, a.text), go("Create and save", "primary", () => pricesGo("new", rows, tracked, { confirmed: true })), back);
+    }
+    return box;
+  }
+
+  function pricesPanel(tracked) {
+    const rows = pricesRows(tracked);
+    const here = hereNow();
+    const box = ui.el("div", "dr-prices-panel");
+    const head = ui.el("div", "dr-prices-head");
+    head.append(
+      ui.el("b", null, rows.length ? `Face values for ${U.plural(rows.length, "section")}` : "Every section has a face value"),
+      ui.el("span", "m", "What the ticket site sells one ticket for."),
+      ui.el("span", "spacer"),
+    );
+    const cur = ui.el("select", "dr-prices-cur");
+    cur.setAttribute("aria-label", "Currency of these prices");
+    const curNow = pricesCurrency(tracked);
+    for (const c of P.CURRENCIES) {
+      const o = ui.el("option", null, c);
+      o.value = c;
+      o.selected = c === curNow;
+      cur.append(o);
+    }
+    cur.addEventListener("change", () => { pricesCur = cur.value; });
+    head.append(cur, ui.button("✕", "ghost icon", () => closePrices(), "Close"));
+    box.append(head);
+
+    const ul = ui.el("ul", "dr-prices-list");
+    for (const s of rows) {
+      const li = ui.el("li", "dr-prices-row");
+      const input = ui.el("input");
+      input.type = "text";
+      input.inputMode = "decimal";
+      input.placeholder = "price";
+      input.value = boxOf(s.label);
+      input.setAttribute("aria-label", `Face value of ${s.label}`);
+      input.addEventListener("input", () => pricesTyped.set(s.label, input.value));
+      const x = curScore.sections[s.key];
+      const kept = here && Number(here.prices[s.label]) > 0;
+      li.append(ui.el("b", null, s.label), input, ui.el("span", "m", U.plural(x.listings, "listing") + (kept ? " · kept on this PC" : "")));
+      ul.append(li);
+    }
+    box.append(ul);
+
+    const paste = ui.el("div", "dr-prices-pastebox");
+    const ta = ui.el("textarea", "dr-prices-paste");
+    ta.rows = 2;
+    ta.placeholder = "Or paste a list: A 30, B 45, VIP 120";
+    ta.value = pricesPaste;
+    ta.setAttribute("aria-label", "A list of section prices");
+    ta.addEventListener("input", () => { pricesPaste = ta.value; });
+    paste.append(ta, ui.button("Fill", "mini", () => fillPrices(rows), "Put each pasted price in its section's box"));
+    box.append(paste);
+    if (pricesUnknown && (pricesUnknown.missing.length || pricesUnknown.priced.length)) {
+      const why = [];
+      if (pricesUnknown.missing.length) why.push(`Not on this page: ${pricesUnknown.missing.join(", ")}`);
+      if (pricesUnknown.priced.length) why.push(`Has a face value already: ${pricesUnknown.priced.join(", ")}`);
+      box.append(ui.el("div", "m dr-prices-unknown", why.join(" · ")));
+    }
+
+    if (pricesAsk) box.append(pricesQuestion(rows, tracked));
+    else if (rows.length) {
+      const act = ui.el("div", "dr-prices-actions");
+      act.append(ui.button("Use here", "", () => useHere(rows, tracked),
+        "Keep these prices on this PC for this viagogo event, until the day after it: the score uses them at once"));
+      if (signedIn()) {
+        const b = ui.button(pricesBusy ? "Saving…" : "Save for team", "primary", () => pricesGo("start", rows, tracked),
+          "Put these prices on the team's price list, on the event this page is");
+        b.disabled = pricesBusy;
+        act.append(b);
+      }
+      box.append(act);
+    }
+    return box;
+  }
+
+  /* By price, "No price" on a page no event tracks: the way to the panel */
+  function noPriceHint(sections) {
+    const box = ui.el("div", "dr-noprice");
+    const head = ui.el("div", "dr-noprice-head");
+    head.append(
+      ui.el("b", null, `${U.plural(sections.length, "section")} without a face value`),
+      ui.el("span", "spacer"),
+      ui.button("Add prices", "mini", () => openPrices(), "Face values for these sections: kept on this PC, or saved for the team"),
+    );
+    box.append(head);
     return box;
   }
 
@@ -3815,7 +4426,7 @@
       cur.append(o);
     }
     cur.addEventListener("change", () => { view.priceCur = cur.value; saveView(); });
-    head.append(cur);
+    head.append(cur, ui.button("Add prices", "mini", () => openPrices(), "The prices panel: paste a list, keep prices on this PC, or save them for the team"));
     box.append(head);
 
     const ul = ui.el("ul", "dr-noprice-list");
@@ -3890,11 +4501,12 @@
     for (const [h, why] of [
       ["#", "Place in this list"],
       ["Price", ON_SH ? "StubHub's price for one ticket, without fees" : "viagogo's display price for one ticket"],
+      ON_SH ? null : ["×", "Its sell price (after the margin and viagogo's cut) over the section's face value, in its score's colour"],
       ["Section", ""],
       ["Row", ""],
       ["Tickets", "How many a buyer can take: \"1–10 together\" is any number from 1 to 10"],
       ["Details", "What viagogo says about the listing"],
-    ]) {
+    ].filter(Boolean)) {
       const th = ui.el("th", null, h);
       if (why) th.title = why;
       head.append(th);
@@ -3917,6 +4529,7 @@
         [details, "details"],
       ];
       for (const [text, cls] of cells) tr.append(ui.el("td", cls, text));
+      if (!ON_SH) tr.insertBefore(multEl("td", r), tr.children[2]);
       if (r.was) tr.children[1].title = `was ${price(r.was)}`;
       tbody.append(tr);
     });
@@ -3964,7 +4577,8 @@
       ["gap", "Sort: biggest gap"],
       ["cheapest", "Sort: cheapest"],
       ["listings", "Sort: most listings"],
-    ]) {
+      ON_SH ? null : ["score", "Sort: best score"],
+    ].filter(Boolean)) {
       const o = ui.el("option", null, label);
       o.value = value;
       o.selected = view.sort === value;
@@ -4003,6 +4617,7 @@
       view.instant,
       view.instant ? boughtIds() : null,
       view.sort,
+      view.minScore,
       view.closed,
       view.tab,
       view.stands,
@@ -4032,6 +4647,20 @@
       /* the other platform's stored scans, and which of them is shown */
       [other.id, other.list.map((x) => x.dbId), Object.keys(other.full), other.problem, view.plat, view.chOther],
       state && state.fxDays ? Object.keys(state.fxDays).length : 0,
+      /* the listing score: its settings, its open breakdown, where prices came from, stored summaries */
+      state && state.settings ? state.settings.vgScore : null,
+      scoreWhy,
+      tracked ? tracked.sectors.map((x) => (x.price ? x.price.source : "")) : null,
+      saved.map((x) => (x.summary ? 1 : 0)),
+      ((state && state.listings) || []).filter((l) => String(l.vgEventId || "") === String(eventId)).map((l) => [l.id, l.price]),
+      /* the prices panel: open, its question, busy, the last Fill, the prices kept on this PC */
+      pricesOpen,
+      pricesAsk,
+      pricesBusy,
+      pricesUnknown,
+      hereNow(),
+      /* the stage of the event this page is linked to */
+      (() => { const st = stageNow(); return st ? [st.ev.key, st.lane, st.pinned] : null; })(),
     ]);
   }
 
@@ -4065,6 +4694,7 @@
     const all = view.instant ? M.totals(scanned) : null;
     const t = M.totals(shown);
     const tracked = state.auth && state.auth.signedIn ? trackedEvent() : null;
+    curScore = store.scan ? scoreNow(tracked) : null;
 
     /* top: grip, bar (with the live scan progress) and notice — cheap to
      * rebuild every time, so this always shows the latest without touching
@@ -4132,6 +4762,10 @@
     } else if (view.tab === "sections") {
       body.append(sectionsView(tracked));
     } else {
+    const stage = stageLine();
+    if (stage) body.append(stage);
+    if (curScore && store.scan.complete) body.append(scoreBlock(curScore));
+    if (pricesOpen && curScore && store.scan.complete && curScore.state !== "review") body.append(pricesPanel(tracked));
     /* F1-F3: this page's scan and the other platform's newest stored one, as one list */
     const oLatest = otherLatest();
     if (oLatest) body.append(platSwitch([["all", "All"], ["viagogo", "viagogo"], ["stubhub", "StubHub"]], view.plat, (v) => { view.plat = v; }));
@@ -4154,6 +4788,7 @@
       const list = M.sectionsView(shown, {
         onlyMine: view.onlyMine,
         sort: view.sort,
+        scoreOf: secScore,
       });
       const results = ui.el("div", "dr-results");
       const tableHost = ui.el("div", "dr-table-host");
@@ -4164,11 +4799,17 @@
         const matched = searchSections(list, view.q);
         /* eBileta's stands: a filter over the search, in both layouts */
         const stands = standsHere(matched, tracked);
-        const shown = stands ? matched.filter((s) => inStand(s.label)) : matched;
+        const inStands = stands ? matched.filter((s) => inStand(s.label)) : matched;
+        /* the score filter: By section, a section's score; By price, each listing's own */
+        const minScore = scoreFilter();
+        const shown = minScore && view.layout !== "price" ? inStands.filter(passesSection) : inStands;
         tableHost.textContent = "";
         chartHost.textContent = "";
         if (stands) tableHost.append(standChips(matched));
-        if (shown.length) {
+        if (curScore && curScore.state === "scored" && view.layout !== "price") tableHost.append(scoreChips());
+        if (minScore && !shown.length && inStands.length) {
+          tableHost.append(ui.el("p", "dr-empty dr-noscore", `No section scores ${minScore}+ yet.`));
+        } else if (shown.length) {
           if (view.q.trim() && shown.length !== list.length)
             tableHost.append(
               ui.el(
@@ -4180,11 +4821,13 @@
           if (view.layout === "price") {
             const groups = sectorPrices(shown, tracked);
             const group = view.price ? groups.find((g) => g.amount === view.price) : null;
-            const found = M.byPrice(group ? group.sections : shown, view.qty);
+            const found = M.byPrice(group ? group.sections : shown, view.qty).filter(passesListing);
             tableHost.append(qtyChips(found));
+            if (curScore && curScore.state === "scored") tableHost.append(scoreChips());
             if (groups.length) tableHost.append(priceChips(groups));
-            if (group && group.amount === -1 && tracked) tableHost.append(noPricePanel(group.sections, tracked));
+            if (group && group.amount === -1) tableHost.append(tracked ? noPricePanel(group.sections, tracked) : noPriceHint(group.sections));
             if (found.length) tableHost.append(priceTable(found));
+            else if (minScore) tableHost.append(ui.el("p", "dr-empty dr-noscore", `No listing scores ${minScore}+ yet.`));
             else tableHost.append(ui.el("p", "dr-empty", view.qty
               ? `No listing ${view.qty === "single" ? "is a single ticket" : view.qty === "over10" ? "sells more than 10 tickets" : `sells ${U.plural(view.qty, "ticket")}`}${view.instant ? " with instant download" : ""}${group ? " at this sector price" : ""}.`
               : group ? "No listing for sale at this sector price." : "No listing for sale here."));

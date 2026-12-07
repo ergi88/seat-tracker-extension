@@ -475,6 +475,9 @@ create table if not exists public.fx_rates (
   fetched_by text,
   updated_at timestamptz not null default now()
 );
+-- when the source last changed the rates it gave (iliria98.com: its "Përditësuar" time);
+-- null for a day read before 2026-12-06 (ExchangeRate-API gave none)
+alter table public.fx_rates add column if not exists rates_at timestamptz;
 
 -- ------------------------------------------------------------ buy tracker
 -- The ticket-site logins each person buys with, and what each bought. Both
@@ -549,6 +552,25 @@ create table if not exists public.sector_prices (
   updated_at timestamptz not null default now(),
   primary key (event_key, sector_id)
 );
+-- source: 'typed' by someone, or 'learned' from what a lot cost (the app
+-- fills an empty price from a new lot). Only typed prices are face values
+-- for the listing score (docs/plans/listing-score.md 4.3).
+-- Prices learned from a lot before the column: the same event, sector,
+-- amount and currency as a lot. Only in the run that adds the column (it
+-- runs as the database owner, past the owner-only rule on lots): later, a
+-- face price typed that equals a lot (buying at face) is typed, not learned.
+do $$ begin
+  if not exists (select 1 from information_schema.columns
+                  where table_schema = 'public' and table_name = 'sector_prices' and column_name = 'source') then
+    alter table public.sector_prices add column source text not null default 'typed';
+    update public.sector_prices sp set source = 'learned'
+     where exists (select 1 from public.purchases p
+       where p.event_key = sp.event_key and p.sector_id = sp.sector_id and p.price = sp.amount and p.currency = sp.currency);
+  end if;
+end $$;
+do $$ begin
+  alter table public.sector_prices add constraint sector_prices_source_check check (source in ('typed', 'learned'));
+exception when duplicate_object then null; end $$;
 
 -- ------------------------------------------------------- viagogo last sales
 
@@ -1825,6 +1847,17 @@ alter table public.events add column if not exists links         jsonb not null 
 alter table public.events add column if not exists ticket_url    text not null default '';
 alter table public.events add column if not exists face_currency text not null default '';
 alter table public.events add column if not exists notes         text not null default '';
+-- The Stage (docs/plans/listing-score.md, 7) is worked out, never stored;
+-- only "Passed", set by hand for the whole team, is kept, as a pin over the
+-- stage the team saw then (listed or review): it holds while that stays.
+--   stage_pin    null or 'passed'
+--   pinned_over  the team's stage when it was set: 'listed' or 'review'
+alter table public.events add column if not exists stage_pin     text;
+alter table public.events add column if not exists pinned_over   text;
+alter table public.events drop constraint if exists events_stage_pin_check;
+alter table public.events add constraint events_stage_pin_check check (
+  (stage_pin is null and pinned_over is null) or
+  (stage_pin = 'passed' and pinned_over is not null and pinned_over in ('listed', 'review') and site is null));
 create index if not exists events_links on public.events using gin (links jsonb_path_ops);
 create index if not exists events_venue on public.events (venue_id);
 -- one event per venue, day and time; no time = the day's one "TBA" slot;
@@ -2063,6 +2096,41 @@ language sql stable security definer set search_path = public as $$
      and e.links @> jsonb_build_array(jsonb_build_object('market', p_market, 'id', p_id))
    limit 1
 $$;
+
+-- Passed (events.stage_pin) drops when a team viagogo listing on the event
+-- appears or goes (docs/plans/listing-score.md 7): a live one written, one
+-- turning live or not live (sold out, deactivated), a live one deleted or
+-- moved from one event to another (both). A price change is neither. On the event itself or one of its viagogo events.
+-- StubHub listings are their owner's alone, so they never touch it. The
+-- listing write never fails because of it.
+create or replace function public.listing_drops_pin() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  v_was boolean := false; v_is boolean := false;
+  v_old text[] := '{}'::text[]; v_new text[] := '{}'::text[];
+  v_keys text[];
+begin
+  if tg_op in ('UPDATE', 'DELETE') then
+    v_was := old.market = 'viagogo' and coalesce(nullif(old.status, ''), 'active') ~* '^(active|pending|live)';
+    v_old := array_remove(array[old.event_key, public.event_of_vg(old.vg_event_id)], null);
+  end if;
+  if tg_op in ('INSERT', 'UPDATE') then
+    v_is := new.market = 'viagogo' and coalesce(nullif(new.status, ''), 'active') ~* '^(active|pending|live)';
+    v_new := array_remove(array[new.event_key, public.event_of_vg(new.vg_event_id)], null);
+  end if;
+  v_keys := v_old || v_new;
+  if v_was is distinct from v_is or (v_was and v_is and not (v_old @> v_new and v_new @> v_old)) then
+    begin
+      update public.events set stage_pin = null, pinned_over = null
+       where stage_pin is not null and key = any(v_keys);
+    exception when others then null;
+    end;
+  end if;
+  return null;
+end $$;
+drop trigger if exists listings_drop_pin on public.listings;
+create trigger listings_drop_pin after insert or update of status, market, event_key, vg_event_id or delete on public.listings
+  for each row execute function public.listing_drops_pin();
 
 -- The sector of an event a section's text names, folded ("e 106" = E106):
 -- a ticket site's sectors, or a hand-made event's venue sections (the code is
@@ -2305,8 +2373,8 @@ begin
      and exists (select 1 from public.event_features ei where ei.event_key = p_into and ei.user_id = eo.user_id);
   update public.event_features set event_key = p_into where event_key = p_from;
   -- now(): a PC's next pull (newer than what it has) brings them
-  insert into public.sector_prices (event_key, sector_id, amount, currency, updated_by, updated_at)
-  select p_into, x.sid, sp.amount, sp.currency, sp.updated_by, now()
+  insert into public.sector_prices (event_key, sector_id, amount, currency, updated_by, updated_at, source)
+  select p_into, x.sid, sp.amount, sp.currency, sp.updated_by, now(), sp.source
     from public.sector_prices sp cross join lateral (select public.sector_of_text(p_into, sp.sector_id) as sid) x
    where sp.event_key = p_from and x.sid is not null
   on conflict (event_key, sector_id) do nothing;

@@ -20,7 +20,7 @@ what the extension reads, what it keeps, where it sends it and who can see it.
 | Your StubHub listings and sales (event, section, row, quantity, price, payout, status, order number, date) | your own StubHub My listings and My sales pages, while you have them open and are signed in to StubHub, only after you turn StubHub on | to show profit and warn you about selling the same ticket twice. **The buyer's details are dropped inside the page and never read or saved.** |
 | Buying accounts you enter (email, first and last name, birthday, notes), purchases, tickets, payouts and deposits | you | to fill in names on eBileta's checkout page and to keep your stock and money in order |
 | Messages you send to teammates, and commands you send from your phone | you | team coordination |
-| Exchange rates | open.er-api.com (nothing about you is sent) | to show prices in lek |
+| Exchange rates | iliria98.com, Iliria'98's public exchange-rate page (nothing about you is sent) | to show prices in lek |
 
 Seat Tracker does **not** read your browsing history, does not run on any site other than the ticket
 sites, viagogo and (once you turn it on) StubHub listed in its permissions, does not track your location (viagogo's own location

@@ -197,7 +197,7 @@ const Remote = (() => {
   const toHandoverItem = r => ({ handoverId: String(r.handover_id), userId: r.user_id, ref: String(r.ref), toKey: String(r.to_key), lek: numOr(r.lek) });
 
   /* the team's price list: what a ticket costs in one sector, typed in the app */
-  const toSectorPrice = r => ({ amount: Number(r.amount), currency: r.currency || 'ALL', updatedAt: time(r.updated_at) });
+  const toSectorPrice = r => ({ amount: Number(r.amount), currency: r.currency || 'ALL', source: r.source || 'typed', updatedAt: time(r.updated_at) });
 
   /* one person's Features on one event, keyed "<user>|<event key>" */
   const putFeature = (m, r) => {
@@ -250,8 +250,12 @@ const Remote = (() => {
       put: (m, r) => { m.sales[r.sale_id] = toSale(r); } },
     { name: 'teamPrices', table: 'team_prices', ts: 'seen_at', clear: m => { m.teamPrices = {}; },
       put: (m, r) => { m.teamPrices[r.listing_id] = toTeamPrice(r); } },
-    { name: 'fx', table: 'fx_rates', ts: 'updated_at', clear: m => { m.fx = {}; },
-      put: (m, r) => { m.fx[String(r.day).slice(0, 10)] = r.lek_per || {}; } },
+    { name: 'fx', table: 'fx_rates', ts: 'updated_at', clear: m => { m.fx = {}; m.fxAt = {}; },
+      put: (m, r) => {
+        const day = String(r.day).slice(0, 10);
+        m.fx[day] = r.lek_per || {};
+        (m.fxAt = m.fxAt || {})[day] = { source: r.source || '', ratesAt: time(r.rates_at), fetchedAt: time(r.updated_at) };
+      } },
     /* optional, like sales: a database without the buy tracker syncs everything else */
     { name: 'accounts', table: 'buy_accounts', ts: 'updated_at', optional: true, clear: m => { m.accounts = {}; },
       put: (m, r) => { m.accounts[r.id] = toAccount(r); } },
@@ -674,7 +678,8 @@ const Remote = (() => {
    * rows or summary (rows: null): the rows of the scans picked to compare
    * come with vgScanRows. */
   /* StubHub's scans are in the same tables, market 'stubhub' (docs/plans/stubhub.md phase 2) */
-  const VG_SCAN_LIST = 'id,user_id,market,vg_event_id,event_key,name,start_text,scanned_at,signed_in,complete,shown,total,listings,currency,saved_by,created_at';
+  /* with each scan's small summary: the listing score's demand and margin (docs/plans/listing-score.md) */
+  const VG_SCAN_LIST = 'id,user_id,market,vg_event_id,event_key,name,start_text,scanned_at,signed_in,complete,shown,total,listings,currency,saved_by,created_at,summary';
   const mk = market => (market === 'stubhub' ? 'stubhub' : 'viagogo');
   /* -> { answer: save_vg_scan's answer, list: the event's stored scans now } */
   async function saveVgScan(row, replaceId, auto) {
@@ -700,7 +705,7 @@ const Remote = (() => {
   }
   /* every team scan stored before the cutoff, by event and time, with its summary */
   async function dueVgScans(cutoffIso, limit) {
-    const rows = await Supa.rest('GET', `vg_scans?select=${VG_SCAN_LIST},summary&scanned_at=lt.${enc(cutoffIso)}&order=market.asc,vg_event_id.asc,scanned_at.asc&limit=${Number(limit) || 1000}`);
+    const rows = await Supa.rest('GET', `vg_scans?select=${VG_SCAN_LIST}&scanned_at=lt.${enc(cutoffIso)}&order=market.asc,vg_event_id.asc,scanned_at.asc&limit=${Number(limit) || 1000}`);
     return (rows || []).map(SK.market.scanFromRow);
   }
   /* the newest stored scan of each of these viagogo events (Features: Scan
@@ -909,13 +914,41 @@ const Remote = (() => {
     return toSale(r);
   }
 
-  /* one row per day for the whole team; a second PC's insert is ignored */
-  async function saveFx(day, lekPer, source, by) {
-    const out = await Supa.rest('POST', 'fx_rates', {
-      body: [{ day, lek_per: lekPer, source, fetched_by: by }],
-      prefer: 'resolution=ignore-duplicates,return=representation'
+  /* the team's latest reading of the rates -> { day, fetchedAt } | null */
+  async function fxNewest() {
+    const r = first(await Supa.rest('GET', 'fx_rates?select=day,source,rates_at,updated_at&order=updated_at.desc&limit=1'));
+    if (!r) return null;
+    const day = String(r.day).slice(0, 10);
+    const fetchedAt = time(r.updated_at);
+    await mutateMirror(m => {
+      const was = (m.fxAt = m.fxAt || {})[day] || {};
+      m.fxAt[day] = Object.assign({}, was, { source: r.source || was.source || '', ratesAt: time(r.rates_at) || was.ratesAt || 0, fetchedAt });
     });
-    await mutateMirror(m => { m.fx[day] = (first(out) || {}).lek_per || lekPer; });
+    return { day, fetchedAt };
+  }
+
+  /* one row per day for the whole team; a reading later the same day
+   * replaces it (every 12 hours: a day keeps its latest rates).
+   * ratesAt: when the source last changed its rates (ISO), or null. A
+   * database that has not run the schema with fx_rates.rates_at yet still
+   * gets the rates, without it. */
+  async function saveFx(day, lekPer, source, by, ratesAt) {
+    const row = { day, lek_per: lekPer, source, fetched_by: by };
+    if (ratesAt) row.rates_at = ratesAt;
+    const post = body => Supa.rest('POST', 'fx_rates', { body: [body], prefer: 'resolution=merge-duplicates,return=representation' });
+    let out;
+    try {
+      out = await post(row);
+    } catch (e) {
+      if (!row.rates_at || !/rates_at/i.test(String(e && e.message))) throw e;
+      delete row.rates_at;
+      out = await post(row);
+    }
+    const saved = first(out) || row;
+    await mutateMirror(m => {
+      m.fx[day] = saved.lek_per || lekPer;
+      (m.fxAt = m.fxAt || {})[day] = { source: saved.source || source, ratesAt: time(saved.rates_at), fetchedAt: time(saved.updated_at) || Date.now() };
+    });
     return (out || []).length > 0;
   }
 
@@ -1115,7 +1148,7 @@ const Remote = (() => {
     pull, toEvent, toRequest, toVenue,
     insertEvent, createEvent, patchEvent, deleteEvent, linkEventItems, mergeIntoSiteEvent, insertVenue, patchVenue, deleteVenue,
     insertRequest, insertRequests, patchRequest, insertAccount, insertPurchases, insertTickets, insertReservation, confirmReservation, deleteReservation, deleteRequest, deleteRequests, saveListings, patchListing, patchListings, deleteListings, saveSales, patchSales,
-    patchTickets, unlinkTickets, shareSell, shareUnlink, insertSale, insertLastSale, patchLastSale, saveVgScan, listVgScans, vgScanRows, deleteVgScan, dueVgScans, compactVgDay, latestVgScans, latestMarketScans, saveFx,
+    patchTickets, unlinkTickets, shareSell, shareUnlink, insertSale, insertLastSale, patchLastSale, saveVgScan, listVgScans, vgScanRows, deleteVgScan, dueVgScans, compactVgDay, latestVgScans, latestMarketScans, saveFx, fxNewest,
     saveFeatures,
     addSectionNames, mapSectionName, dropSectionName, allScanSummaries,
     baselineState, casState, resetState, forgetRequest,

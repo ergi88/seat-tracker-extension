@@ -30,7 +30,7 @@ const StubHub = (() => {
   const DRAWER_JS = [
     'core/util.js', 'core/events.js', 'core/features.js', 'core/rules.js', 'core/registry.js', 'core/settings.js',
     'core/profit.js', 'core/help.js', 'sites/ebileta.js', 'sites/efinity.js', 'sites/posttick.js', 'core/names.js',
-    'core/viagogo.js', 'core/stubhub.js', 'core/market.js', 'core/team.js', 'core/face.js', 'core/lastsales.js',
+    'core/viagogo.js', 'core/stubhub.js', 'core/market.js', 'core/team.js', 'core/face.js', 'core/score.js', 'core/lastsales.js',
     'ui/components.js', 'ui/lastsalewatch.js', 'content/sites/viagogo-event.js'
   ];
   /* the sidebar's files, as the manifest gives viagogo's My listings / My sales */

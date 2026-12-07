@@ -505,7 +505,8 @@
       details: r.details && typeof r.details === 'object' && !Array.isArray(r.details) ? r.details : {},
       titleAuto: r.title_auto === true, startsOn: dayOf(r.starts_on), startsTime: r.starts_time ? String(r.starts_time).slice(0, 5) : '',
       status: r.status || 'scheduled', links: Array.isArray(r.links) ? r.links : [],
-      ticketUrl: r.ticket_url || '', faceCurrency: r.face_currency || '', notes: r.notes || ''
+      ticketUrl: r.ticket_url || '', faceCurrency: r.face_currency || '', notes: r.notes || '',
+      stagePin: r.stage_pin || null, pinnedOver: r.pinned_over || null
     };
   }
   /* and back, for the fields given (camelCase -> columns) */
@@ -523,6 +524,8 @@
     if (has('ticketUrl')) out.ticket_url = String(f.ticketUrl || '').trim();
     if (has('faceCurrency')) out.face_currency = String(f.faceCurrency || '').trim().toUpperCase();
     if (has('notes')) out.notes = String(f.notes || '').trim();
+    if (has('stagePin')) out.stage_pin = f.stagePin || null;
+    if (has('pinnedOver')) out.pinned_over = f.pinnedOver || null;
     return out;
   }
   function venueFromRow(r) {
@@ -778,13 +781,104 @@
   const mergedText = (answer, into) => `#${(answer && answer.num) || (into && into.num) || '?'} is now the ${siteLabelOf(into)} event ${(into && (into.title || into.key)) || ''}: requests and seat scans work on it.`;
 
   /* what a search box matches an event by: title, type, venue, status */
-  function searchText(ev) {
+  function searchText(ev, laneLabel) {
     const v = (ev && ev.venue) || {};
-    return [ev && ev.title, ev && kindLabel(ev.kind), v.name, v.city].concat(v.aliases || [], [ev && ev.status !== 'scheduled' ? statusLabel(ev.status) : ''])
+    return [ev && ev.title, ev && kindLabel(ev.kind), v.name, v.city].concat(v.aliases || [], [ev && ev.status !== 'scheduled' ? statusLabel(ev.status) : '', laneLabel || ''])
       .filter(Boolean).join(' ');
   }
 
+  /* ---------------- the Stage (docs/plans/listing-score.md, 7) -------
+   * Where the team stands on an event, worked out, never stored: Tracked
+   * (it has a ticket site), Listed (a team viagogo listing on it, still on
+   * sale), Holding (you have lots or tickets on it: private, so each
+   * person's own), Under review (none of these). Passed is set by hand for
+   * the whole team and kept as a pin over the stage the team saw then
+   * (never Holding, which differs per person); it drops when that moves.
+   * Called "lane" in code: "stage" and "pipeline" already mean ticket
+   * statuses (core/stages.js) and sales. */
+  const LANES = [
+    { key: 'tracked', label: 'Tracked' },
+    { key: 'listed', label: 'Listed' },
+    { key: 'holding', label: 'Holding' },
+    { key: 'review', label: 'Under review' },
+    { key: 'passed', label: 'Passed' }
+  ];
+  const laneLabel = key => (LANES.find(l => l.key === key) || {}).label || '';
+
+  /* what every member of the team sees: no Holding, none of your own
+   * listings off viagogo, no pin. facts: stageFactsOf's answer */
+  function teamLaneOf(ev, facts) {
+    if (hasSite(ev)) return 'tracked';
+    return facts && facts.listed ? 'listed' : 'review';
+  }
+
+  /* Passed holds: pinned over the stage the whole team still sees */
+  function pinnedOf(ev, facts) {
+    if (!ev || ev.stagePin !== 'passed') return false;
+    const team = teamLaneOf(ev, facts);
+    return team !== 'tracked' && ev.pinnedOver === team;
+  }
+
+  /* what you see: your own facts (Holding, a listing of yours the team does
+   * not see, StubHub's) show over a Passed pin */
+  function laneOf(ev, facts) {
+    const team = teamLaneOf(ev, facts);
+    if (team === 'tracked') return team;
+    const holding = !!(facts && facts.holding);
+    const mine = !!(facts && facts.listedMine);
+    if (!holding && !mine && pinnedOf(ev, facts)) return 'passed';
+    if (team === 'listed' || mine) return 'listed';
+    return holding ? 'holding' : 'review';
+  }
+
+  /* The facts a stage is worked out from, the same in the drawer and the app:
+   *   listed      a live team viagogo listing on it (team_prices: everyone's,
+   *               yours too) — what the whole team sees, and Passed is set over
+   *   listedMine  a live listing of yours on it that the team does not see:
+   *               off viagogo (StubHub's); your viagogo ones are in listed
+   *   holding     a lot of yours on it, or kept only by one of its viagogo events
+   * teamPrices: [{ eventKey, vgEventId, status }]; listings: the same with
+   * market; purchases:
+   * [{ eventKey, vgEventId }] */
+  function stageFactsOf(ev, src) {
+    const s = src || {};
+    if (!ev) return { listed: false, listedMine: false, holding: false };
+    const ids = new Set(vgIdsOf(ev).concat((ev.vgEventIds || []).map(String)));
+    return {
+      listed: listedOf(ev, s.teamPrices),
+      listedMine: listedOf(ev, (s.listings || []).filter(l => !!l && (l.market || 'viagogo') !== 'viagogo')),
+      holding: (s.purchases || []).some(p => !!p && (p.eventKey === ev.key || (!p.eventKey && !!p.vgEventId && ids.has(String(p.vgEventId)))))
+    };
+  }
+
+  /* the columns to write for Passed; null on a tracked event */
+  function pinFor(ev, facts) {
+    const team = teamLaneOf(ev, facts);
+    return team === 'tracked' ? null : { stage_pin: 'passed', pinned_over: team };
+  }
+
+  /* Passed (passed true) or Undo passed: the columns both mirrors write */
+  function pinRow(ev, facts, passed) {
+    if (!passed) return { stage_pin: null, pinned_over: null };
+    const pin = pinFor(ev, facts);
+    if (!pin) throw new Error("A tracked event can't be passed.");
+    return pin;
+  }
+
+  /* Listed: the team has a viagogo listing on the event that is not gone or
+   * sold out, on the event itself or on one of its viagogo events.
+   * teamPrices: [{ eventKey, vgEventId, status }] (team_prices; no status
+   * read yet counts as live, as the team's prices do) */
+  const LIVE_LISTING = /^(active|pending|live)/i;
+  function listedOf(ev, teamPrices) {
+    if (!ev) return false;
+    const ids = new Set(vgIdsOf(ev));
+    return (teamPrices || []).some(t => !!t && LIVE_LISTING.test(t.status || 'active')
+      && (t.eventKey === ev.key || (!!t.vgEventId && ids.has(String(t.vgEventId)))));
+  }
+
   SK.events = {
+    LANES, laneLabel, teamLaneOf, laneOf, pinFor, pinRow, listedOf, pinnedOf, stageFactsOf,
     DEFAULT_TZ, KINDS, STATUSES, SELLERS, VENUE_KINDS, FIELD_LABELS, MARKETS,
     kindOf, kindLabel, statusLabel, venueKindLabel, fieldLabel,
     sellerLabel, sellerValue, sellerChoice, sellerDefault,

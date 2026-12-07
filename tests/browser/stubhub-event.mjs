@@ -153,7 +153,7 @@ const STUB = `(() => {
 })();`;
 
 const FILES = ['core/util.js', 'core/events.js', 'core/features.js', 'core/rules.js', 'core/registry.js', 'core/settings.js', 'core/profit.js', 'core/help.js',
-  'sites/ebileta.js', 'sites/efinity.js', 'sites/posttick.js', 'core/names.js', 'core/viagogo.js', 'core/stubhub.js', 'core/market.js', 'core/team.js', 'core/face.js',
+  'sites/ebileta.js', 'sites/efinity.js', 'sites/posttick.js', 'core/names.js', 'core/viagogo.js', 'core/stubhub.js', 'core/market.js', 'core/team.js', 'core/face.js', 'core/score.js',
   'core/lastsales.js', 'ui/components.js', 'ui/lastsalewatch.js', 'content/sites/viagogo-event.js'];
 /* the page script at the start (world MAIN, document_start), the drawer once loaded (document_idle) */
 const INJECT = fs.readFileSync(path.join(EXT, 'content/sites/stubhub-page.js'), 'utf8') + '\n;\n' + STUB +

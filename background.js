@@ -266,7 +266,7 @@ async function doTick() {
       const mins = Math.max(1, Math.round((Date.now() - wasDown.since) / 60000));
       await Notify.local('Seat Tracker: back online', `Reconnected after ${mins} min.`, 'sync-online', 0);
     }
-    try { await Fx.ensureToday(); } catch (e) { /* no rates today yet: tried again within the hour */ }
+    try { await Fx.ensureFresh(); } catch (e) { /* rates not read now: tried again in an hour */ }
     try { await Remote.heartbeat(device, m.meId); } catch (e) { /* next time */ }
     if (ticks++ % 4 === 0) { try { await Remote.fetchDevices(); } catch (e) { /* next time */ } }
     await showNewAlerts(res.alerts);
@@ -715,6 +715,8 @@ async function buildState(msg) {
       whenText: ev.startsOn ? E.whenText(ev) : '', over: !!(ev.startsOn && E.isOver(ev, undefined, Date.now())),
       links: E.linksOf(ev).map(l => Object.assign({}, l, { href: E.linkUrl(l) })),
       ticketUrl: ev.ticketUrl || '', faceCurrency: ev.faceCurrency || '', notes: ev.notes || '',
+      /* the team's Passed pin (listing-score.md 7): the drawer works out the stage from it */
+      stagePin: ev.stagePin || null, pinnedOver: ev.pinnedOver || null,
       /* what the form would warn about (no viagogo link…): on hand-made events,
        * where links are typed; not on a ticket-site event (schema.sql fills its viagogo links from what it carries) */
       warnings: ev.site ? [] : E.check(Object.assign(E.formOf(ev), { links: E.linksOf(ev) }), { events: m.events, venues: m.venues, key: ev.key, now: Date.now() }).warnings,
@@ -886,7 +888,9 @@ async function buildState(msg) {
     listingId: t.id, userId: t.userId, owner: ownerName(t.userId), eventKey: t.eventKey, sectorId: t.sectorId,
     section: t.section, row: t.row, price: t.price, currency: t.currency, tickets: t.tickets, status: t.status, seenAt: t.seenAt,
     /* viagogo, or StubHub's read on My listings (docs/plans/stubhub.md H8) */
-    market: t.market || 'viagogo'
+    market: t.market || 'viagogo',
+    /* the viagogo event it is on, tracked or not: the listing score's margin */
+    vgEventId: t.vgEventId || ''
   }));
   /* teammates' open requests: whose, where and how many — never their client,
    * buy price or payout. Shown on viagogo's price step for the section being listed. */
@@ -938,7 +942,8 @@ async function buildState(msg) {
     /* the buy tracker, yours alone: the eBileta checkout drawer fills names from these and adds purchases */
     buyAccounts: Object.values(m.accounts || {}).filter(a => a.userId === me).sort((a, b) => a.email.localeCompare(b.email)),
     purchases: Object.values(m.purchases || {}).filter(p => p.userId === me),
-    fx: { day: today.day, rates: today.rates, fetched: (today.day && m.fx[today.day]) || {}, manual: today.manual, source: 'ExchangeRate-API' },
+    fx: Object.assign({ day: today.day, rates: today.rates, fetched: (today.day && m.fx[today.day]) || {}, manual: today.manual },
+      SK.profit.fxSource(today.day && (m.fxAt || {})[today.day])),
     /* the rates of the last 14 days and the team's own: the drawer's one list
      * shows both platforms in dollars at each scan's day (docs/plans/stubhub.md phase 3) */
     fxDays: Object.fromEntries(Object.entries(m.fx || {}).filter(([d]) => d >= SK.util.dayStamp(Date.now() - 14 * 864e5))),
@@ -967,13 +972,20 @@ function buyOf(m, r, ev, sectorId, listing) {
 /* A sector's ticket price, as the app's price list shows it: the one the
  * team typed, else the site's (Posttick's categories, eFinity's sector price,
  * the range an eBileta scan read), else what you last paid there.
- * -> { amount, currency, source: 'list' | 'site' | 'paid', range } or null */
+ * 'learned': a price-list row the app filled from what a lot cost, not a face value.
+ * -> { amount, currency, source: 'list' | 'learned' | 'site' | 'paid', range } or null */
 function sectorPriceOf(m, ev, sec, me) {
   const typed = ((m.sectorPrices || {})[ev.key] || {})[String(sec.id)];
-  if (typed && typed.amount > 0) return { amount: typed.amount, currency: typed.currency, source: 'list', range: null };
   const summary = ((m.scanMeta[ev.key] || {})[String(sec.id)] || {}).summary;
-  const site = SK.profit.buyPriceOf({ site: ev.site, event: ev, sector: sec, summary });
-  if (site) return { amount: site.amount, currency: site.currency, source: 'site', range: site.range || null };
+  const read = SK.profit.buyPriceOf({ site: ev.site, event: ev, sector: sec, summary });
+  const site = read ? { amount: read.amount, currency: read.currency, source: 'site', range: read.range || null } : null;
+  /* a learned row is what a lot cost: the site's own price rides beside it, the face value (SK.score.faceOfPrice) */
+  if (typed && typed.amount > 0) {
+    return typed.source === 'learned'
+      ? { amount: typed.amount, currency: typed.currency, source: 'learned', range: null, site }
+      : { amount: typed.amount, currency: typed.currency, source: 'list', range: null };
+  }
+  if (site) return site;
   const paid = Object.values(m.purchases || {})
     .filter(p => p.userId === me && p.eventKey === ev.key && String(p.sectorId) === String(sec.id) && p.price > 0)
     .sort((a, b) => String(b.boughtOn).localeCompare(String(a.boughtOn)))[0];
@@ -1448,6 +1460,8 @@ const HANDLERS = {
   faceFor: msg => me().then(() => faceFor(msg)),
   setSectorPrice: msg => me().then(() => setSectorPrice(msg)),
   keepViagogoSector: msg => me().then(() => keepViagogoSector(msg)),
+  savePricesForTeam: msg => me().then(m => savePricesForTeam(msg, m.meId)),
+  setStagePin: msg => me().then(() => setStagePin(msg)),
   cartHold: msg => noteCartHold(msg),
   sweepListings: msg => me().then(m => sweepListings(msg, m.meId)),
   putCompare: msg => putCompare(msg.compare),

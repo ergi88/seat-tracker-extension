@@ -247,7 +247,7 @@ function adoptGuessed(m, ev, sectors) {
     (async () => {
       const typed = prices[from];
       if (typed && typed.amount > 0 && !prices[to]) {
-        await Remote.saveSectorPrice({ event_key: ev.key, sector_id: to, amount: typed.amount, currency: typed.currency || 'ALL' });
+        await Remote.saveSectorPrice({ event_key: ev.key, sector_id: to, amount: typed.amount, currency: typed.currency || 'ALL', source: typed.source || 'typed' });
       }
       if (typed) await Remote.deleteSectorPrice(ev.key, from);
       for (const r of m.requests.filter(x => x.eventKey === ev.key && String(x.sec) === from)) await Remote.patchRequest(r.id, { sec: to });
@@ -1104,7 +1104,7 @@ async function setSectorPrice({ eventKey, sectorId, amount, currency }) {
     return null;
   }
   const cur = SK.profit.CURRENCIES.includes(currency) ? currency : 'ALL';
-  await Remote.saveSectorPrice({ event_key: eventKey, sector_id: sid, amount: n, currency: cur, updated_by: m.meId });
+  await Remote.saveSectorPrice({ event_key: eventKey, sector_id: sid, amount: n, currency: cur, updated_by: m.meId, source: 'typed' });
   return { amount: n, currency: cur };
 }
 
@@ -1165,6 +1165,90 @@ async function keepViagogoSector({ eventKey, label, amount, currency }) {
   }
   const price = Number(amount) > 0 ? await setSectorPrice({ eventKey, sectorId: sec.id, amount, currency }) : null;
   return { sectorId: String(sec.id), code: sec.code, how, price };
+}
+
+/* Passed / Undo passed (docs/plans/listing-score.md 7): the team's pin on a
+ * hand-made event, over what the whole team sees of it (Listed or Under
+ * review); it stops counting once that changes. Not on a tracked event. */
+async function setStagePin({ eventKey, passed }) {
+  try { await Remote.pull(); } catch (e) { /* use what this PC has */ }
+  const m = await model();
+  const ev = m.events[eventKey];
+  if (!ev) throw new Error('That event no longer exists.');
+  const row = SK.events.pinRow(ev, { listed: SK.events.listedOf(ev, Object.values(m.teamPrices || {})) }, !!passed);
+  await Remote.patchEvent(eventKey, row);
+  return { stagePin: row.stage_pin, pinnedOver: row.pinned_over };
+}
+
+/* Save for team, from the viagogo prices panel (docs/plans/listing-score.md 6):
+ * face values typed or pasted per viagogo section go on the team's price list.
+ * - no event (eventKey null): a hand-made event from the page first (draft,
+ *   which carries the viagogo link); createEvent asks before it moves
+ *   listings or sales onto it, and the answer comes back as { confirm, text }
+ * - a hand-made event: a section its venue does not have yet is added to the
+ *   venue (code = name = the viagogo label), then priced
+ * - a ticket-site event: the price goes on the sector the section is
+ *   (remembered or matched); a section with no sector is reported, never made
+ * Prices at 0 or below are skipped; the last price of a section wins.
+ * -> { eventKey, created, added: [label], saved, unmatched: [label] } | { confirm, text } */
+async function savePricesForTeam({ eventKey, draft, currency, prices, confirmed }, userId) {
+  const N = SK.util.normKey;
+  const byLabel = new Map();
+  for (const p of prices || []) {
+    const label = String((p && p.label) || '').trim().slice(0, 80);
+    const amount = Math.round(Number(p && p.amount) * 100) / 100;
+    if (N(label) && amount > 0) { byLabel.delete(N(label)); byLabel.set(N(label), { label, amount }); }
+  }
+  const want = [...byLabel.values()];
+  if (!want.length) throw new Error('No price to save.');
+  let key = eventKey || null;
+  let created = false;
+  if (!key) {
+    if (!draft) throw new Error('No event to save the prices on.');
+    const made = await createEvent(draft, userId, { confirmed: !!confirmed });
+    if (made.confirm) return made;
+    key = made.event.key;
+    created = true;
+  } else {
+    /* the venue's sections are written whole: read the team's first, so a
+       section a teammate just added is not put back (createEvent reads too) */
+    try { await Remote.pull(); } catch (e) { /* offline: this PC's copy */ }
+  }
+  let m = await model();
+  let ev = m.events[key];
+  if (!ev) throw new Error('That event no longer exists.');
+  const view = e => ({ key: e.key, site: e.site, sectors: e.sectors || [], viagogo: (e.extra || {}).viagogo || null });
+  /* the sector a label is on this event, or null */
+  const sectorOfLabel = (e, label) => {
+    const r = SK.viagogo.sectorFor(view(e), label);
+    const hit = ['matched', 'remembered'].includes(r.how) ? (e.sectors || []).find(s => s.code === r.code) : null;
+    return hit || (e.sectors || []).find(s => N(s.code) === N(label)) || null;
+  };
+  const added = [];
+  if (!ev.site) {
+    const venue = m.venues[ev.venueId] || null;
+    if (!venue) throw new Error('This event has no venue: give it one in the app first, then save the prices.');
+    const extra = [];
+    for (const p of want) {
+      if (sectorOfLabel(ev, p.label) || extra.some(s => N(s.code) === N(p.label))) continue;
+      extra.push({ code: p.label, name: p.label });
+    }
+    if (extra.length) {
+      await Remote.patchVenue(venue.id, SK.events.venueRow({ sections: (venue.sections || []).concat(extra) }));
+      added.push(...extra.map(s => s.code));
+      m = await model();
+      ev = m.events[key];
+      if (!ev) throw new Error('That event no longer exists.');
+    }
+  }
+  let saved = 0;
+  const unmatched = [];
+  for (const p of want) {
+    const sec = sectorOfLabel(ev, p.label);
+    if (!sec) { unmatched.push(p.label); continue; }
+    if (await setSectorPrice({ eventKey: key, sectorId: sec.id, amount: p.amount, currency })) saved++;
+  }
+  return { eventKey: key, created, added, saved, unmatched };
 }
 
 /* the eBileta seat page already holds the seats: store them as a scan */

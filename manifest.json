@@ -14,7 +14,7 @@
     "https://posttick.com/*",
     "https://*.seatsio.net/*",
     "https://ntfy.sh/*",
-    "https://open.er-api.com/*",
+    "https://iliria98.com/*",
     "https://mqnukcyvjvifvgunhtpf.supabase.co/*",
     "https://www.viagogo.com/*",
     "https://sell.viagogo.com/*"
@@ -191,6 +191,7 @@
         "core/market.js",
         "core/team.js",
         "core/face.js",
+        "core/score.js",
         "core/lastsales.js",
         "ui/components.js",
         "ui/lastsalewatch.js",

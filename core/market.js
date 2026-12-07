@@ -122,8 +122,17 @@
       section: (a, b) => a.label.localeCompare(b.label, 'en', { numeric: true }),
       gap: (a, b) => gapOf(b) - gapOf(a) || a.label.localeCompare(b.label, 'en', { numeric: true }),
       cheapest: (a, b) => (a.sum.cheapest === null) - (b.sum.cheapest === null) || (a.sum.cheapest || 0) - (b.sum.cheapest || 0),
-      listings: (a, b) => b.sum.listings - a.sum.listings
-    }[opts.sort || 'section'];
+      listings: (a, b) => b.sum.listings - a.sum.listings,
+      /* the listing score (opts.scoreOf(section) -> number | null): best first, unscored last */
+      score: (a, b) => {
+        const x = scoreOf(a), y = scoreOf(b);
+        return (x === null) - (y === null) || (y || 0) - (x || 0) || a.label.localeCompare(b.label, 'en', { numeric: true });
+      }
+    }[opts.sort || 'section'] || ((a, b) => a.label.localeCompare(b.label, 'en', { numeric: true }));
+    const scoreOf = s => {
+      const v = opts.scoreOf ? opts.scoreOf(s) : null;
+      return Number.isFinite(v) ? v : null;
+    };
     return list.sort(by);
   }
   const gapOf = s => (s.sum.mine.length ? s.sum.mine[0].gap : -Infinity);
