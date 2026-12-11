@@ -1,17 +1,17 @@
-# Graph Report - seat-tracker-extension  (2026-12-08)
+# Graph Report - seat-tracker-extension  (2026-12-11)
 
 ## Corpus Check
-- 129 files · ~490,434 words
+- 139 files · ~556,753 words
 - Verdict: corpus is large enough that graph structure adds value.
-- Unclassified: 8 file(s) not represented in the graph (top: .css 6, (none) 2)
+- Unclassified: 10 file(s) not represented in the graph (top: .css 6, (none) 2, .csv 2)
 
 ## Summary
-- 2367 nodes · 4232 edges · 149 communities (129 shown, 20 thin omitted)
-- Extraction: 83% EXTRACTED · 17% INFERRED · 0% AMBIGUOUS · INFERRED: 703 edges (avg confidence: 0.87)
+- 2541 nodes · 4628 edges · 161 communities (142 shown, 19 thin omitted)
+- Extraction: 82% EXTRACTED · 18% INFERRED · 0% AMBIGUOUS · INFERRED: 850 edges (avg confidence: 0.88)
 - Token cost: 262,145 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `9def75f5`
+- Built from commit: `2b4edcce`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -35,7 +35,7 @@
 - core/profit.js
 - Posttick Site Adapter
 - Viagogo Event Browser Test
-- Event Scanning
+- saveFeatures
 - Viagogo Last-Sale Capture
 - bg/notify.js
 - eBileta Checkout Drawer
@@ -149,42 +149,54 @@
 - teamLaneOf
 - features.js
 - Task 3: Core + database — the Stage and the Passed pin
-- 5. The drawer (`content/sites/viagogo-event.js`, `content/drawer.css`)
+- settings.js
 - deepMerge
-- startsAt
+- Configurable listing scans — implementation plan
 - stubhub-page.js
-- tab
+- bar
 - one
+- scanSummary
+- core/listscan.js
+- listscan-worker.test.js
+- scoreOf
+- 5.2 Extension — shared core (copied to the app by `npm run sync-core`)
+- 2. Current architecture (what exists today)
+- Plan: StubHub, read like viagogo
+- tick
+- 4. The score (shared core)
 - buildState
 - render
-- bar
+- Viagogo buyer fees: research and data collection
+- startScan
 - features-worker.test.js
+- 1. What the owner asked for, and why
+- bg/layouts.js
 - features.test.js
 - boot
 
 ## God Nodes (most connected - your core abstractions)
-1. `render()` - 89 edges
-2. `el()` - 43 edges
-3. `as()` - 36 edges
-4. `note()` - 30 edges
-5. `button()` - 25 edges
-6. `render()` - 24 edges
-7. `4.3 Extension: service worker` - 22 edges
-8. `buildState()` - 19 edges
-9. `saveView()` - 19 edges
-10. `send()` - 19 edges
+1. `render()` - 94 edges
+2. `el()` - 45 edges
+3. `as()` - 37 edges
+4. `Configurable listing scans — implementation plan` - 36 edges
+5. `note()` - 31 edges
+6. `render()` - 28 edges
+7. `button()` - 26 edges
+8. `4.3 Extension: service worker` - 22 edges
+9. `saveView()` - 20 edges
+10. `send()` - 20 edges
 
 ## Surprising Connections (you probably didn't know these)
 - `5.3 `background.js`, `bg/store.js`` --references--> `doTick()`  [INFERRED]
   docs/plans/team-scans.md → background.js
+- `11. As built (2026-12-11): what changed from the plan` --references--> `shortenVenue()`  [INFERRED]
+  docs/plans/sector-short-names.md → bg/events.js
 - `4.3 Multiplier and base score` --references--> `sectionCost()`  [INFERRED]
   docs/plans/listing-score.md → content/sites/viagogo-event.js
+- `4. Phase 2: StubHub event scans (needs the captures)` --references--> `linkUrl()`  [INFERRED]
+  docs/plans/stubhub.md → core/events.js
 - `How it is built (owner, 2026-12-06)` --references--> `draftFromViagogo()`  [INFERRED]
   docs/plans/listing-score.md → core/events.js
-- `5.2 `core/market.js`` --references--> `marketMoves()`  [INFERRED]
-  docs/plans/event-features.md → core/features.js
-- `4.2 Shared core: `core/events.js` (new, copied to the app)` --references--> `parseWhen()`  [INFERRED]
-  docs/plans/events-venues.md → core/viagogo.js
 
 ## Import Cycles
 - None detected.
@@ -200,11 +212,11 @@
 - **Captured ticket-site DOM fixtures for scraper tests** — tests_browser_fixtures_ebileta_checkout_fixture, tests_browser_fixtures_viagogo_event_row_listing_card, tests_fixtures_ebileta_ks_sectors_fixture [INFERRED 0.85]
 - **Extension icon size set (16/32/48/128)** — icons_16_icon, icons_32_icon, icons_48_icon, icons_128_icon [INFERRED 0.95]
 
-## Communities (149 total, 20 thin omitted)
+## Communities (161 total, 19 thin omitted)
 
 ### Community 0 - "viagogo-event.js"
 Cohesion: 0.07
-Nodes (49): bodySig(), changeItem(), changesTable(), comparePanel(), describe(), detail(), faceForScore(), fillAddress() (+41 more)
+Nodes (41): changeItem(), changesTable(), chip(), comparePanel(), describe(), detail(), fillAddress(), freeSeats() (+33 more)
 
 ### Community 1 - "Viagogo Site Adapter"
 Cohesion: 0.07
@@ -212,7 +224,7 @@ Nodes (64): Names, buyBox(), buyEdit(), checkedText(), compareGrid(), comparesBo
 
 ### Community 2 - "Notify & UI Components"
 Cohesion: 0.09
-Nodes (60): 4.4 Extension: popup and shared UI, addForm(), bulkBar(), busy(), button(), buyField(), buyRow(), calculator() (+52 more)
+Nodes (64): 4.4 Extension: popup and shared UI, 7. Edge cases and risks, 6.4 Extension — popup / UI / drawer, addForm(), bulkBar(), busy(), button(), buyField() (+56 more)
 
 ### Community 3 - "eBileta Sector Map"
 Cohesion: 0.07
@@ -220,19 +232,19 @@ Nodes (61): applyPageTheme(), create(), copyFace(), doScan(), flipSide(), loadOp
 
 ### Community 4 - "Background Service Worker"
 Cohesion: 0.08
-Nodes (30): afterVgStore(), ALARM, answer(), autoCheckEvent(), blockedByUpdate(), boot(), checkStore(), doTick() (+22 more)
+Nodes (29): ALARM, answer(), autoCheckEvent(), blockedByUpdate(), checkStore(), doTick(), ensureAlarm(), fetchingScans (+21 more)
 
 ### Community 5 - "Viagogo Core Parsing"
 Cohesion: 0.11
-Nodes (10): blocksOf(), cardOf(), listFooter(), listingCardOf(), parseCard(), readEventInfo(), readListingCards(), readListings() (+2 more)
+Nodes (14): blocksOf(), cardOf(), listFooter(), listingCardOf(), mapNumberOf(), parseCard(), readEventInfo(), readLayout() (+6 more)
 
 ### Community 6 - "market.js"
-Cohesion: 0.07
-Nodes (46): agoText(), byPrice(), compareMine(), compareScans(), compareStanding(), currencyOf(), dayOf(), diffScans() (+38 more)
+Cohesion: 0.11
+Nodes (22): byPrice(), compareMine(), compareStanding(), emptyStore(), fingerprintOf(), fitsQty(), matchSignedOut(), mergeScans() (+14 more)
 
 ### Community 7 - "Popup UI"
-Cohesion: 0.10
-Nodes (48): archiveButton(), dateTile(), dayOf(), deleteEvent(), eventBlock(), eventExtras(), featuresButton(), field() (+40 more)
+Cohesion: 0.09
+Nodes (58): archiveButton(), dateTile(), dayOf(), deleteEvent(), eventBlock(), eventExtras(), featuresButton(), field() (+50 more)
 
 ### Community 8 - "Extension Manifest"
 Cohesion: 0.08
@@ -243,8 +255,8 @@ Cohesion: 0.09
 Nodes (13): blocksOf(), compare(), isPastWhen(), nextTarget(), parseToast(), priceSplit(), priceText(), readToast() (+5 more)
 
 ### Community 10 - "Core Utilities"
-Cohesion: 0.10
-Nodes (14): byteLength(), cut(), dayStamp(), eventInfo(), fmtAt(), fmtClock(), inDailyWindow(), listingId() (+6 more)
+Cohesion: 0.09
+Nodes (16): byteLength(), cut(), dayStamp(), eventInfo(), fmtAt(), fmtClock(), inDailyWindow(), listingId() (+8 more)
 
 ### Community 11 - "HTML Pages & Fixtures"
 Cohesion: 0.07
@@ -260,7 +272,7 @@ Nodes (22): aliasSector(), eventFromUrl(), eventPageUrl(), eventUrl(), idSMOf(),
 
 ### Community 14 - "New Event Detection"
 Cohesion: 0.06
-Nodes (20): cancelReservation(), cleanSale(), cleanShSale(), confirmReservation(), CRITERIA, keepViagogoSector(), LISTING_KEYS, loadedAt (+12 more)
+Nodes (22): cancelReservation(), cleanSale(), cleanShSale(), confirmReservation(), CRITERIA, keepViagogoSector(), learnViagogo(), LISTING_KEYS (+14 more)
 
 ### Community 15 - "eFinity Content Script"
 Cohesion: 0.23
@@ -278,13 +290,13 @@ Nodes (22): aliasSector(), buildCategories(), buildLayout(), catSlug(), decodeSe
 Cohesion: 0.09
 Nodes (16): ring(), wav(), EXT, FILES, findChrome(), HERE, launch(), openDrawer() (+8 more)
 
-### Community 19 - "Event Scanning"
-Cohesion: 0.21
-Nodes (12): byEventNumber(), checkOpenSectors(), featureCtx(), featureUsers(), muffled(), onSaleNow(), openRequests(), scanEvent() (+4 more)
+### Community 19 - "saveFeatures"
+Cohesion: 0.40
+Nodes (5): featureCtx(), featureUsers(), saveFeatures(), watchedKeys(), 7. Extension: UI
 
 ### Community 20 - "Viagogo Last-Sale Capture"
-Cohesion: 0.22
-Nodes (17): StubHub, blocked(), boot(), busy(), capture(), checkOnOpen(), due(), eventHere() (+9 more)
+Cohesion: 0.23
+Nodes (18): StubHub, blocked(), boot(), busy(), capture(), checkOnOpen(), due(), eventHere() (+10 more)
 
 ### Community 22 - "eBileta Checkout Drawer"
 Cohesion: 0.26
@@ -295,16 +307,16 @@ Cohesion: 0.12
 Nodes (12): CARD2, EXT, FILES, findChrome(), launch(), openTab(), tab, SALES (+4 more)
 
 ### Community 25 - "schema.test.mjs"
-Cohesion: 0.04
-Nodes (37): AB, again, CASTS, curs, D7, D8, D9, daySum (+29 more)
+Cohesion: 0.03
+Nodes (39): AB, again, airAgain, airStands, CASTS, curs, D7, D8 (+31 more)
 
 ### Community 26 - "eFinity Site Adapter"
 Cohesion: 0.21
 Nodes (12): attr(), barSeats(), barTables(), eventFromUrl(), extraFromUrl(), humanize(), loadEvent(), num() (+4 more)
 
 ### Community 27 - "settings.js"
-Cohesion: 0.05
-Nodes (46): badgesOn(), buyLimitsOf(), frac(), fxOverrideOf(), helperPages(), hm(), lastSaleEventsOf(), normalize() (+38 more)
+Cohesion: 0.07
+Nodes (27): 11. Order of work, 12. Rollout (the owner's steps), 13. Problems to expect, 1. What the owner asked for (2026-12-01), 2. How it behaves (for the README and help), 3.1 `vg_scans` becomes the team's, 3.2 `vg_scan_days` (new), 3.3 `save_vg_scan(p_scan jsonb, p_replace bigint default null, p_auto boolean default false)` (+19 more)
 
 ### Community 28 - "eBileta Kosovo Browser Test"
 Cohesion: 0.16
@@ -319,8 +331,8 @@ Cohesion: 0.13
 Nodes (12): EXT, FILES, findChrome(), launch(), LOADS, openTab(), tab, sellPage() (+4 more)
 
 ### Community 31 - "4.3 Extension: service worker"
-Cohesion: 0.14
-Nodes (23): eventByIdSM(), createEvent(), deleteVenue(), eventFields(), moveOnto(), problems(), purchaseIds(), savePricesForTeam() (+15 more)
+Cohesion: 0.22
+Nodes (15): createEvent(), deleteVenue(), eventFields(), moveOnto(), problems(), purchaseIds(), savePricesForTeam(), saveVenue() (+7 more)
 
 ### Community 32 - "eBileta Checkout Browser Test"
 Cohesion: 0.13
@@ -328,7 +340,7 @@ Nodes (12): entry, EXT, findChrome(), HERE, launch(), manifest, openTab(), tab (
 
 ### Community 33 - "as"
 Cohesion: 0.06
-Nodes (32): accept(), addReq(), as(), cas(), compactV(), delV(), dlink(), hand() (+24 more)
+Nodes (33): accept(), addReq(), as(), cas(), compactV(), delOld(), delV(), dlink() (+25 more)
 
 ### Community 34 - "Listings Tests"
 Cohesion: 0.14
@@ -343,7 +355,7 @@ Cohesion: 0.22
 Nodes (9): mute / unmute commands, Per-event Auto-check (set event=n poll=), set / settings commands, Back to OK, Cooldown, Mute, Quiet Hours (with let-through for Tickets available now), Summary Notification (every / daily) (+1 more)
 
 ### Community 37 - "Viagogo Listings Browser Test"
-Cohesion: 0.17
+Cohesion: 0.15
 Nodes (10): CARD2, EXT, FILES, findChrome(), launch(), openTab(), tab, SHOTS (+2 more)
 
 ### Community 38 - "eFinity Bar Tests"
@@ -359,12 +371,12 @@ Cohesion: 0.25
 Nodes (11): Face value tab (eFinity / Posttick vs viagogo), Read the whole stadium (preview before tracking), Save scan and Changes (newest 2 kept), Team sell prices per section, viagogo event drawer, Team prices on untracked viagogo events, team_prices view (vg_event_id), Team view per event (+3 more)
 
 ### Community 41 - "ensureEvent"
-Cohesion: 0.14
-Nodes (18): adapterCtx(), ensureEvent(), lostSectors(), mergePreview(), mergeSectors(), placeSiteEvent(), previewScan(), registerEvent() (+10 more)
+Cohesion: 0.13
+Nodes (22): eventByIdSM(), adapterCtx(), checkoutTicketRows(), ensureEvent(), forgetEvent(), lastSeller(), lostSectors(), mergeBack() (+14 more)
 
 ### Community 42 - "Alert Line Formatting"
-Cohesion: 0.22
-Nodes (11): alertLine(), codeOf(), currencyOf(), evalOf(), faceCurrency(), faceFor(), lineFor(), priceTagOf() (+3 more)
+Cohesion: 0.24
+Nodes (10): alertLine(), codeOf(), currencyOf(), evalOf(), faceCurrency(), faceFor(), lineFor(), priceTagOf() (+2 more)
 
 ### Community 43 - "eBileta Seat Holding"
 Cohesion: 0.42
@@ -387,11 +399,11 @@ Cohesion: 0.25
 Nodes (7): Device management (remove old PCs), Popup (Listings, Events, Settings, Phone, Account, Backup), Supabase shared database (schema.sql), Test suite (unit, PGlite schema, Chrome browser tests), Updates: shared version link to every PC, viagogo last sales (vg_last_sales, just-sold toast), Message inbox in the popup
 
 ### Community 49 - "Popup Browser Test"
-Cohesion: 0.18
+Cohesion: 0.20
 Nodes (8): EXT, findChrome(), launch(), openTab(), tab, SHOTS, sleep(), until()
 
 ### Community 50 - "Listings API Tests"
-Cohesion: 0.22
+Cohesion: 0.20
 Nodes (8): assert, fs, ITEM, path, ROOT, SK, test, vm
 
 ### Community 51 - "PC Notify Tests"
@@ -403,8 +415,8 @@ Cohesion: 0.09
 Nodes (28): setStagePin(), baseScore(), competitionAdj(), convert(), demandAdj(), demandFromLastSales(), event(), finalScore() (+20 more)
 
 ### Community 53 - "core/names.js"
-Cohesion: 0.12
-Nodes (23): learnViagogo(), addSeen(), checkOf(), cleanCodes(), codesText(), find(), fromRow(), keyOf() (+15 more)
+Cohesion: 0.06
+Nodes (45): sectionsOf(), withVenues(), codesOfName(), fillVenue(), filterOf(), idsFor(), idsForLabels(), addSeen() (+37 more)
 
 ### Community 54 - "Notification Channels"
 Cohesion: 0.25
@@ -491,24 +503,24 @@ Cohesion: 0.15
 Nodes (10): assert, BENCH, buffer(), encode0(), FLOORS, path, ROOT, site (+2 more)
 
 ### Community 75 - "ticketalerts.test.js"
-Cohesion: 0.12
-Nodes (18): Commands, assert, byId(), EVENT, events, four(), LISTED, NAMES (+10 more)
+Cohesion: 0.11
+Nodes (19): Commands, clean(), assert, byId(), EVENT, events, four(), LISTED (+11 more)
 
 ### Community 84 - "stubhub-my.mjs"
-Cohesion: 0.16
-Nodes (24): all(), answer(), api, click(), EVENTS, expect(), EXT, failures (+16 more)
+Cohesion: 0.14
+Nodes (25): all(), answer(), api, click(), EVENTS, expect(), EXT, failures (+17 more)
 
 ### Community 85 - "render"
-Cohesion: 0.14
-Nodes (20): changesOwn(), changesView(), controls(), diffBody(), instantCount(), layoutToggle(), olderLine(), openToggle() (+12 more)
+Cohesion: 0.16
+Nodes (18): changesOwn(), changesView(), controls(), diffBody(), instantCount(), layoutToggle(), olderLine(), otherChanges() (+10 more)
 
 ### Community 86 - "checkout-tickets.test.js"
 Cohesion: 0.18
 Nodes (9): assert, fs, lot, page, path, ROOT, test, vm (+1 more)
 
 ### Community 87 - "vital.test.js"
-Cohesion: 0.12
-Nodes (15): LastSaleScan, assert, fs, listingOf(), mirror(), path, rig(), ROOT (+7 more)
+Cohesion: 0.15
+Nodes (13): assert, fs, listingOf(), mirror(), path, rig(), ROOT, sharedMirror() (+5 more)
 
 ### Community 88 - "ref_node_assert"
 Cohesion: 0.07
@@ -519,20 +531,20 @@ Cohesion: 0.10
 Nodes (14): API(), EXT, FILES, findChrome(), HERE, launch(), LISTINGS, openDrawer() (+6 more)
 
 ### Community 90 - "takeList"
-Cohesion: 0.08
-Nodes (37): addToNote(), afterScan(), autoStore(), baseOf(), botSeen(), ensureRows(), expandAll(), expandStubHub() (+29 more)
+Cohesion: 0.09
+Nodes (29): addToNote(), afterScan(), baseOf(), claimEvent(), ensureRows(), forLocal(), holdEvent(), keepLocal() (+21 more)
 
 ### Community 91 - "core/stubhub.js"
-Cohesion: 0.13
-Nodes (12): isBotPage(), listFooter(), myListingOf(), myListingsOf(), mySaleOf(), mySalesOf(), objectAt(), readEventInfo() (+4 more)
+Cohesion: 0.12
+Nodes (14): firstPage(), isBotPage(), listFooter(), myListingOf(), myListingsOf(), mySaleOf(), mySalesOf(), objectAt() (+6 more)
 
 ### Community 92 - "pricesPanel"
-Cohesion: 0.15
-Nodes (19): boxOf(), closePrices(), fillPrices(), hereUntil(), listCurrency(), noPriceHint(), noPricePanel(), openPrices() (+11 more)
+Cohesion: 0.26
+Nodes (12): boxOf(), fillPrices(), hereUntil(), pageVenue(), pricesCurrency(), pricesGo(), pricesOfBoxes(), pricesPanel() (+4 more)
 
 ### Community 93 - "core/events.js"
-Cohesion: 0.11
-Nodes (9): apartOf(), listedOf(), lookAlikes(), parseSections(), sectionsOf(), stageFactsOf(), validZone(), venueCheck() (+1 more)
+Cohesion: 0.10
+Nodes (12): apartOf(), isOver(), linkUrl(), listedOf(), lookAlikes(), offsetAt(), parseSections(), stageFactsOf() (+4 more)
 
 ### Community 94 - "team.test.js"
 Cohesion: 0.19
@@ -544,7 +556,7 @@ Nodes (17): faceCell(), faceLine(), faceOf(), faceSeats(), faceSource(), faceSta
 
 ### Community 96 - "Plan: listing score — face-value multipliers, section and event scores, prices for untracked events"
 Cohesion: 0.12
-Nodes (15): 10. Tests, 11. Later, 12. Answered after the review (owner, 2026-12-06), 13. Left to the builder, 14. Rollout (owner), 1. What the owner asked for, and why, 2. The owner's answers, 3. How it behaves (for the README and help) (+7 more)
+Nodes (16): 10. Tests, 11. Later, 12. Answered after the review (owner, 2026-12-06), 13. Left to the builder, 14. Rollout (owner), 2. The owner's answers, 3. How it behaves (for the README and help), 5.1 Listings tab (+8 more)
 
 ### Community 97 - "note"
 Cohesion: 0.38
@@ -575,20 +587,20 @@ Cohesion: 0.14
 Nodes (9): assert, MY_EVENTS, MY_LISTING, MY_SALE, path, ROOT, SK, STATE (+1 more)
 
 ### Community 105 - "required.test.js"
-Cohesion: 0.19
-Nodes (11): assert, client(), fs, path, read(), rig(), ROOT, signedIn() (+3 more)
+Cohesion: 0.21
+Nodes (10): assert, client(), fs, path, read(), rig(), ROOT, test (+2 more)
 
 ### Community 106 - "whose.js"
 Cohesion: 0.10
 Nodes (13): allocate(), coverOf(), itemsOf(), labelOf(), markOf(), owedOf(), partOf(), partsAll() (+5 more)
 
 ### Community 107 - "Plan: events and venues that aren't tied to a ticket site"
-Cohesion: 0.17
-Nodes (11): checkoutTicketRows(), forgetEvent(), lastSeller(), mergeBack(), savePurchases(), 0. Where things stand before this plan (checked 2026-12-04), 1. The owner's decisions (2026-12-04), 3. Data model at a glance (+3 more)
+Cohesion: 0.12
+Nodes (15): 1. The owner's decisions (2026-12-04), 3. Data model at a glance, 4.1 Database (`supabase/schema.sql`), 4.2 Shared core: `core/events.js` (new, copied to the app), 4.6 Docs, 4.8 Release, 4. Phase 1: events and venues, 6.2 Database (+7 more)
 
 ### Community 108 - "10. Tests"
-Cohesion: 0.26
-Nodes (12): saveFeatures(), loadOf(), marketMoves(), sameViewer(), staleOf(), summaryLine(), sweepMinutes(), 10. Tests (+4 more)
+Cohesion: 0.29
+Nodes (11): afterVgStore(), loadOf(), marketMoves(), staleOf(), summaryLine(), sweptKeys(), 10. Tests, 6. Extension: service worker (+3 more)
 
 ### Community 109 - "sites/stubhub.js"
 Cohesion: 0.44
@@ -603,23 +615,23 @@ Cohesion: 0.50
 Nodes (4): asClient(), eventsSeen(), failsAs(), isMember()
 
 ### Community 114 - "0. Where things stand (checked 2026-12-04)"
-Cohesion: 0.13
-Nodes (18): addTo(), emptySum(), groupSales(), rate(), saleFromApi(), seatsOf(), sectionParts(), 0. Where things stand (checked 2026-12-04) (+10 more)
+Cohesion: 0.12
+Nodes (19): addTo(), emptySum(), groupSales(), rate(), saleFromApi(), seatsOf(), sectionParts(), 0. Where things stand (checked 2026-12-04) (+11 more)
 
 ### Community 115 - "handmade.test.js"
 Cohesion: 0.12
 Nodes (14): assert, DRAFT, fakeModel(), fs, HAND, path, pricesWorld(), Remote (+6 more)
 
 ### Community 116 - "doScanEvent"
-Cohesion: 0.22
-Nodes (10): adoptGuessed(), autoMinutesOf(), cartHoldFor(), doScanEvent(), eventTag(), isGoneSector(), loginWarning(), recordHealth() (+2 more)
+Cohesion: 0.14
+Nodes (20): adoptGuessed(), autoMinutesOf(), byEventNumber(), cartHoldFor(), checkOpenSectors(), doScanEvent(), eventTag(), isGoneSector() (+12 more)
 
 ### Community 117 - "4.7 Tests"
-Cohesion: 0.33
-Nodes (10): check(), cleanDetails(), draftFromViagogo(), formOf(), matchVenue(), parseLink(), titleOf(), vgIdFrom() (+2 more)
+Cohesion: 0.26
+Nodes (12): check(), cleanDetails(), dateText(), draftFromViagogo(), formOf(), matchVenue(), parseLink(), titleOf() (+4 more)
 
 ### Community 118 - "fx.test.js"
-Cohesion: 0.20
+Cohesion: 0.22
 Nodes (7): assert, fs, PAGE, path, ROOT, test, vm
 
 ### Community 119 - "Plan: Features per event (each person picks what they get from an event)"
@@ -651,8 +663,8 @@ Cohesion: 0.43
 Nodes (8): fold(), listingKey(), parseDetails(), parseListingCard(), parseWhen(), readSellDetails(), scoreEvent(), titleWords()
 
 ### Community 126 - "pickEvent"
-Cohesion: 0.23
-Nodes (12): linkUrl(), sellUrl(), eventOfVg(), pickEvent(), showMoreButton(), 5.1 Database, 5.2 Shared core, 5.4 App (+4 more)
+Cohesion: 0.29
+Nodes (10): sellUrl(), eventOfVg(), pickEvent(), 5.1 Database, 5.2 Shared core, 5.4 App, 5.5 Docs and tests, 5.6 Release (+2 more)
 
 ### Community 127 - "sweep.test.js"
 Cohesion: 0.22
@@ -675,48 +687,100 @@ Cohesion: 0.47
 Nodes (6): laneOf(), pinFor(), pinnedOf(), pinRow(), teamLaneOf(), Task 9: Passed — writing the pin (both repos)
 
 ### Community 134 - "features.js"
-Cohesion: 0.14
-Nodes (13): cleanNumber(), ctxFor(), ended(), normalize(), rowOf(), running(), stateOf(), sweptKeys() (+5 more)
+Cohesion: 0.13
+Nodes (14): cleanNumber(), ctxFor(), ended(), normalize(), rowOf(), running(), sameViewer(), stateOf() (+6 more)
 
 ### Community 135 - "Task 3: Core + database — the Stage and the Passed pin"
 Cohesion: 0.40
 Nodes (5): eventFromRow(), eventRow(), searchText(), 9. Shared core and database, Task 3: Core + database — the Stage and the Passed pin
 
-### Community 136 - "5. The drawer (`content/sites/viagogo-event.js`, `content/drawer.css`)"
-Cohesion: 0.40
-Nodes (5): 5.1 Listings tab, 5.2 Face value tab, 5.3 Scores update, 5.4 Settings, 5. The drawer (`content/sites/viagogo-event.js`, `content/drawer.css`)
+### Community 136 - "settings.js"
+Cohesion: 0.11
+Nodes (23): badgesOn(), buyLimitsOf(), frac(), fxOverrideOf(), helperPages(), hm(), lastSaleEventsOf(), normalize() (+15 more)
 
 ### Community 137 - "deepMerge"
 Cohesion: 0.50
 Nodes (4): deepMerge(), isPlain(), saveSettingsFor(), Task 12: Settings screens for `vgScore`
 
-### Community 138 - "startsAt"
-Cohesion: 0.50
-Nodes (4): isOver(), offsetAt(), startsAt(), zoned()
+### Community 138 - "Configurable listing scans — implementation plan"
+Cohesion: 0.11
+Nodes (24): coversEventScope(), deleteStoredScan(), setEventListScan(), filterUrl(), covers(), inScope(), afterDelete(), sectionStatsOf() (+16 more)
+
+### Community 140 - "bar"
+Cohesion: 0.14
+Nodes (18): autoBox(), autoStateText(), bar(), clearEvent(), compareHere(), loadStatus(), openFor(), openToggle() (+10 more)
+
+### Community 141 - "one"
+Cohesion: 0.67
+Nodes (3): enrolledRow(), one(), pkCols()
+
+### Community 142 - "scanSummary"
+Cohesion: 0.22
+Nodes (17): agoText(), compareScans(), dayOf(), diffScans(), keysOf(), kindOf(), mergeSaved(), overlapOf() (+9 more)
+
+### Community 143 - "core/listscan.js"
+Cohesion: 0.22
+Nodes (12): everyOf(), listedSectors(), listingsOn(), minutesOf(), nextDue(), plan(), resolve(), scheduleOf() (+4 more)
+
+### Community 144 - "listscan-worker.test.js"
+Cohesion: 0.18
+Nodes (11): assert, EV(), fs, path, plain(), ROOT, SH_SECTIONS, test (+3 more)
+
+### Community 145 - "scoreOf"
+Cohesion: 0.17
+Nodes (12): bodySig(), faceForScore(), hereFace(), lastSaleScanSig(), lastSalesHere(), pricesRows(), scoreOf(), stageFacts() (+4 more)
+
+### Community 146 - "5.2 Extension — shared core (copied to the app by `npm run sync-core`)"
+Cohesion: 0.22
+Nodes (11): compactRows(), currencyOf(), expandRows(), scanFromRow(), scanToRow(), snapshotOf(), sectionUrl(), selectedSectionOf() (+3 more)
+
+### Community 147 - "2. Current architecture (what exists today)"
+Cohesion: 0.25
+Nodes (8): setEventAutoMin(), setEventSweepMin(), 2.3 Event settings and team settings, 2.4 Sectors and tribunes, 2.5 Platform sector IDs and layouts (checked live, 2026-12-08), 2. Current architecture (what exists today), 3c. Decisions added during the build (2026-12-10), currency()
+
+### Community 148 - "Plan: StubHub, read like viagogo"
+Cohesion: 0.25
+Nodes (7): 1. The owner's decisions (2026-12-05), 1b. Choices I made inside the answers (correct any on approval), 2. Before building, 5. Phase 3: one list with flags, and the Market map, 8. Releasing (once, as 7.16.0), 9. Verification (every phase), Plan: StubHub, read like viagogo
+
+### Community 149 - "tick"
+Cohesion: 0.33
+Nodes (5): boot(), tick(), LastSaleScan, ListScan, settingsOf()
+
+### Community 150 - "4. The score (shared core)"
+Cohesion: 0.33
+Nodes (6): 4.1 Sell price, 4.3 Multiplier and base score, 4.4 Adjustments, 4.5 Event score, 4.6 Shape, 4. The score (shared core)
 
 ### Community 151 - "buildState"
-Cohesion: 0.17
-Nodes (16): buildState(), buyOf(), handoversOf(), lastSalesOf(), listingState(), liveCompares(), moneyOf(), partsOf() (+8 more)
+Cohesion: 0.18
+Nodes (15): buildState(), buyOf(), handoversOf(), lastSalesOf(), listingState(), liveCompares(), moneyOf(), partsOf() (+7 more)
 
 ### Community 152 - "render"
-Cohesion: 0.22
-Nodes (23): addLink(), answerAsk(), askPanel(), createBox(), deleteSaved(), dropName(), featuresBox(), linkPanel() (+15 more)
+Cohesion: 0.15
+Nodes (33): addLink(), closePrices(), createBox(), deleteSaved(), dropName(), featuresBox(), lastSalesView(), linkPanel() (+25 more)
 
-### Community 154 - "bar"
-Cohesion: 0.18
-Nodes (16): bar(), cannotSave(), chip(), clearEvent(), compareHere(), copyCompare(), mergedTable(), mergedView() (+8 more)
+### Community 153 - "Viagogo buyer fees: research and data collection"
+Cohesion: 0.40
+Nodes (4): How `r` could be measured automatically later, Steps to collect the data, Viagogo buyer fees: research and data collection, What we know so far (2026-12-11, 11 logged-in checks)
+
+### Community 154 - "startScan"
+Cohesion: 0.11
+Nodes (29): boot(), botSeen(), copyCompare(), endPaced(), expandAll(), expandStubHub(), filtersOn(), jobBoot() (+21 more)
 
 ### Community 155 - "features-worker.test.js"
-Cohesion: 0.16
-Nodes (12): dateText(), assert, event(), fs, path, rig(), ROOT, SH_LINK (+4 more)
+Cohesion: 0.18
+Nodes (10): assert, fs, path, rig(), ROOT, SH_LINK, SOON, test (+2 more)
+
+### Community 156 - "1. What the owner asked for, and why"
+Cohesion: 0.50
+Nodes (4): 1. What the owner asked for, and why, Anti-goals (a failure even if it works), Goals, Non-goals
 
 ### Community 166 - "features.test.js"
 Cohesion: 0.22
 Nodes (6): assert, ctx(), ev(), NOW, SH, test
 
 ### Community 167 - "boot"
-Cohesion: 0.32
-Nodes (8): boot(), follow(), loadConfirms(), loadEvent(), loadView(), shReset(), shutdown(), unmount()
+Cohesion: 0.40
+Nodes (6): follow(), loadConfirms(), loadEvent(), shReset(), shutdown(), unmount()
 
 ## Ambiguous Edges - Review These
 - `Change-only Alerting (fresh baseline, what never notifies)` → `Repeat Warnings Until Stop (15 min)`  [AMBIGUOUS]
@@ -724,24 +788,24 @@ Nodes (8): boot(), follow(), loadConfirms(), loadEvent(), loadView(), shReset(),
 
 ## Knowledge Gaps
 - **53 isolated node(s):** `eBileta Participant Data Fields (anagrafica)`, `eBileta Cart Row data-item JSON (staId, eveId, codice, dataInizio)`, `eBileta Online Payment Deadline Notice`, `Guide Content Container (#content)`, `Guide Table of Contents (#toc)` (+48 more)
-  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 893 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
-- **20 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
+  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 935 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
+- **19 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `Task 8: Prices panel — Use here, Save for team` connect `4.3 Extension: service worker` to `viagogo-event.js`, `eBileta Sector Map`, `Alert Line Formatting`, `score.js`, `takeList`?**
-  _High betweenness centrality (0.081) - this node is a cross-community bridge._
+- **Why does `Configurable listing scans — implementation plan` connect `Configurable listing scans — implementation plan` to `Notify & UI Components`, `Viagogo Core Parsing`, `Popup UI`, `scanSummary`, `core/listscan.js`, `Posttick Site Adapter`, `5.2 Extension — shared core (copied to the app by `npm run sync-core`)`, `2. Current architecture (what exists today)`, `core/names.js`, `4.3 Extension: service worker`?**
+  _High betweenness centrality (0.089) - this node is a cross-community bridge._
+- **Are the 24 inferred relationships involving `Configurable listing scans — implementation plan` (e.g. with `coversEventScope()` and `deleteStoredScan()`) actually correct?**
+  _`Configurable listing scans — implementation plan` has 24 INFERRED edges - model-reasoned connections that need verification._
 - **What connects `eBileta Participant Data Fields (anagrafica)`, `eBileta Cart Row data-item JSON (staId, eveId, codice, dataInizio)`, `eBileta Online Payment Deadline Notice` to the rest of the system?**
   _53 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `viagogo-event.js` be split into smaller, more focused modules?**
-  _Cohesion score 0.06568832983927324 - nodes in this community are weakly interconnected._
-- **Why does `trackedEvent()` connect `takeList` to `viagogo-event.js`, `Plan: events and venues that aren't tied to a ticket site`, `4.7 Tests`, `render`, `faceTable`, `4.3 Extension: service worker`?**
-  _High betweenness centrality (0.075) - this node is a cross-community bridge._
+  _Cohesion score 0.07439613526570048 - nodes in this community are weakly interconnected._
+- **Why does `trackedEvent()` connect `takeList` to `viagogo-event.js`, `ensureEvent`, `bar`, `scoreOf`, `4.7 Tests`, `render`, `startScan`, `4.3 Extension: service worker`, `faceTable`?**
+  _High betweenness centrality (0.058) - this node is a cross-community bridge._
 - **Should `Viagogo Site Adapter` be split into smaller, more focused modules?**
   _Cohesion score 0.06540825285338016 - nodes in this community are weakly interconnected._
-- **Why does `eventKey()` connect `eBileta Sector Map` to `4.3 Extension: service worker`, `eFinity Content Script`?**
-  _High betweenness centrality (0.062) - this node is a cross-community bridge._
 
 ### Low-confidence Hints
 _AMBIGUOUS edges — the extractor was unsure. Verify before acting on these._
