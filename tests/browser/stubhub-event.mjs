@@ -109,11 +109,21 @@ const STUB = `(() => {
     remove: async k => { for (const key of [].concat(k)) delete kept[key]; }
   };
   const log = (k, v) => { const all = JSON.parse(localStorage.getItem('__log') || '{}'); (all[k] = all[k] || []).push(v); localStorage.setItem('__log', JSON.stringify(all)); };
+  /* the service worker's listScanStep to the drawer (bg/listscan.js pace) */
+  window.__step = m => { let out = null; if (window.__onMsg) window.__onMsg(m, {}, r => { out = r; }); return out; };
   window.chrome = {
     runtime: {
-      id: 'seat-tracker-test', lastError: null, getURL: p => 'https://ext.local/' + p, onMessage: { addListener() {} },
+      id: 'seat-tracker-test', lastError: null, getURL: p => 'https://ext.local/' + p, onMessage: { addListener(f) { window.__onMsg = f; } },
       sendMessage(msg, cb) {
         const reply = data => setTimeout(() => cb({ ok: true, data }), 10);
+        /* a scheduled scan's job for this tab (__job), as bg/listscan.js answers it */
+        if (msg.type === 'listScanJob' || msg.type === 'listScanDone') {
+          const job = JSON.parse(localStorage.getItem('__job') || 'null');
+          if (msg.type === 'listScanDone') { localStorage.removeItem('__job'); localStorage.setItem('__jobDone', JSON.stringify(msg)); return reply({ result: msg.ok ? 'stored' : 'failed' }); }
+          if (!job || (msg.jobId && msg.jobId !== job.jobId)) return reply(null);
+          if (msg.ready) { localStorage.setItem('__jobReady', String(Date.now())); return reply({ ok: true }); }
+          return reply(job);
+        }
         if (/^(saveVgScan|vgScans|deleteVgScan|vgScanRows|vgScanGate|vgScanHold|shBlocked|updateEventInfo|createEvent)$/.test(msg.type)) {
           log(msg.type, JSON.parse(JSON.stringify(Object.assign({}, msg, msg.scan ? { scan: { market: msg.scan.market, eventId: msg.scan.eventId, signedIn: msg.scan.signedIn, currency: msg.scan.currency, complete: msg.scan.complete, rows: msg.scan.rows.length, kind: msg.scan.summary && msg.scan.summary.kind, mine: msg.scan.rows.filter(r => r.mine).map(r => r.id) } } : {}))));
           if (msg.type === 'vgScanGate') return reply(localStorage.getItem('__gate') === 'recent' ? { go: false, why: 'recent', at: Date.now() - 600000, by: 'Ana', list: [] } : { go: true, list: [] });
@@ -136,7 +146,7 @@ const STUB = `(() => {
           const links = JSON.parse(localStorage.getItem('__links') || '[]');
           cb({ ok: true, data: {
             auth: { signedIn: true, email: 'you@example.com', userId: 'me' },
-            settings: SK.settings.normalize({ shAutoScan: !!localStorage.getItem('__auto'), vgAutoScan: false }),
+            settings: SK.settings.normalize({}),
             venues: [], sites: [], requests: [], scans: {}, catalog: [], devices: [], snoozeUntil: 0, meta: {}, team: [], teamPrices: [], listings: [], compares: [], lastSales: [],
             events: [Object.assign({ key: 'ev:7', num: 7, site: null, hasSite: false, title: 'Backstreet Boys', date: '26.12.2026', archived: false, sectors: [], cats: {}, links, kind: 'other', status: 'scheduled', startsOn: '2026-12-26' },
               localStorage.getItem('__vgOther') ? { sectors: [{ id: 1, code: '107', name: '107' }], names: [SK.names.fromRow({ id: 1, market: 'stubhub', label: 'Section 107', codes: ['107'], how: 'picked', event_key: 'ev:7' })] } : {})],
@@ -153,7 +163,7 @@ const STUB = `(() => {
 })();`;
 
 const FILES = ['core/util.js', 'core/events.js', 'core/features.js', 'core/rules.js', 'core/registry.js', 'core/settings.js', 'core/profit.js', 'core/help.js',
-  'sites/ebileta.js', 'sites/efinity.js', 'sites/posttick.js', 'core/names.js', 'core/viagogo.js', 'core/stubhub.js', 'core/market.js', 'core/team.js', 'core/face.js', 'core/score.js',
+  'sites/ebileta.js', 'sites/efinity.js', 'sites/posttick.js', 'core/names.js', 'core/viagogo.js', 'core/stubhub.js', 'core/layouts.js', 'core/listscan.js', 'core/market.js', 'core/team.js', 'core/face.js', 'core/score.js',
   'core/lastsales.js', 'ui/components.js', 'ui/lastsalewatch.js', 'content/sites/viagogo-event.js'];
 /* the page script at the start (world MAIN, document_start), the drawer once loaded (document_idle) */
 const INJECT = fs.readFileSync(path.join(EXT, 'content/sites/stubhub-page.js'), 'utf8') + '\n;\n' + STUB +
@@ -262,26 +272,42 @@ const logOf = (t, k) => t.eval(`(JSON.parse(localStorage.getItem('__log') || '{}
     const sellAt = await t.eval(`(() => { const o = []; const real = window.open; window.open = u => { o.push(u); return null; }; [...${D}.querySelectorAll('.dr-bar button')].find(b => b.textContent === 'Sell').click(); window.open = real; return o[0]; })()`);
     expect(sellAt === `https://www.stubhub.ie/sell/sellTicket?eventIds=${EV}`, 'Sell opens StubHub\'s sell page for the event', sellAt);
     await openDrawer(t);
-    expect(/fees/.test(await sub(t)), 'nothing scanned: it says to take off the filters and fees', await sub(t));
+    expect(/Scan opens the page without them first/.test(await sub(t)), 'nothing scanned: it says Scan opens the page without the fees first', await sub(t));
     const tabs0 = await t.eval(`[...${D}.querySelectorAll('.dr-tabs button')].map(b => b.textContent)`);
     expect(!tabs0.some(x => /Last sales/.test(x)), 'no Last sales tab on StubHub', tabs0);
     expect(/No event has this StubHub event yet/.test(await t.eval(`${D}.querySelector('.dr-link')?.textContent || ''`)), 'the bar says no event has this StubHub event yet');
 
+    /* another filter on as well: the page is scanned as it is, fees and all, and not stored (D20) */
+    await t.go(url('quantity=2'));
+    await openDrawer(t);
+    expect(/filters are on, and a scan with them is not stored/.test(await sub(t)), 'a quantity in the address: the bar says a scan of it is not stored', await sub(t));
     await clickButton(t, /^Scan$/);
     expect(!!(await until(async () => /Scanned: 45 listings in 3 sections/.test(await noticeText(t)), 30000)), 'Scan scrolls StubHub\'s list to the end: 45 listings in 3 sections', await noticeText(t));
     let st = await stored(t);
-    expect(st && st.scan.filtered === true && st.market === 'stubhub', 'with the fees on, the scan is marked filtered (not the store\'s prices)', st && st.scan);
-    expect(/fees were on/.test(await t.eval(`[...${D}.querySelectorAll('.dr-bar button')].find(b => /Save scan/.test(b.textContent))?.title || ''`)), 'and Save scan says the fees were on');
+    expect(st && st.scan.filtered === true && st.market === 'stubhub' && (await t.eval('location.search')) === '?quantity=2', 'scanned where it is, with the fees on: marked filtered (not the store\'s prices)', st && st.scan);
+    expect(await noticeText(t) === 'Scanned: 45 listings in 3 sections. Not stored: StubHub\'s filters or its fees were on. Clear them (Prices without fees) and scan again.'
+      && !(await logOf(t, 'saveVgScan')).length && !(await logOf(t, 'vgScanGate')).length,
+      'not stored, and the note says why; the event was not claimed for a scan that could not be stored', await noticeText(t));
 
     console.log('\n== without fees: read, sorted and stored');
+    await t.go(url(''));
     await clickButton(t, /^Prices without fees$/);
     await until(() => t.eval(`location.search.includes('priceWithFees=false')`), 8000);
     await until(() => t.eval(`document.readyState === 'complete' && !!document.getElementById('sk-vg-drawer')`), 10000);
-    expect(await t.eval(`location.search`) === '?priceWithFees=false', 'the page opens again without fees', await t.eval('location.search'));
+    expect(await t.eval(`location.search`) === '?priceWithFees=false', 'Prices without fees opens the page again without them', await t.eval('location.search'));
     expect(!(await buttons(t)).includes('Prices without fees'), 'and the bar stops asking');
+    await t.go(url(''));
     await openDrawer(t);
     await clickButton(t, /^Scan$/);
-    expect(!!(await until(async () => /Scanned: 45 listings in 3 sections/.test(await noticeText(t)), 30000)), 'scanned again: 45 listings', await noticeText(t));
+    expect(!!(await until(() => t.eval(`location.search === '?priceWithFees=false'`), 10000)), 'Scan with the fees on opens the page without them (the clean address, D29)…', await t.eval('location.search'));
+    expect(!!(await until(async () => /^Scanned: 45 listings in 3 sections\. Stored for the team\.$/.test(await noticeText(t)), 40000)), '…and scans there by itself: 45 listings, stored for the team (every complete scan is)', await noticeText(t));
+    const saved = await until(async () => (await logOf(t, 'saveVgScan'))[0], 8000);
+    expect(saved && !saved.auto && saved.scan.market === 'stubhub' && saved.scan.eventId === EV && saved.scan.kind === 'sh|USD' && saved.scan.rows === 45 && saved.scan.mine.join() === '3342320006',
+      'stored as a StubHub scan: its market, its kind, its rows and yours', saved);
+    expect(saved && Array.isArray(saved.mapNames) && saved.mapNames.length === 3 && saved.mapNames.some(n => n.label === 'Section 107' && n.sprite === '3322292'), 'with StubHub\'s section list for the names', saved && saved.mapNames);
+    expect((await logOf(t, 'vgScans')).every(x => x.market === 'stubhub'), 'the stored scans asked are StubHub\'s');
+    const shGates = await logOf(t, 'vgScanGate');
+    expect(shGates.length === 1 && shGates[0].market === 'stubhub' && shGates[0].vgEventId === EV, 'StubHub\'s event was held for the team while it scanned', shGates);
     st = await stored(t);
     expect(st && st.scan.complete && !st.scan.filtered && st.scan.signedIn === true, 'complete, nothing filtered, signed in to StubHub', st && st.scan);
     expect(st && JSON.stringify(Object.keys(st.sections).sort()) === JSON.stringify(SECS.map(s => String(s[0])).sort()), 'sections by StubHub\'s section id', st && Object.keys(st.sections));
@@ -292,19 +318,8 @@ const logOf = (t, k) => t.eval(`(JSON.parse(localStorage.getItem('__log') || '{}
     expect((await t.eval('window.__fetches')) === 2, 'the page itself loaded the two more pages (nothing asked of StubHub by Seat Tracker)', await t.eval('window.__fetches'));
     await t.go(url('priceWithFees=false&inner=1'));
     await openDrawer(t);
-    await clickButton(t, /^Scan$/);
+    await clickButton(t, /^Scan( again)?$/);
     expect(!!(await until(async () => /Scanned: 45 listings/.test(await noticeText(t)), 30000)), 'also when the list itself scrolls inside its box', await noticeText(t));
-    await t.go(url('priceWithFees=false'));
-    await openDrawer(t);
-    await clickButton(t, /^Scan$/);
-    await until(async () => /Scanned: 45 listings/.test(await noticeText(t)), 30000);
-
-    await clickButton(t, /^Save scan$/);
-    const saved = await until(async () => (await logOf(t, 'saveVgScan'))[0], 8000);
-    expect(saved && saved.scan.market === 'stubhub' && saved.scan.eventId === EV && saved.scan.kind === 'sh|USD' && saved.scan.rows === 45 && saved.scan.mine.join() === '3342320006',
-      'Save scan stores it as a StubHub scan: its market, its kind, its rows and yours', saved);
-    expect(saved && Array.isArray(saved.mapNames) && saved.mapNames.length === 3 && saved.mapNames.some(n => n.label === 'Section 107' && n.sprite === '3322292'), 'with StubHub\'s section list for the names', saved && saved.mapNames);
-    expect((await logOf(t, 'vgScans')).every(x => x.market === 'stubhub'), 'the stored scans asked are StubHub\'s');
 
     console.log('\n== which event');
     await clickButton(t, /^Create event from this page$/);
@@ -317,37 +332,39 @@ const logOf = (t, k) => t.eval(`(JSON.parse(localStorage.getItem('__log') || '{}
     await openDrawer(t);
     expect(/\[7\] Backstreet Boys/.test(await title(t)), 'an event whose StubHub links hold the page is the page\'s event', await title(t));
 
-    console.log('\n== by itself, once an hour for the team');
-    await t.eval(`localStorage.setItem('__auto', '1'); localStorage.removeItem('__log'); true`);
-    await t.go(url(''));
-    expect(!!(await until(() => t.eval(`location.search === '?priceWithFees=false'`), 12000)), 'with the fees on, the drawer opens the page without them by itself');
-    await until(() => t.eval(`document.readyState === 'complete' && !!document.getElementById('sk-vg-drawer')`), 10000);
-    const autoSaved = await until(async () => (await logOf(t, 'saveVgScan'))[0], 40000);
-    const gates = await logOf(t, 'vgScanGate');
-    expect(gates.length === 1 && gates[0].market === 'stubhub' && gates[0].vgEventId === EV, 'the team\'s gate is asked for StubHub\'s event', gates);
-    expect(autoSaved && autoSaved.auto === true && autoSaved.scan.market === 'stubhub' && autoSaved.scan.rows === 45, 'then it scans to the end and stores by itself', autoSaved);
-    const holds = await logOf(t, 'vgScanHold');
-    expect(holds.length >= 1 && holds.every(h => h.market === 'stubhub'), 'and lets go of StubHub\'s hold', holds);
-
+    console.log('\n== a scheduled scan\'s tab: StubHub\'s list scrolled step by step (docs/plans/listing-scans.md T11, T12)');
     await t.eval(`localStorage.removeItem('__log'); true`);
-    await t.go(url('priceWithFees=false&sid=3322292'));
-    await sleep(4500);
-    expect(!(await logOf(t, 'vgScanGate')).length, 'a section picked (a filter) scans nothing by itself');
-
-    await t.eval(`localStorage.setItem('__shBlocked', String(Date.now() + 3600e3)); true`);
     await t.go(url('priceWithFees=false'));
-    await sleep(4500);
-    expect(!(await logOf(t, 'vgScanGate')).length, 'paused by StubHub\'s robot check: nothing by itself');
-    await t.eval(`localStorage.removeItem('__shBlocked'); true`);
+    await sleep(3000);
+    expect(!(await logOf(t, 'vgScanGate')).length && !(await logOf(t, 'saveVgScan')).length, 'with no job for its tab, the drawer scans nothing by itself');
+    const job = { jobId: 's1', market: 'stubhub', eventId: EV, eventKey: 'ev:7', title: 'Backstreet Boys', scope: { kind: 'all', codes: null, ids: [] },
+      filtered: false, problem: '', layoutId: '', url: url('priceWithFees=false'), reloads: 0 };
+    await t.eval(`localStorage.setItem('__job', ${JSON.stringify(JSON.stringify(job))}); localStorage.removeItem('__jobDone'); localStorage.removeItem('__jobReady'); true`);
+    await t.go(job.url);
+    expect(!!(await until(() => t.eval(`localStorage.getItem('__jobReady')`), 15000)), 'the drawer in the tab takes its job, waits for the list and says it is ready');
+    let answer = null, steps = 0;
+    for (; steps < 12; steps++) {
+      answer = await t.eval(`__step({ type: 'listScanStep', jobId: 's1', act: true, marker: false })`);
+      if (!answer || answer.done) break;
+      await sleep(800);
+    }
+    expect(!!answer && answer.done && steps <= 5 && (await t.eval('window.__fetches')) === 2,
+      'each step scrolls the list once and tells it so (scroll events): the page loads its two more pages, and the drawer says when the list is whole', { answer, steps, fetches: await t.eval('window.__fetches') });
+    const jobDone = await until(() => t.eval(`JSON.parse(localStorage.getItem('__jobDone') || 'null')`), 10000);
+    const autoSaved = (await logOf(t, 'saveVgScan'))[0];
+    expect(!!jobDone && jobDone.jobId === 's1' && jobDone.ok === true && jobDone.stored === true && jobDone.listings === 45, 'read to the end and stored; listScanDone says so', jobDone);
+    expect(autoSaved && autoSaved.auto === true && autoSaved.eventKey === 'ev:7' && autoSaved.scan.market === 'stubhub' && autoSaved.scan.rows === 45 && !(await logOf(t, 'vgScanGate')).length,
+      'stored as a scheduled scan of the job\'s event; no gate asked (the worker holds the event)', autoSaved);
+    await t.eval(`['__job', '__jobDone', '__jobReady'].forEach(k => localStorage.removeItem(k)); true`);
 
     console.log('\n== StubHub\'s robot check');
     await t.go(url('bot=1'));
     await sleep(500);
     const blocked = await until(async () => (await logOf(t, 'shBlocked'))[0], 8000);
-    expect(!!blocked, 'its robot page pauses this PC\'s StubHub scans by themselves', blocked);
+    expect(!!blocked, 'its robot page pauses this PC\'s scheduled StubHub scans', blocked);
 
     console.log('\n== one list with the event\'s viagogo page (phase 3)');
-    await t.eval(`localStorage.removeItem('__auto'); localStorage.setItem('__vgOther', '1'); localStorage.setItem('__links', JSON.stringify([{ market: 'stubhub', id: '${EV}', url: 'https://www.stubhub.ie${PATH}' }, { market: 'viagogo', id: '161600111', url: 'https://www.viagogo.com/E-161600111' }])); true`);
+    await t.eval(`localStorage.setItem('__vgOther', '1'); localStorage.setItem('__links', JSON.stringify([{ market: 'stubhub', id: '${EV}', url: 'https://www.stubhub.ie${PATH}' }, { market: 'viagogo', id: '161600111', url: 'https://www.viagogo.com/E-161600111' }])); true`);
     await t.go(url('priceWithFees=false'));
     await openDrawer(t);
     await clickButton(t, /^Scan$/);
@@ -382,7 +399,6 @@ const logOf = (t, k) => t.eval(`(JSON.parse(localStorage.getItem('__log') || '{}
     await t.eval(`localStorage.removeItem('__vgOther'); true`);
 
     console.log('\n== signed out of StubHub');
-    await t.eval(`localStorage.removeItem('__auto'); true`);
     await t.go(url('priceWithFees=false&signedout=1'));
     expect(/Signed out of StubHub/.test(await sub(t)), 'the subtitle says your own listings are not marked', await sub(t));
 

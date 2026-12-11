@@ -101,7 +101,8 @@ main { padding: 2px 12px 18px; }
 .notif-grid td + td { text-align: center; }
 
 .quiet { margin: 8px 0; }
-.row input.time { width: 96px; flex: none; }
+.row input.time { width: 64px; flex: none; text-align: center; font-variant-numeric: tabular-nums; }
+.row input.time.bad { border-color: var(--bad); }
 .indent { margin: 4px 0 0 22px; }
 
 label.block { display: grid; gap: 3px; margin: 8px 0; }
@@ -153,6 +154,15 @@ details.adv > summary { font-size: 11px; color: var(--muted); cursor: pointer; }
 .ls-line b { font-weight: 600; }
 .ls-line.warn { color: var(--bad); }
 .ls-blocks .detail { font-size: 11px; }
+/* scheduled listing scans (docs/plans/listing-scans.md): Pick sectors under an event */
+.ls-pick { display: grid; gap: 6px; margin: 6px 0; padding: 7px 9px; border: 1px dashed var(--line); border-radius: 7px; background: var(--soft); }
+.ls-pick-head { font-weight: 600; font-size: 11.5px; }
+.ls-pick .row { display: flex; align-items: center; gap: 6px; }
+.sector-checklist { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 2px 10px; max-height: 200px; overflow: auto; font-size: 11.5px; }
+.sector-checklist label { display: flex; align-items: center; gap: 5px; cursor: pointer; min-width: 0; }
+.sector-checklist label .m { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sector-checklist input { margin: 0; }
+.sector-checklist-stand { grid-column: 1 / -1; margin-top: 4px; }
 
 /* Updates: the bar under the header when a newer Seat Tracker is shared, and the section */
 .update-bar { display: flex; align-items: center; gap: 6px; padding: 6px 10px; background: var(--soft); border-left: 3px solid var(--warn, #c98a00); font-size: 12px; }

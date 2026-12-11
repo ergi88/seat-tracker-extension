@@ -614,8 +614,8 @@ test('dayOf: a day\'s scans as one record, per kind, sold summed from the deltas
   assert.equal(k.up, 1);
   assert.equal(k.down, 1);
   assert.equal(k.gaps, 1, 'the first scan had nothing to compare with');
-  assert.deepEqual(k.sections['10'], { label: 'E101', last: [1, 1, 22, 22], low: 20, sold: [3, 8, 174], added: [1, 3] });
-  assert.deepEqual(k.sections['11'], { label: 'N102', last: [2, 6, 40, 47.5], low: 40, sold: [1, 2, 80], added: [0, 0] });
+  assert.deepEqual(k.sections['10'], { label: 'E101', last: [1, 1, 22, 22], low: 20, sold: [3, 8, 174], added: [1, 3], covered: 3, seen: 0 });
+  assert.deepEqual(k.sections['11'], { label: 'N102', last: [2, 6, 40, 47.5], low: 40, sold: [1, 2, 80], added: [0, 0], covered: 3, seen: 0 });
   assert.deepEqual(k.points, [[T0, 5, 16, 20, 40], [T0 + 2 * H, 5, 15, 22, 40], [T0 + 5 * H, 4, 11, 22, 47.5]]);
   assert.equal(d.kinds['out|USD'].scans, 1);
   assert.equal(d.kinds['out|USD'].gaps, 1);

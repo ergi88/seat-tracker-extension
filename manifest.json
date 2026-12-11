@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Seat Tracker",
-  "version": "7.16.0",
+  "version": "7.17.0",
   "description": "Read-only seat tracker for eBileta, eFinity and Posttick: client requests, blocks of adjacent seats, desktop and phone alerts.",
   "minimum_chrome_version": "116",
   "permissions": ["storage", "unlimitedStorage", "alarms", "notifications", "offscreen", "scripting"],
@@ -188,6 +188,8 @@
         "sites/posttick.js",
         "core/names.js",
         "core/viagogo.js",
+        "core/layouts.js",
+        "core/listscan.js",
         "core/market.js",
         "core/team.js",
         "core/face.js",

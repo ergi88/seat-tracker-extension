@@ -55,15 +55,34 @@
     return `${Math.round(s / 86400)} d`;
   }
 
+  /* Every time the team reads is on the 24-hour clock (2026-12-11), whatever
+   * the browser's language: these options, never a bare toLocaleString */
+  const CLOCK = { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' };
+
   function fmtTime(ts) {
     if (!ts) return 'never';
-    return new Date(ts).toLocaleString(undefined, {
-      day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit'
-    });
+    return new Date(ts).toLocaleString(undefined, Object.assign({ day: '2-digit', month: '2-digit' }, CLOCK));
   }
 
+  /* "21:28" */
   function fmtClock(ts) {
-    return new Date(ts).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+    return new Date(ts).toLocaleTimeString(undefined, CLOCK);
+  }
+
+  /* A time a site wrote on the 12-hour clock, on the 24-hour one: what is
+   * scanned is turned before it is saved (2026-12-11).
+   *   "November 12, 2026, 8:45 PM" -> "November 12, 2026, 20:45"
+   *   "9 pm" -> "21:00", "12:30 a.m." -> "00:30", "20:45 PM" -> "20:45"
+   * Anything else is kept. public.to_24h in supabase/schema.sql is the same
+   * rule, for what reaches the database another way. */
+  const CLOCK12_RE = /(?<![\d.:])(\d{1,2})(?::([0-5]\d))?\s*([ap])(?:m\b|\.\s?m\.)/gi;
+  function to24h(text) {
+    return String(text == null ? '' : text).replace(CLOCK12_RE, (all, h, mi, ap) => {
+      let n = +h;
+      if (n >= 1 && n <= 12) n = n % 12 + (ap.toLowerCase() === 'p' ? 12 : 0);
+      else if (!mi || n > 23 || (n > 0 && n < 13)) return all;    // 0 or 13-23 with minutes: the AM/PM goes
+      return `${String(n).padStart(2, '0')}:${mi || '00'}`;
+    });
   }
 
   /* a moment, with its day when it is not today: "21:28", "yesterday 21:28", "Thu 5 Nov 21:28" */
@@ -95,6 +114,17 @@
     const h = Number(m[1]), min = Number(m[2]);
     if (h > 23 || min > 59) return null;
     return h * 60 + min;
+  }
+
+  /* A time of day as typed into a time box -> "HH:MM" on the 24-hour clock,
+   * or null: "20:45", "20.45", "2045", "945" -> "09:45", "20" -> "20:00",
+   * and "8pm" -> "20:00" (to24h). A phone's number keys have no colon. */
+  function readHM(s) {
+    let t = to24h(String(s == null ? '' : s).trim()).replace(/^(\d{1,2})[.h](\d{2})$/, '$1:$2');
+    if (/^\d{3,4}$/.test(t)) t = `${t.slice(0, -2)}:${t.slice(-2)}`;
+    else if (/^\d{1,2}$/.test(t)) t += ':00';
+    const n = parseHM(t);
+    return n === null ? null : `${String(Math.floor(n / 60)).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}`;
   }
 
   /* is `now` inside [from, to)? Handles windows that cross midnight. */
@@ -325,7 +355,7 @@
     splitEventTitle, eventInfo,
     listingId, viagogoUrl,
     clampInt, boolValue, normKey, newId, plural,
-    ago, since, fmtTime, fmtClock, fmtAt, until, parseHM, inDailyWindow, dayStamp,
+    ago, since, fmtTime, fmtClock, fmtAt, to24h, CLOCK, until, parseHM, readHM, inDailyWindow, dayStamp,
     esc, decodeHtml, NTFY_LIMIT, byteLength, splitMessage, titleParts, sleep
   };
 

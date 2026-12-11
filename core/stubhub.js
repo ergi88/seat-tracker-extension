@@ -153,8 +153,17 @@
       currency: String(json.currency || ''), list
     };
   }
-  /* the state's first page */
-  const firstPage = st => (st && st.listings ? pageOf(Object.assign({ start: 0 }, st.listings, { start: Number(st.listings.offset) || 0 }), 0) : null);
+  /* the state's first page. Its listings.offset is where the NEXT page
+   * starts (20 with 20 listings, stubhub.ie 2026-12-09), not where this one
+   * does: filed at the offset, the first page was overwritten by the second
+   * (its 20 rows lost) and a list of 21-40 looked whole after 20. */
+  function firstPage(st) {
+    const p = st && st.listings ? pageOf(Object.assign({}, st.listings, { start: 0 }), 0) : null;
+    if (!p) return null;
+    const offset = Number(st.listings.offset);
+    p.start = Number.isFinite(offset) ? Math.max(0, offset - p.list.length) : 0;
+    return p;
+  }
 
   /* pages: { <start>: page } -> every listing read, in list order, each once */
   function readRows(pages) {
@@ -200,6 +209,54 @@
       for (const s of z.seatingSections || []) add(s.id, z.id, s.name, z.name);
     }
     for (const r of readRows(pages)) add(r.sprite, r.zone, r.section, r.zoneName);
+    return out;
+  }
+
+  /* The event's layout (docs/plans/listing-scans.md D30, section 2.5):
+   * StubHub's venue configuration, with every section, listings or not.
+   * -> { market, layoutId, label, sections: [[id, name, zone name]] }, or
+   * null when the state has none. SK.layouts.clean makes it the stored
+   * shape. */
+  function readLayout(st) {
+    const vc = st && st.event && st.event.venueConfig;
+    if (!vc || typeof vc !== 'object') return null;
+    const sections = [];
+    for (const z of Array.isArray(vc.seatingZones) ? vc.seatingZones : []) {
+      for (const s of (z && Array.isArray(z.seatingSections)) ? z.seatingSections : []) {
+        if (s && s.id !== undefined && s.id !== null) sections.push([String(s.id), String(s.name || '').trim(), String((z && z.name) || '').trim()]);
+      }
+    }
+    if (!sections.length) return null;
+    return { market: 'stubhub', layoutId: vc.id === undefined || vc.id === null ? '' : String(vc.id), label: String(vc.description || '').trim(), sections };
+  }
+
+  /* StubHub's own figures for each section with listings (D33):
+   * listings.sectionStats lists every such section, filtered or not, with
+   * the fees as the page shows them (spike 1d: they follow priceWithFees).
+   * -> { <section id>: [listings, tickets, min, median, max, name] }, or
+   * null when the state has none (T10: a filtered page that loaded no
+   * list has none) */
+  function sectionStatsOf(st) {
+    const list = st && st.listings && st.listings.sectionStats;
+    if (!Array.isArray(list)) return null;
+    const amount = (o, plain) => {
+      const a = o && Number(o.amount);
+      if (Number.isFinite(a) && a > 0) return Math.round(a * 100) / 100;
+      const p = Number(plain);
+      return Number.isFinite(p) && p > 0 ? Math.round(p * 100) / 100 : null;
+    };
+    const out = {};
+    for (const s of list) {
+      const id = String((s && s.sectionId) || '').replace(/\D/g, '');
+      if (!id) continue;
+      out[id] = [
+        Number(s.totalListings) || 0, Number(s.totalTickets) || 0,
+        amount(s.minTicketPriceWithCurrency, s.minTicketPrice),
+        amount(s.medianTicketPriceWithCurrency, s.medianTicketPrice),
+        amount(s.maxTicketPriceWithCurrency, s.maxTicketPrice),
+        String(s.sectionName || '').trim().slice(0, 120)
+      ];
+    }
     return out;
   }
 
@@ -383,7 +440,7 @@
 
   SK.stubhub = {
     HOST, SOURCE, API, isHost, isEventPage, eventIdOf, stateOf, readEventInfo, rowOf, pageOf, firstPage, readRows, listFooter,
-    readSections, listBox, loader, rowCount, firstRowSig, isMineLabel, mineOnPage, listFilters, feesOn, noFeesUrl, signedIn,
+    readSections, readLayout, sectionStatsOf, listBox, loader, rowCount, firstRowSig, isMineLabel, mineOnPage, listFilters, feesOn, noFeesUrl, signedIn,
     isBotPage, sellUrl, eventUrl,
     MY_API, myPageOf, sellerIdOf, myUrls, isMyApi, listingWord, saleWord, myEventsOf, myListingOf, myListingsOf, mySaleOf, mySalesOf
   };

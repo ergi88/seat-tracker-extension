@@ -891,7 +891,7 @@
             at.className = 'mut';
             at.textContent = SK.util.ago(ch.at);
             x.append(b, at);
-            x.title = `${label} on this listing went ${fmt(ch.from)} → ${fmt(ch.to)} on ${new Date(ch.at).toLocaleString()}`;
+            x.title = `${label} on this listing went ${fmt(ch.from)} → ${fmt(ch.to)} on ${SK.util.fmtTime(ch.at)}`;
           }
         }
         if (s && s.requestId) {

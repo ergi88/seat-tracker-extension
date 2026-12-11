@@ -1,0 +1,2 @@
+sale_datetime,event_name,city,country,event_date,listing_id,section,row,tickets_sold,listing_price,payout,r_measured,r_measured_at,last_sale_value,last_sale_per,last_sale_currency,predicted_total,notes
+,,,,,,,,,45.00,40.50,,,60.76,,USD,,first sale; does not fit r = 0.711 (predicted 47.85); measure r for this event now

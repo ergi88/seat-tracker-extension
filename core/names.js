@@ -53,6 +53,72 @@
     return out.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
   }
 
+  /* ---------------- short names (docs/plans/sector-short-names.md) --- *
+   * A platform's section name, or a venue code, with only what tells it
+   * apart: "Section 101" -> "101", "Block E106" -> "E106", "Floor General
+   * Admission" -> "GA". schema.sql section_strip / section_rename /
+   * section_short are the same rule (tests/fixtures/short-names.json holds
+   * the two together). Also SK.layouts.shortOf.
+   *   1. trimmed, runs of spaces as one
+   *   2. the sector words in front taken off, as many as there are ("Sector
+   *      Block A" -> "A"); a word counts only whole ("Sectional" stays)
+   *   3. the name as it was when no letter or digit is left ("Section")
+   *   4. a key in RENAMES -> its short name (GA, FS, US)
+   *   5. else what is left, as the site writes it, 40 characters at most */
+  const SECTOR_WORDS = ['section', 'sector', 'sektor', 'sektori', 'block', 'blok', 'tribune', 'tribuna', 'tribina',
+    'stand', 'zone', 'zona', 'area', 'sect', 'sec', 'blk', 'sez'];
+  const LEAD = new RegExp(`^(?:(?:${SECTOR_WORDS.join('|')})\\b[\\s:.#-]*)+`, 'i');
+  /* the fixed renames, by key (owner 2026-12-10, S6): a new one needs a
+   * release, and the same line in schema.sql section_rename */
+  const RENAMES = {
+    GENERALADMISSION: 'GA', FLOORGENERALADMISSION: 'GA', GA: 'GA', GAFLOOR: 'GA', FLOORGA: 'GA',
+    GENERALADMISSIONFLOOR: 'GA', GENERALADMISSIONSTANDING: 'GA', STANDINGGENERALADMISSION: 'GA',
+    FLOORSTANDING: 'FS', STANDINGFLOOR: 'FS', PITCHSTANDING: 'FS', STANDING: 'FS',
+    UNRESERVEDSEATING: 'US', GENERALADMISSIONSEATED: 'US'
+  };
+  const SHORT_MAX = 40;
+  const squeezed = s => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
+
+  /* steps 1-3 */
+  function stripOf(name) {
+    const s = squeezed(name);
+    const b = s.replace(LEAD, '').trim();
+    return N(b) ? b : s;
+  }
+
+  function shortOf(name) {
+    const b = stripOf(name);
+    return RENAMES[keyOf(b)] || [...b].slice(0, SHORT_MAX).join('').trim();
+  }
+
+  /* a rename made it (GA from "Floor General Admission"; not "GA" itself):
+   * the name is then the code's description (owner 2026-12-11, Q2) */
+  function renamedOf(name) {
+    const k = keyOf(stripOf(name));
+    return !!RENAMES[k] && RENAMES[k] !== k;
+  }
+
+  /* how a platform's section name is shown (S7): the short name, the name
+   * itself as its tooltip when they differ -> { text, title } */
+  function display(name) {
+    const raw = squeezed(name);
+    const text = shortOf(raw) || raw;
+    return { text, title: text === raw ? '' : raw };
+  }
+
+  /* a list of them: where two different names have the same short name, each
+   * says which it is, "GA (Floor General Admission)" (owner 2026-12-11, Q1)
+   * -> [{ text, title }] in the same order */
+  function displayAll(names) {
+    const list = (names || []).map(display);
+    const raws = new Map();
+    list.forEach((d, i) => {
+      const k = keyOf(d.text);
+      (raws.get(k) || raws.set(k, new Set()).get(k)).add(keyOf((names || [])[i]));
+    });
+    return list.map(d => (d.title && raws.get(keyOf(d.text)).size > 1 ? { text: `${d.text} (${d.title})`, title: d.title } : d));
+  }
+
   /* ---------------- rows -------------------------------------------- */
 
   const time = v => (v ? Date.parse(v) || 0 : 0);
@@ -169,8 +235,9 @@
    *              alone ("103" may be N103 or S103), or a tribune: the
    *              sectors whose words start with the name's ("Parkett")
    *   nothing    -> { codes: [], how: '' } */
-  const NOISE = /\b(TRIBINA|TRIBINE|TRIBUNA|TRIBUNE|STAND|SECTOR|SECTION|SEKTOR|SEKTORI|BLOCK|BLOK|ZONE|ZONA|AREA)\b/g;
-  const NOISE_WORDS = new Set(['TRIBINA', 'TRIBINE', 'TRIBUNA', 'TRIBUNE', 'STAND', 'SECTOR', 'SECTION', 'SEKTOR', 'SEKTORI', 'BLOCK', 'BLOK', 'ZONE', 'ZONA', 'AREA', 'THE', 'OF']);
+  /* the sector words (with SECTOR_WORDS' short forms) and two small ones */
+  const NOISE = /\b(TRIBINA|TRIBINE|TRIBUNA|TRIBUNE|STAND|SECTOR|SECTION|SEKTOR|SEKTORI|BLOCK|BLOK|ZONE|ZONA|AREA|SECT|SEC|BLK|SEZ)\b/g;
+  const NOISE_WORDS = new Set(['TRIBINA', 'TRIBINE', 'TRIBUNA', 'TRIBUNE', 'STAND', 'SECTOR', 'SECTION', 'SEKTOR', 'SEKTORI', 'BLOCK', 'BLOK', 'ZONE', 'ZONA', 'AREA', 'SECT', 'SEC', 'BLK', 'SEZ', 'THE', 'OF']);
   const SIDE = {
     LEFT: 'L', LEVO: 'L', LEVA: 'L', LEVI: 'L', LIJEVO: 'L', LIJEVA: 'L', MAJTAS: 'L', LINKS: 'L',
     RIGHT: 'R', DESNO: 'R', DESNA: 'R', DESNI: 'R', DJATHTAS: 'R', RECHTS: 'R',
@@ -205,6 +272,13 @@
 
     const hit = SK.resolveSector ? SK.resolveSector(site || null, label, list) : {};
     if (hit.sector) return one(hit.sector);
+    /* its short name is one sector's code: "Floor General Admission" is GA,
+     * "Section 101" is 101 (docs/plans/sector-short-names.md T5) */
+    const sk = N(shortOf(label));
+    if (sk) {
+      const same = list.filter(s => N(s.code) === sk);
+      if (same.length === 1) return one(same[0]);
+    }
     const b = bare(label);
     if (b) {
       const same = list.filter(s => bare(s.code) === b);
@@ -369,23 +443,27 @@
   }
 
   /* D9: the venue's sections from the names, when it has none: each name
-   * with listings or in the list, not marked Not a section, in a natural
-   * order -> [{ code, name }] */
+   * with listings or in the list, not marked Not a section, by its short
+   * name (names with the same one are one section, S4), in a natural order.
+   * A renamed one (GA from "Floor General Admission") has the name as its
+   * description (owner 2026-12-11, Q2). -> [{ code, name }] */
   function sectionsFromNames(check) {
-    const out = [];
-    const seen = new Set();
+    const byKey = new Map();
     for (const x of [].concat(check.unmapped, check.sectors.flatMap(s => [].concat(s.names.viagogo, s.names.stubhub)))) {
-      const code = String(x.label || '').trim().replace(/\s+/g, ' ').slice(0, 40);
-      if (!N(code) || seen.has(N(code))) continue;
-      seen.add(N(code));
-      out.push({ code, name: '' });
+      const code = shortOf(x.label);
+      if (!N(code)) continue;
+      const name = renamedOf(x.label) ? squeezed(x.label).slice(0, 80) : '';
+      const was = byKey.get(N(code));
+      if (was) { if (!was.name) was.name = name; continue; }
+      byKey.set(N(code), { code, name });
     }
-    return out.sort((a, b) => a.code.localeCompare(b.code, 'en', { numeric: true }));
+    return [...byKey.values()].sort((a, b) => a.code.localeCompare(b.code, 'en', { numeric: true }));
   }
 
   SK.names = {
     MARKETS, MARKET_LABELS, HOWS, MAX_CODES, FOLD_FROM, FOLD_TO,
     keyOf, cleanCodes, fromRow, marketLabel,
+    SECTOR_WORDS, RENAMES, stripOf, shortOf, renamedOf, display, displayAll,
     scopeOf, rowsFor, attach, listFor, find, sectorsIn, resolve,
     parts, match, codesText, zoneText,
     namesOfSummary, addSeen, checkOf, warningOf, sectionsFromNames

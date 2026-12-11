@@ -105,6 +105,12 @@ const STUB = `(() => {
       return { mine, numbers: Object.assign({ vgSalesMin: 4, vgPricePct: 10 }, nums[e.key] || {}), others: others || {},
         who: F.whoLine(rows, e, uid => uid, 'me'), any: F.FEATURES.some(f => row[f.key]), scanned: true };
     };
+    /* scheduled listing scans (docs/plans/listing-scans.md): the hand-made event has a viagogo page */
+    const lsSet = Object.assign({ scope: 'all', codes: [], every: null }, window.__lsSetting || {});
+    ev.listScan = { scope: 'all', codes: [], every: null };
+    ev.listScanEvery = 60;
+    hand.listScan = lsSet;
+    hand.listScanEvery = lsSet.every === null ? 60 : lsSet.every;
     ev.features = featuresOf(ev, { key: ev.key, site: 'ebileta-ks', status: 'scheduled', links: [], extra: window.__sweepOff ? { sweepMin: 0 } : {} }, { seats: ['Ana'] });
     ev.yours = ev.features.any;
     hand.features = featuresOf(hand, { key: hand.key, site: null, status: 'scheduled', links: hand.links, extra: {} });
@@ -115,6 +121,10 @@ const STUB = `(() => {
         /* docs/plans/stubhub.md phase 5: a StubHub link too */
         { eventKey: 'ev:e1', num: 2, market: 'stubhub', vgEventId: '107524102', at: 0, by: '', url: 'https://www.stubhub.ie/x/event/107524102/',
           text: '[2] Albania vs Serbia · StubHub 107524102 · never stored' }] : [];
+    /* a venue with long codes (docs/plans/sector-short-names.md S9): short once Shorten names is applied */
+    const arena = { id: 'arena-durres', name: 'Arena Durres', city: 'Durres', country: 'AL', tz: 'Europe/Tirane', kind: 'arena', aliases: [], events: 0,
+      sections: window.__shortened ? [{ code: '101', name: '' }, { code: 'GA', name: 'Standing area' }, { code: '102', name: '' }]
+        : [{ code: 'Section 101', name: '' }, { code: 'Floor General Admission', name: '' }, { code: 'GA', name: 'Standing area' }] };
     return {
       stale, sweepLoad: { events: 1, perHour: { 'ebileta-ks': 4 }, text: 'The team sweeps 1 event: about 4 eBileta Kosovo requests an hour.' },
       now: Date.now(),
@@ -123,9 +133,9 @@ const STUB = `(() => {
       sites: SK.siteList().map(x => ({ id: x.id, label: x.label, can: x.can, pages: x.pages, badges: x.badges, pushSelectors: x.pushSelectors })),
       notifyTypes: SK.settings.NOTIFY_TYPES, meta: {}, pushLog: [], legacy: false,
       /* three requests in the event, minus the ones deleted */
-      events: [ev, hand], venues: [venue], requests: [req, Object.assign({}, req, { id: 'r8', num: 8, code: 'J2', sec: '444', listing: '', listingUrl: null }),
+      events: [ev, hand], venues: [venue, arena], requests: [req, Object.assign({}, req, { id: 'r8', num: 8, code: 'J2', sec: '444', listing: '', listingUrl: null }),
         Object.assign({}, req, { id: 'r9', num: 9, listing: '', listingUrl: null })].filter(r => !(window.__deleted || []).includes(r.id)),
-      scans: {}, catalog: [], listings, teamPrices: [],
+      scans: {}, catalog: [], listings, teamPrices: [], scopePrices: [],
       devices: [{ id: 'pc1', name: 'This PC', owner: 'Sam Rivers', lastSeen: Date.now(), online: true, thisPc: true }],
       team: [{ userId: 'me', name: 'Sam Rivers', me: true }],
       fx: { day: '2026-09-17', rates: { USD: 83.36 }, fetched: { USD: 83.36 }, manual: [], source: "Iliria'98", ratesAt: Date.parse('2026-09-17T07:30:00Z') },
@@ -167,6 +177,16 @@ const STUB = `(() => {
                 text: "Make #2 Albania vs Serbia the eBileta event Shqiperi - Serbi? Everything on it stays with it: 2 lots (the whole team's). It keeps #2. Then it can have requests and seat scans." }),
           mergeEvents: () => ({ merged: true, key: msg.into, num: 2, text: '#2 is now the eBileta event Shqiperi - Serbi: requests and seat scans work on it.' }),
           mergeBack: () => ({ removed: true }),
+          /* Shorten names: the preview; Apply on it finds the venue changed (stale, the new preview); Apply again does it */
+          venueShorten: () => {
+            const pairs = [{ from: 'Section 101', to: '101', merge: false }, { from: 'Floor General Admission', to: 'GA', merge: true }];
+            const counts = { events: 1, lots: 2, prices: 1 };
+            if (msg.dry !== false) return { dry: true, stale: false, sig: 's1', pairs, counts };
+            const now = pairs.concat([{ from: 'Section 102', to: '102', merge: false }]);
+            if (msg.sig === 's1') return { dry: false, stale: true, sig: 's2', pairs: now, counts };
+            window.__shortened = true;
+            return { dry: false, stale: false, sig: 's3', pairs: now, counts };
+          },
           keepApart: () => { window.__apart = true; return { changed: true }; },
           /* Features per event: what the worker stores, so the next state shows it */
           saveFeatures: () => {
@@ -174,7 +194,21 @@ const STUB = `(() => {
             if (msg.numbers) window.__nums[msg.eventKey] = Object.assign({}, window.__nums[msg.eventKey], msg.numbers);
             return { saved: true };
           },
-          sweepDefault: () => { window.__sweepOff = false; return { changed: true }; }
+          sweepDefault: () => { window.__sweepOff = false; return { changed: true }; },
+          /* the scheduled listing scans (bg/listscan.js status), and an event's setting */
+          setEventListScan: () => {
+            window.__lsSetting = Object.assign({ scope: 'all', codes: [], every: null }, window.__lsSetting || {}, msg.change);
+            return window.__lsSetting;
+          },
+          vgUnblock: () => { window.__vgPaused = 0; return true; },
+          listScanStatus: () => {
+            const s = Object.assign({ scope: 'all', codes: [], every: null }, window.__lsSetting || {});
+            return { on: true, every: 60, here: { viagogo: true, stubhub: false }, job: null, waiting: null, last: null,
+              sites: { viagogo: { here: true, holder: '', blockedUntil: window.__vgPaused || 0, nextAt: Date.now(), due: 2, behindMs: 0, next: { eventKey: 'ev:e1', id: '159000001', title: 'Albania vs Serbia' } } },
+              recent: [{ at: Date.now() - 600000, result: 'stored', eventKey: 'ev:e1', market: 'viagogo', id: '159000001', title: 'Albania vs Serbia', listings: 120, kept: null, loaded: null, filtered: false, kind: 'all', problem: '' },
+                { at: Date.now() - 900000, result: 'skipped', eventKey: 'ev:e1', market: 'viagogo', id: '159000002', title: 'Albania vs Serbia', why: 'no-listings', kind: 'listed' }],
+              events: { 'ev:e1': { every: s.every === null ? 60 : s.every, own: s.every !== null, scope: s.scope, pages: 1, state: window.__lsFirst ? 'first' : 'later', nextAt: Date.now() + 40 * 60000 } } };
+          }
         };
         setTimeout(() => cb({ ok: true, data: msg.type === 'state' ? window.__state() : msg.type === 'deleteDevices' ? { removed: msg.ids.length } : answers[msg.type] ? answers[msg.type]() : null }), 10);
       }
@@ -461,6 +495,76 @@ const READ = `window.__t = {
     const refused = await until(() => t.eval(`(() => { const w = document.querySelector('#events .event.hand .event-extras .event-health'); return w ? w.innerText.replace(/\\s+/g, ' ') : null; })()`), 3000);
     expect(!!refused && /^Can't delete: 2 lots are on it \(Ardit\)\./.test(refused) && /Archive/.test(refused), 'Delete on an event in use says what is there and offers Archive', refused);
 
+    console.log('\n== scheduled listing scans (docs/plans/listing-scans.md)');
+    const handLs = () => t.eval(`(() => { const s = document.querySelector('#events .event.hand .event-sub .ls'); return s ? { text: s.textContent, own: s.classList.contains('own') } : null; })()`);
+    const ls0 = await until(async () => { const x = await handLs(); return x && x.text === 'listings every hour · everything' ? x : null; }, 4000);
+    expect(!!ls0 && !ls0.own && !(await t.eval(`!!document.querySelector('#events .event:not(.hand) .event-sub .ls')`)),
+      'an event with a viagogo page says how often its listings are scanned and what; one without (the eBileta event) says nothing', ls0 || await handLs());
+    if (!(await t.eval(`!!document.querySelector('#events .event.hand .event-menu')`))) {
+      await t.eval(`(() => { [...document.querySelector('#events .event.hand').querySelectorAll('button')].find(b => b.textContent === '⋯').click(); return true; })()`);
+      await sleep(120);
+    }
+    const lsSels = await t.eval(`[...document.querySelectorAll('#events .event.hand .event-menu select')].map(s => ({ value: s.value, options: [...s.options].map(o => o.textContent) }))`);
+    expect(lsSels.length === 2 && lsSels[0].options.join('|') === 'Listing scans: team default (every hour)|Listing scans: off|Listing scans: every hour|Listing scans: every 2 h|Listing scans: every 3 h|Listing scans: every 6 h|Listing scans: every 12 h|Listing scans: every 24 h'
+      && lsSels[1].options.join('|') === 'Scan scope: Everything|Scan scope: Sectors with listings|Scan scope: Tribunes with listings|Scan scope: Pick sectors…' && lsSels[0].value === '' && lsSels[1].value === 'all',
+      'its ⋯ menu: how often (the team\'s by default) and what (D16)', lsSels);
+    const lsSel = (i, v) => t.eval(`(() => { const s = document.querySelectorAll('#events .event.hand .event-menu select')[${i}]; s.value = '${v}'; s.dispatchEvent(new Event('change')); return true; })()`);
+    await lsSel(0, '120');
+    const setEvery = await until(() => t.eval(`(window.__log || []).filter(x => x.type === 'setEventListScan')[0] || null`), 3000);
+    const ls2 = await until(async () => { const x = await handLs(); return x && x.text === 'listings every 2 h · everything' ? x : null; }, 4000);
+    expect(!!setEvery && setEvery.key === 'ev:e1' && setEvery.change.every === 120 && !!ls2 && ls2.own && /Listing scans of this event: Everything, every 2 h\./.test(await t.eval(`document.getElementById('statusbar').textContent`)),
+      'a new interval is saved on the event (the team\'s), said, and the line follows', { setEvery, ls2, bar: await t.eval(`document.getElementById('statusbar').textContent`) });
+    await t.eval(`window.__lsFirst = true; true`);
+    if (!(await t.eval(`!!document.querySelector('#events .event.hand .event-menu')`))) {
+      await t.eval(`(() => { [...document.querySelector('#events .event.hand').querySelectorAll('button')].find(b => b.textContent === '⋯').click(); return true; })()`);
+      await sleep(120);
+    }
+    await lsSel(1, 'picked');
+    const pickBox = () => t.eval(`(() => { const p = document.querySelector('#events .event.hand .ls-pick'); return p ? { labels: [...p.querySelectorAll('.sector-checklist label')].map(l => (l.querySelector('input').checked ? '+' : '-') + l.textContent), count: p.querySelector('.row .note').textContent } : null; })()`);
+    const pb = await until(pickBox, 3000);
+    expect(!!pb && pb.labels.join() === '-N101North lower' && pb.count === 'none picked' && !(await t.eval(`(window.__log || []).filter(x => x.type === 'setEventListScan').length > 1`)),
+      'Pick sectors… opens the checklist under the event (the venue\'s sections; nothing saved yet)', pb);
+    await t.eval(`(() => { [...document.querySelectorAll('#events .event.hand .ls-pick button')].find(b => b.textContent === 'Save').click(); return true; })()`);
+    expect(!!(await until(async () => /Pick at least one sector/.test(await t.eval(`document.getElementById('statusbar').textContent`)), 3000)), 'Save with none picked says to pick one');
+    await t.eval(`(() => { document.querySelector('#events .event.hand .ls-pick .sector-checklist input').click(); [...document.querySelectorAll('#events .event.hand .ls-pick button')].find(b => b.textContent === 'Save').click(); return true; })()`);
+    const setPick = await until(() => t.eval(`(window.__log || []).filter(x => x.type === 'setEventListScan')[1] || null`), 3000);
+    const ls3 = await until(async () => { const x = await handLs(); return x && /scan once by hand/.test(x.text) ? x : null; }, 4000);
+    expect(!!setPick && setPick.change.scope === 'picked' && setPick.change.codes.join() === 'N101' && !(await t.eval(`!!document.querySelector('#events .event.hand .ls-pick')`)),
+      'ticking N101 and Save stores the picked sectors on the event, and the box closes', setPick);
+    expect(!!ls3 && ls3.text === 'listings: scan once by hand to start', 'no page of the event scanned by hand yet: its line says to scan it once (D35)', ls3 || await handLs());
+    await t.eval(`window.__lsFirst = false; window.__vgPaused = Date.now() + 3 * 3600e3; true`);
+    await t.eval(`(() => { [...document.querySelector('#events .event.hand').querySelectorAll('button')].find(b => b.textContent === '⋯').click(); return true; })()`);
+    await sleep(120);
+    const menuNow = await t.eval(`[...document.querySelectorAll('#events .event.hand .event-menu select')].map(s => s.options[s.selectedIndex].textContent).concat([...document.querySelectorAll('#events .event.hand .event-menu button')].filter(b => b.textContent === 'Sectors…').map(b => b.textContent))`);
+    expect(menuNow.join('|') === 'Listing scans: every 2 h|Scan scope: Picked sectors (1)|Sectors…', 'the menu shows its own interval and picked sectors, with Sectors… to change them', menuNow);
+    await lsSel(0, '');
+    const ls4 = await until(async () => { const x = await handLs(); return x && x.text === 'listings every hour · picked sectors (1)' ? x : null; }, 4000);
+    expect(!!ls4 && ls4.own, 'back to the team\'s interval; its own scope still marks it', ls4 || await handLs());
+
+    /* the Listing scans box: who scans, what is due, what happened; a robot check's pause */
+    const lsLines = await until(() => t.eval(`(() => { const l = [...document.querySelectorAll('#listScan .ls-card:not(.bad) .ls-line')].map(x => x.textContent.trim()); return l.length ? l : null; })()`), 3000);
+    expect(!!lsLines && /^Scans: each event every hour unless it has its own, one at a time per site, in a background tab of the last window\. Only pages someone scanned once by hand\.$/.test(lsLines[0])
+      && /^viagogo: paused until .+ \(its robot check\) · 2 pages due · next: Albania vs Serbia$/.test(lsLines[1]) && lsLines.length === 2,
+      'the box says how often, one PC per site in a background tab, and that this PC\'s viagogo scans are paused', lsLines);
+    expect(await t.eval(`document.getElementById('listScanSum').textContent`) === 'paused', 'its heading says paused');
+    const recent = await t.eval(`[...document.querySelectorAll('#listScan .set-log .detail')].map(x => x.textContent)`);
+    expect(recent.length === 2 && /^\d\d?:\d\d(?: [AP]M)? · Albania vs Serbia \(viagogo\) — stored 120 listings$/.test(recent[0]) && /— skipped: the team has no live listing on it$/.test(recent[1]),
+      'this PC\'s last scans, in words', recent);
+    await t.eval(`(() => { [...document.querySelectorAll('#listScan .ls-card.bad button')].find(b => b.textContent === 'Start again now').click(); return true; })()`);
+    expect(!!(await until(() => t.eval(`(window.__log || []).some(x => x.type === 'vgUnblock')`), 3000)), 'Start again now lifts the pause');
+    const lsDue = await until(() => t.eval(`(() => { const l = [...document.querySelectorAll('#listScan .ls-card .ls-line')].map(x => x.textContent.trim()); return /this PC scans them/.test(l[1] || '') ? l[1] : null; })()`), 4000);
+    expect(lsDue === 'viagogo: this PC scans them · 2 pages due · next: Albania vs Serbia', 'then this PC scans them: what is due and what comes next', lsDue);
+    const takePart = await t.eval(`[...document.querySelectorAll('#settings label.check span')].map(s => s.textContent).filter(x => /listing scans/.test(x))`);
+    const teamSel = await t.eval(`(() => { const l = [...document.querySelectorAll('#settings label')].find(x => /^Listing scans/.test(x.textContent)); const s = l && l.querySelector('select'); return s ? { value: s.value, options: [...s.options].map(o => o.textContent) } : null; })()`);
+    expect(takePart.join('|') === 'Take part in scheduled viagogo listing scans (opens a background tab)' && !!teamSel && teamSel.value === '60'
+      && teamSel.options.join('|') === 'Off|Every hour|Every 2 h|Every 3 h|Every 6 h|Every 12 h|Every 24 h',
+      'Settings: this PC takes part (On-site panels), and the team\'s interval (Scanning)', { takePart, teamSel });
+    await t.eval(`(() => { const s = [...document.querySelectorAll('#settings label')].find(x => /^Listing scans/.test(x.textContent)).querySelector('select'); s.value = '180'; s.dispatchEvent(new Event('change')); return true; })()`);
+    const teamSaved = await until(() => t.eval(`(window.__log || []).find(x => x.type === 'saveSettings' && x.changes && x.changes.listScanMin !== undefined) || null`), 3000);
+    expect(!!teamSaved && teamSaved.changes.listScanMin === 180, 'a new team interval is saved', teamSaved);
+    if (await t.eval(`!!document.querySelector('#events .event.hand .event-menu')`)) await t.eval(`(() => { [...document.querySelector('#events .event.hand').querySelectorAll('button')].find(b => b.textContent === '⋯').click(); return true; })()`);
+    expect(t.errors.length === 0, 'nothing thrown', t.errors);
+
     console.log('\n== Features per event (core/features.js)');
     const staleCard = await t.eval(`(() => { const c = document.querySelector('#events .stale-card'); return c ? { text: c.innerText.replace(/\\s+/g, ' '), first: c === document.querySelector('#events').querySelector('.stale-card, .event'), buttons: [...c.querySelectorAll('button')].map(b => b.textContent) } : null; })()`);
     expect(!!staleCard && /Not scanned lately/i.test(staleCard.text) && /\[2\] Albania vs Serbia · viagogo E-159000001 · never stored/.test(staleCard.text)
@@ -577,6 +681,40 @@ const READ = `window.__t = {
     const said = await until(() => t.eval(`(() => { const s = document.getElementById('statusbar'); return s && !s.hidden && /Created/.test(s.textContent) ? s.textContent : null; })()`), 3000);
     expect(!!said && /Created #3 Albania vs Kosovo\. No StubHub link\./.test(said), 'and says what it made', said);
     console.log('  screenshot:', await t.shot('popup-new-event.png'));
+    expect(t.errors.length === 0, 'nothing thrown', t.errors);
+
+    console.log('\n== Shorten names (docs/plans/sector-short-names.md S9)');
+    await t.eval('window.__t.press("#addForm .seg button", "Request")');
+    await sleep(120);
+    await t.eval('window.__t.press("#addForm .seg button", "New event")');
+    await sleep(150);
+    await t.eval(`(() => { const c = [...document.querySelectorAll('#addForm .ev-venue button')].find(b => b.textContent === 'Change'); if (c) c.click(); return true; })()`);
+    await sleep(80);
+    await t.eval(`(() => { const i = document.querySelector('#addForm .ev-venue .picker input'); i.focus(); i.value = 'durres'; i.dispatchEvent(new Event('input')); document.querySelector('#addForm .ev-venue .picker-list li').dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); return true; })()`);
+    await sleep(120);
+    const shBtn = await t.eval(`(() => { const b = [...document.querySelectorAll('#addForm .ev-venue .shorten button')].find(x => x.textContent === 'Shorten names'); return b ? b.title : null; })()`);
+    expect(!!shBtn && /^2 section codes of Arena Durres can be shorter \("Section 101" → "101"\)/.test(shBtn),
+      'a venue with long codes offers Shorten names, saying how many and one of them', shBtn);
+    await t.eval(`(() => { window.__log = []; [...document.querySelectorAll('#addForm .ev-venue .shorten button')].find(x => x.textContent === 'Shorten names').click(); return true; })()`);
+    const shPrev = await until(() => t.eval(`(() => { const s = document.querySelector('#addForm .ev-venue .shorten'); return s && s.querySelector('.shorten-list')
+      ? { lines: [...s.querySelectorAll('.shorten-list li')].map(x => x.textContent), notes: [...s.querySelectorAll('.note')].map(x => x.textContent), buttons: [...s.querySelectorAll('button')].map(x => x.textContent) } : null; })()`), 3000);
+    const shAsk = await t.eval(`(window.__log || []).filter(m => m.type === 'venueShorten')`);
+    expect(!!shPrev && shPrev.lines.join('|') === 'Section 101 → 101|Floor General Admission → GA (merges)'
+      && shPrev.notes[0] === 'Moves with them on 1 hand-made event at it: 2 lots, 1 price.' && shPrev.buttons.join('|') === 'Apply|Cancel'
+      && shAsk.length === 1 && shAsk[0].dry === true && shAsk[0].venueId === 'arena-durres',
+      'it shows the database\'s preview first (old → new, what merges, what moves), nothing changed', { shPrev, shAsk });
+    await t.eval(`(() => { [...document.querySelectorAll('#addForm .ev-venue .shorten button')].find(x => x.textContent === 'Apply').click(); return true; })()`);
+    const shStale = await until(() => t.eval(`(() => { const s = document.querySelector('#addForm .ev-venue .shorten'); const w = s && s.querySelector('.note.warn');
+      return w ? { warn: w.textContent, lines: [...s.querySelectorAll('.shorten-list li')].map(x => x.textContent) } : null; })()`), 3000);
+    expect(!!shStale && /changed since that preview/.test(shStale.warn) && shStale.lines.length === 3 && !(await t.eval('window.__shortened || false')),
+      'the venue changed since the preview: nothing applied, the new preview shown', shStale);
+    await t.eval(`(() => { [...document.querySelectorAll('#addForm .ev-venue .shorten button')].find(x => x.textContent === 'Apply').click(); return true; })()`);
+    const shDone = await until(() => t.eval(`(() => { const s = document.getElementById('statusbar'); return s && !s.hidden && /shortened/.test(s.textContent) ? s.textContent : null; })()`), 3000);
+    const shSent = await t.eval(`(window.__log || []).filter(m => m.type === 'venueShorten').map(m => [m.dry, m.sig || ''])`);
+    expect(!!shDone && /Arena Durres: 3 section codes shortened\./.test(shDone) && JSON.stringify(shSent) === JSON.stringify([[true, ''], [false, 's1'], [false, 's2']]),
+      'Apply sends what the preview showed (its sig) and says what it did', { shDone, shSent });
+    const shAfter = await until(() => t.eval(`(() => { const v = document.querySelector('#addForm .ev-venue'); return v && /Arena Durres/.test(v.textContent) && !v.querySelector('.shorten button') ? v.textContent : null; })()`), 3000);
+    expect(!!shAfter, 'then its codes are short: no Shorten names', shAfter);
     expect(t.errors.length === 0, 'nothing thrown', t.errors);
     await t.eval('window.__t.press("#addForm .seg button", "Request")');
 

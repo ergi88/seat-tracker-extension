@@ -403,7 +403,7 @@
     const details = cleanDetails(kind || 'other', f.details);
     for (const [k, v] of Object.entries(details)) if (v.length > 120) errors.push(`${fieldLabel(k)} is too long (120 at most).`);
     const built = titleOf(kind, details);
-    const title = String((f.titleAuto && built) ? built : (f.title || '')).trim();
+    const title = SK.util.to24h(String((f.titleAuto && built) ? built : (f.title || '')).trim());   // a time in it on the 24-hour clock
     const venues = listOf(ctx.venues);
     const venue = f.venueId ? venues.find(v => v.id === f.venueId) || null : null;
     if (!site) {
@@ -552,7 +552,13 @@
       out.aliases = list.map(a => String(a).trim()).filter(Boolean);
     }
     if (has('mapId')) out.map_id = String(f.mapId || '');
-    if (has('sections')) out.sections = (f.sections || []).map(s => ({ code: String(s.code).trim(), name: String(s.name || '').trim() }));
+    /* a section's stand goes with it (docs/plans/listing-scans.md D6; check_venue keeps it) */
+    if (has('sections')) {
+      out.sections = (f.sections || []).map(s => {
+        const stand = String((s && s.stand) || '').trim();
+        return Object.assign({ code: String(s.code).trim(), name: String(s.name || '').trim() }, stand ? { stand } : {});
+      });
+    }
     if (has('notes')) out.notes = String(f.notes || '').trim();
     return out;
   }

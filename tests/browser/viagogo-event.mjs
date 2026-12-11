@@ -93,11 +93,12 @@ const PAGE = `<!doctype html><html><head><meta charset="utf-8"><title>Albania vs
   }
 
   let pages = 1;
-  const selected = () => new URLSearchParams(location.search).get('sections') || '';
+  /* the sections picked: one from the map, or several (a scan's own address, docs/plans/listing-scans.md D28) */
+  const selected = () => (new URLSearchParams(location.search).get('sections') || '').split(',').filter(Boolean);
   function renderList(reset) {
     const c = document.getElementById('listings-container');
     const sel = selected();
-    const others = sel ? OTHERS.filter(r => r.sprite === sel) : OTHERS;
+    const others = sel.length ? OTHERS.filter(r => sel.includes(r.sprite)) : OTHERS;
     const all = (OUT ? OWN.filter(r => r.id !== '13988951528') : OWN).concat(others);
     const total = all.length;
     const show = Math.min(all.length, pages * 10);
@@ -166,12 +167,45 @@ const STUB = `(() => {
     remove: async k => { for (const key of [].concat(k)) delete kept[key]; keepLasting(); }
   };
   window.__kept = () => copy(kept);
+  /* the service worker's listScanStep to the drawer (bg/listscan.js pace) */
+  window.__step = m => { let out = null; if (window.__onMsg) window.__onMsg(m, {}, r => { out = r; }); return out; };
   window.chrome = {
     runtime: {
       id: 'seat-tracker-test', lastError: null,
       getURL: p => 'https://ext.local/' + p,
-      onMessage: { addListener() {} },
+      onMessage: { addListener(f) { window.__onMsg = f; } },
       sendMessage(msg, cb) {
+        /* listing scans (docs/plans/listing-scans.md): the layout sent; a
+           scheduled scan's job (__job), as bg/listscan.js answers the tab */
+        if (msg.type === 'putLayout') {
+          (window.__layouts = window.__layouts || []).push(JSON.parse(JSON.stringify(msg)));
+          return setTimeout(() => cb({ ok: true, data: { sent: true } }), 10);
+        }
+        if (msg.type === 'listScanJob' || msg.type === 'listScanDone') {
+          const job = JSON.parse(localStorage.getItem('__job') || 'null');
+          const ok = data => setTimeout(() => cb({ ok: true, data }), 10);
+          if (msg.type === 'listScanDone') { localStorage.removeItem('__job'); localStorage.setItem('__jobDone', JSON.stringify(msg)); return ok({ result: msg.ok ? 'stored' : 'failed' }); }
+          if (!job || (msg.jobId && msg.jobId !== job.jobId)) return ok(null);
+          if (msg.reload) {
+            if (job.reloads) return ok({ ok: false, why: 'reloaded once already' });
+            Object.assign(job, { reloads: 1, url: msg.reload.url, filtered: msg.reload.filtered, problem: msg.reload.problem, scope: Object.assign({}, job.scope, { ids: msg.reload.ids }) });
+            localStorage.setItem('__job', JSON.stringify(job));
+            localStorage.setItem('__jobReload', JSON.stringify(msg.reload));
+            return ok({ ok: true });
+          }
+          if (msg.ready) { localStorage.setItem('__jobReady', String(Date.now())); return ok({ ok: true }); }
+          return ok(job);
+        }
+        if (msg.type === 'listScanStatus')
+          return setTimeout(() => cb({ ok: true, data: { on: true, every: 60, here: { viagogo: true, stubhub: false }, sites: {}, last: null, waiting: null, job: null,
+            event: { key: msg.eventKey, every: 60, own: false, setting: { scope: 'all', codes: [], every: null },
+              markets: [{ market: 'viagogo', id: '161613516', lastAt: 0, state: localStorage.getItem('__enrolled') ? 'later' : 'first', nextAt: Date.now() + 3600e3, last: null }] } } }), 10);
+        if (msg.type === 'setEventListScan') {
+          (window.__lsSet = window.__lsSet || []).push(JSON.parse(JSON.stringify(msg)));
+          const s = Object.assign({ scope: 'all', codes: [], every: null }, JSON.parse(localStorage.getItem('__evListScan') || '{}'), msg.change);
+          localStorage.setItem('__evListScan', JSON.stringify(s));
+          return setTimeout(() => cb({ ok: true, data: s }), 10);
+        }
         if (msg.type === 'faceFor') {
           const face = { site: 'posttick', siteId: 'maxamini2027/show', title: 'Max Amini', url: 'https://posttick.com/c/maxamini2027/show/en/', currency: 'EUR', at: Date.now(),
             sectors: [{ code: 'E101', cat: 'CAT 2', price: 145, available: 4, longest: 2, total: 20, perTable: 0, unmapped: false },
@@ -273,14 +307,19 @@ const STUB = `(() => {
           }
           const mine = all.filter(x => x.eventId === id).sort((a, b) => a.at - b.at);
           const newest = mine[mine.length - 1] || null;
+          /* any stored scan can go (D36); __deleteAnswer: the list changed meanwhile */
           if (msg.type === 'deleteVgScan') {
-            if (!newest || newest.dbId !== msg.id) return reply({ answer: { deleted: false, reason: newest && all.some(x => x.dbId === msg.id) ? 'not_newest' : 'gone' }, list: listOf(all) });
+            (window.__deletes = window.__deletes || []).push({ id: msg.id, market: msg.market });
+            const forcedDel = localStorage.getItem('__deleteAnswer');
+            if (forcedDel) { localStorage.removeItem('__deleteAnswer'); return reply({ answer: { deleted: false, reason: forcedDel }, list: listOf(all) }); }
+            if (!all.some(x => x.dbId === msg.id)) return reply({ answer: { deleted: false, reason: 'gone' }, list: listOf(all) });
             const left = all.filter(x => x.dbId !== msg.id);
             put(left);
             return reply({ answer: { deleted: true }, list: listOf(left) });
           }
           /* saveVgScan: as save_vg_scan answers */
-          (window.__vgSaved = window.__vgSaved || []).push({ at: msg.scan.at, eventKey: msg.eventKey, replaceId: msg.replaceId || null, auto: !!msg.auto, summary: msg.scan.summary || null });
+          (window.__vgSaved = window.__vgSaved || []).push({ at: msg.scan.at, eventKey: msg.eventKey, replaceId: msg.replaceId || null, auto: !!msg.auto, summary: msg.scan.summary || null,
+            scope: msg.scan.scope || null, rows: msg.scan.rows.length, keys: [...new Set(msg.scan.rows.map(r => r.k))].sort() });
           const said = r => reply({ answer: Object.assign({ at: newest && new Date(newest.at).toISOString(), by: newest && newest.by }, r), list: listOf(all) });
           const forced = localStorage.getItem('__saveAnswer');
           if (forced) { localStorage.removeItem('__saveAnswer'); return said({ stored: false, reason: forced }); }
@@ -289,7 +328,10 @@ const STUB = `(() => {
           if (newest && msg.scan.at <= newest.at) return said({ stored: false, reason: msg.scan.at === newest.at ? 'duplicate' : 'older' });
           const next = all.filter(x => x.dbId !== msg.replaceId).concat(Object.assign({}, msg.scan, { dbId: 'db' + msg.scan.at, by: 'Office PC' }));
           put(next);
-          return reply({ answer: { stored: true, id: 'db' + msg.scan.at, replaced: msg.replaceId || null }, list: listOf(next) });
+          /* D35: the first scan by hand enrols the page */
+          const enrolled = !msg.auto && !localStorage.getItem('__enrolled');
+          if (enrolled) localStorage.setItem('__enrolled', '1');
+          return reply({ answer: { stored: true, id: 'db' + msg.scan.at, replaced: msg.replaceId || null, enrolled }, list: listOf(next) });
         }
         if (msg.type === 'putCompare') { const all = cmp(); all[msg.compare.eventId] = msg.compare; localStorage.setItem('__compares', JSON.stringify(all)); return setTimeout(() => cb({ ok: true, data: msg.compare }), 10); }
         if (msg.type === 'dropCompare') { const all = cmp(); delete all[msg.eventId]; localStorage.setItem('__compares', JSON.stringify(all)); return setTimeout(() => cb({ ok: true, data: true }), 10); }
@@ -303,7 +345,10 @@ const STUB = `(() => {
             links: JSON.parse(localStorage.getItem('__links') || '[]'), kind: 'football', status: 'scheduled',
             sectors: [sec('1601', 'E101', 58, 1045), sec('1602', 'N102', 440, 545), sec('1603', 'E106', 331, 1045)].concat(JSON.parse(localStorage.getItem('__extraSectors') || '[]')),
             /* the section names that apply to it (none until the Sections checks set __names) */
-            names: localStorage.getItem('__names') ? JSON.parse(localStorage.getItem('__names')) : undefined };
+            names: localStorage.getItem('__names') ? JSON.parse(localStorage.getItem('__names')) : undefined,
+            /* its scheduled scans (docs/plans/listing-scans.md): the setting, and how often (__lsEvery; 0 = off) */
+            listScan: Object.assign({ scope: 'all', codes: [], every: null }, JSON.parse(localStorage.getItem('__evListScan') || '{}')),
+            listScanEvery: Number(localStorage.getItem('__lsEvery') || 0) };
           /* a hand-made event at a venue with no sections (D9) */
           if (localStorage.getItem('__noSectors'))
             Object.assign(ev, { site: null, hasSite: false, siteLabel: 'Football', sectors: [], venueId: 'air-albania', venue: { id: 'air-albania', name: 'Air Albania Stadium', sections: [] } });
@@ -328,6 +373,9 @@ const STUB = `(() => {
                 stagePin: localStorage.getItem('__pin') ? 'passed' : null, pinnedOver: localStorage.getItem('__pin') || null }] : []),
             requests: [], scans: {}, catalog: [], devices: [], snoozeUntil: 0, meta: {},
             team: [{ userId: 'me', name: 'Sam Rivers', me: true }, { userId: 'u2', name: 'Ana Krasniqi', me: false }],
+            /* every live team listing, for "Sectors with listings": Ana's in S202 (no sector of the event) and E106 */
+            scopePrices: [{ eventKey: ev.key, sectorId: null, section: 'S202', status: 'active', market: 'viagogo', vgEventId: '161613516', shEventId: '' },
+              { eventKey: ev.key, sectorId: null, section: 'E106', status: 'active', market: 'viagogo', vgEventId: '161613516', shEventId: '' }],
             teamPrices: [
               /* Ana's listing is the page's 900040 */
               { listingId: '900040', userId: 'u2', owner: 'Ana Krasniqi', eventKey: ev.key, sectorId: null, section: 'S202', row: '', price: 88, currency: 'USD', tickets: 6, status: 'active', seenAt: Date.now() },
@@ -356,7 +404,7 @@ const STUB = `(() => {
 })();`;
 
 const FILES = ['core/util.js', 'core/events.js', 'core/features.js', 'core/rules.js', 'core/registry.js', 'core/settings.js', 'core/profit.js', 'core/help.js',
-  'sites/ebileta.js', 'sites/efinity.js', 'sites/posttick.js', 'core/names.js', 'core/viagogo.js', 'core/market.js', 'core/team.js', 'core/face.js', 'core/score.js', 'core/lastsales.js', 'ui/components.js',
+  'sites/ebileta.js', 'sites/efinity.js', 'sites/posttick.js', 'core/names.js', 'core/viagogo.js', 'core/layouts.js', 'core/listscan.js', 'core/market.js', 'core/team.js', 'core/face.js', 'core/score.js', 'core/lastsales.js', 'ui/components.js',
   'ui/lastsalewatch.js', 'content/sites/viagogo-event.js'];
 /* like a content script at document_idle: after the page's own scripts, on every load */
 const INJECT = STUB + '\nwindow.addEventListener("load", function () {\n' + FILES.map(f => fs.readFileSync(path.join(EXT, f), 'utf8')).join('\n;\n') + '\n});';
@@ -508,10 +556,17 @@ const secScores = t => t.eval(`Object.fromEntries([...${D}.querySelectorAll('.dr
     expect(/Nothing scanned yet/.test(await sub(t)), 'the drawer opens on the event page, empty');
     expect(!(await buttonState(t, /^Scan (section|whole event|[A-Z]\d)/)), 'no section or whole-event buttons any more');
 
+    /* the scope next to Scan (docs/plans/listing-scans.md 5.4) */
+    const scopeSel = () => t.eval(`(() => { const s = ${D}.querySelector('.dr-bar select.dr-scope'); return s ? { value: s.value, disabled: s.disabled, options: [...s.options].map(o => o.textContent) } : null; })()`);
+    const tracked0 = await until(async () => { const s = await scopeSel(); return s && s.value === 'event' ? s : null; }, 4000);
+    expect(!!tracked0 && tracked0.options.join('|') === 'Event default: Everything|Everything|Sectors with listings|Tribunes with listings|Pick sectors…',
+      'a tracked event: the scope says the event\'s default, and offers the others', tracked0);
     await t.eval(`__pickSection('1844533'); true`);
-    expect(await until(async () => { const s = await buttonState(t, /^Scan$/); return s && s.disabled; }, 4000), 'Scan is off while a section is picked on the map');
+    const onPage = await until(async () => { const s = await scopeSel(); return s && s.value === 'page' ? s : null; }, 4000);
+    expect(!!onPage && onPage.options.includes('This page\'s 1 section') && !(await buttonState(t, /^Scan$/)).disabled,
+      'a section picked on the map: Scan stays on, and scans this page\'s section (D32)', onPage);
     await t.eval(`__pickSection(''); true`);
-    expect(await until(async () => { const s = await buttonState(t, /^Scan$/); return s && !s.disabled; }, 4000), 'and on again once no section is picked');
+    expect(!!(await until(async () => { const s = await scopeSel(); return s && s.value === 'event' && !s.options.some(o => /This page/.test(o)); }, 4000)), 'none picked: back to the event\'s default');
 
     const loadsBefore = t.loads;
     const started = Date.now();
@@ -529,9 +584,14 @@ const secScores = t => t.eval(`Object.fromEntries([...${D}.querySelectorAll('.dr
     expect(!!st && st.sections['1844501'].rows.length === 12 && st.sections['1844530'].rows.length === 2, 'E106 has 12 (11 others + yours), E210 has 2', st && Object.fromEntries(Object.values(st.sections).map(s => [s.label, s.rows.length])));
     expect(!!st && Object.keys(st.own).sort().join(',') === '13981313702,13988951528,14048806484', 'your 3 listings are recognised from "Your listing"', st && Object.keys(st.own));
 
-    await sleep(400);
-    expect(!(await t.eval('window.__gates || []')).length && !(await t.eval('window.__vgSaved || []')).length && !/Stored/.test(await noticeText(t)),
-      'with this PC\'s switch off, a scan pressed by hand asks no gate and stores nothing by itself', await noticeText(t));
+    const firstStored = await until(async () => /Stored for the team/.test(await noticeText(t)) ? await noticeText(t) : null, 6000);
+    expect(firstStored === 'Scanned: 22 listings in 5 sections. Stored for the team.' && (await t.eval('window.__gates || []')).join() === '161613516',
+      'a complete scan pressed by hand is stored for the team (D11), the event held for the team while it ran', firstStored || await noticeText(t));
+    expect(!!(await until(async () => { const h = await t.eval('window.__holds || []'); return h.length === 1 && h[0].until === null; }, 3000)), 'and let go once stored');
+    const sentLayout = await t.eval('(window.__layouts || [])[0] || null');
+    expect(!!sentLayout && sentLayout.market === 'viagogo' && sentLayout.eventId === '161613516' && sentLayout.eventKey === 'ebileta:2153' && sentLayout.layout.sections.length === 5
+      && /^h:/.test(sentLayout.layout.layoutId) && (await t.eval('(window.__layouts || []).length')) === 1,
+      'the page\'s map was sent once as the event\'s layout, keyed by its sections (no map number on the page, T3)', sentLayout);
 
     const rows = await tableRows(t);
     const row = label => rows.find(r => r[0].startsWith(label)) || [];
@@ -783,29 +843,25 @@ const secScores = t => t.eval(`Object.fromEntries([...${D}.querySelectorAll('.dr
     await chip('All');
     await layout('By section');
 
-    console.log('\n== stored scans: the team\'s, checked before they are stored');
+    console.log('\n== stored scans: every complete scan, the team\'s');
     const savedKey = 'cache:vgscans:161613516';
     const savedNow = () => t.eval(`(async () => ((await chrome.storage.local.get('${savedKey}'))['${savedKey}'] || []).map(x => ({ at: x.at, rows: x.rows ? x.rows.length : null, signedIn: x.signedIn, by: x.by || '' })))()`);
     const changesTab = () => t.eval(`(() => { const b = [...${D}.querySelectorAll('.dr-tabs button')].find(x => /^Changes/.test(x.textContent)); b.click(); return b.textContent; })()`);
-    const askText = () => t.eval(`(${D}.querySelector('.dr-ask') || {}).textContent || ''`);
-    const askClick = re => t.eval(`(() => { const b = [...(${D}.querySelector('.dr-ask') || { querySelectorAll: () => [] }).querySelectorAll('button')].find(x => ${re}.test(x.textContent)); if (!b) return false; b.click(); return true; })()`);
     const sentNow = () => t.eval('window.__vgSaved || []');
     const remoteNow = () => t.eval(`JSON.parse(localStorage.getItem('__vgRemote') || '[]')`);
     const noteIs = re => until(async () => re.test(await noticeText(t)) ? await noticeText(t) : null, 6000);
-    expect(!!(await buttonState(t, /^Save scan$/)) && !(await buttonState(t, /^Save scan$/)).disabled, 'a finished scan can be stored');
-    await clickButton(t, /^Save scan$/);
-    const savedNote = await noteIs(/^Stored for the team\.$/);
     let list = await savedNow();
     let vgSent = await sentNow();
-    expect(!!savedNote && list.length === 1 && list[0].rows === 22 && list[0].signedIn === true && list[0].by === 'Office PC' && !(await askText()),
-      'nothing stored yet: no question, stored for the team at once, its 22 listings kept here, with who stored it', { savedNote, list });
-    expect(vgSent.length === 1 && vgSent[0].eventKey === 'ebileta:2153' && !vgSent[0].auto && !vgSent[0].replaceId && vgSent[0].summary && vgSent[0].summary.kind === 'in|USD' && vgSent[0].summary.delta === null,
-      'sent with the tracked event and its summary (nothing to compare with yet)', vgSent);
+    expect(list.length === 1 && list[0].rows === 22 && list[0].signedIn === true && list[0].by === 'Office PC',
+      'the first scan is stored for the team, its 22 listings kept here, with who stored it', list);
+    expect(vgSent.length === 1 && vgSent[0].eventKey === 'ebileta:2153' && !vgSent[0].auto && !vgSent[0].replaceId && !vgSent[0].scope && vgSent[0].summary && vgSent[0].summary.kind === 'in|USD' && vgSent[0].summary.delta === null,
+      'sent by hand (not a scheduled scan), of everything, with the tracked event and its summary (nothing to compare with yet)', vgSent);
     const snapScore = vgSent[0] && vgSent[0].summary && vgSent[0].summary.score;
-    expect(!!snapScore && snapScore.v === 1 && snapScore.state === 'scored' && snapScore.priced === 4 && snapScore.of === 5 && snapScore.margin.from === 'default'
+    expect(!!snapScore && snapScore.v === 1 && snapScore.state === 'scored' && snapScore.priced === 3 && snapScore.of === 5 && snapScore.margin.from === 'default'
       && snapScore.sections['1844496'] && snapScore.sections['1844496'].score > 55 && snapScore.sections['1844496'].faceCur === 'ALL',
-      'and the score as it stood (S202 priced since), for the app and the margin later', snapScore);
-    expect((await buttonState(t, /^Stored ✓$/) || {}).disabled === true, 'the button then says Stored and cannot store it twice');
+      'and the score as it stood when it was scanned (3 of 5 sections priced then), for the app and the margin later', snapScore);
+    expect(await t.eval(`(${D}.querySelector('.dr-bar .dr-stored') || {}).textContent || ''`) === 'Stored ✓' && !(await buttonState(t, /^Save scan$/)),
+      'the bar says Stored; there is no Save scan button any more (D11)');
     expect(await changesTab() === 'Changes · 1', 'the Changes tab counts the stored scans');
     const oneNote = await until(() => t.eval(`(() => { const v = ${D}.querySelector('.dr-diff-view'); return v && v.innerText; })()`), 3000);
     expect(/One scan stored/.test(oneNote || '') && /Older days are kept as daily records/.test(oneNote || '') && !(await buttonState(t, /^Reset/)),
@@ -813,14 +869,14 @@ const secScores = t => t.eval(`Object.fromEntries([...${D}.querySelectorAll('.dr
 
     await t.eval(`__marketMoves()`);
     await clickButton(t, /^Scan again$/);
-    expect(!!(await until(async () => /Scanned: 22 listings/.test(await noticeText(t)), 60000)), 'the market moved and was scanned again');
+    expect(!!(await until(async () => /^Scanned: 22 listings in 5 sections\. Stored for the team\.$/.test(await noticeText(t)), 60000)), 'the market moved, was scanned again, and that scan is stored too', await noticeText(t));
     const diffTiles = await until(() => t.eval(`(() => { const x = ${D}.querySelector('.dr-diff-tiles'); return x && x.innerText.replace(/\\s+/g, ' '); })()`), 4000);
     expect(!!diffTiles && /22 → 22 listings/.test(diffTiles) && /1 new · 6 tickets/.test(diffTiles) && /1 removed · 6 tickets/.test(diffTiles) && /↓1 ↑0 prices moved/.test(diffTiles),
-      'the scan not stored against the stored one: 1 new, 1 removed, 1 cheaper', diffTiles);
-    const picks = () => t.eval(`[...${D}.querySelectorAll('.dr-pick')].map(x => ({ on: x.querySelector('input').checked, text: x.textContent, del: !!x.querySelector('button') }))`);
-    const pick = await picks();
-    expect(pick.length === 2 && pick.every(x => x.on) && /^This scan, not stored/.test(pick[0].text) && /Office PC/.test(pick[1].text),
-      'every scan is listed with a box and who stored it: by default the scan on screen and the stored one, both picked', pick);
+      'the two stored scans compared: 1 new, 1 removed, 1 cheaper', diffTiles);
+    const picks = () => t.eval(`[...${D}.querySelectorAll('.dr-saved-chip.dr-pick')].map(x => ({ on: x.querySelector('input').checked, text: x.textContent, del: !!x.querySelector('button') }))`);
+    const pick = await until(async () => { const p = await picks(); return p.length === 2 ? p : null; }, 3000);
+    expect(!!pick && pick.every(x => x.on && x.del && /Office PC/.test(x.text)),
+      'every stored scan is listed with a box, who stored it and its ×: by default the newest two, both picked', pick);
     const diffRows = () => t.eval(`[...${D}.querySelectorAll('.dr-diff tr.sec')].map(tr => [...tr.children].map(td => td.textContent.trim()))`);
     const dr = await diffRows();
     const dRow = l => dr.find(r => r[0].startsWith(l)) || [];
@@ -834,17 +890,10 @@ const secScores = t => t.eval(`Object.fromEntries([...${D}.querySelectorAll('.dr
     expect(!!onlyNew && onlyNew[0][0].startsWith('N102'), '"New" keeps only N102', onlyNew);
     await t.eval(`(() => { [...${D}.querySelectorAll('.dr-diff-kinds button')].find(b => /^All changes/.test(b.textContent)).click(); return true; })()`);
     console.log('   screenshot:', await t.shot('viagogo-event-changes.png'));
-    /* worth storing, with one stored: replace it or add this one */
-    await clickButton(t, /^Save scan$/);
-    const choose = await until(async () => /^Replace the latest stored scan \(.+, Office PC\) or add this one as a new scan\?/.test(await askText()) ? await askText() : null, 5000);
-    expect(!!choose && /Replace latest/.test(choose) && /Add as new/.test(choose) && /Cancel/.test(choose), 'Save scan asks: replace the latest stored scan, or add this one', choose || await askText());
-    console.log('   screenshot:', await t.shot('viagogo-event-ask.png'));
-    await askClick(/^Add as new$/);
-    await noteIs(/^Stored for the team\.$/);
     list = await savedNow();
     vgSent = await sentNow();
     const d2 = (vgSent[1] && vgSent[1].summary && vgSent[1].summary.delta) || {};
-    expect(list.length === 2 && list[0].at < list[1].at && !vgSent[1].replaceId && !(await askText()), 'Add as new keeps both, oldest first', { list, vgSent: vgSent[1] });
+    expect(list.length === 2 && list[0].at < list[1].at && !vgSent[1].replaceId, 'both kept, oldest first', { list, vgSent: vgSent[1] });
     expect(d2.gone && d2.gone.listings === 1 && d2.added.listings === 1 && d2.down === 1 && d2.fromId === 'db' + list[0].at,
       'its summary says what changed since the stored one: 1 gone, 1 new, 1 cheaper', d2);
     expect(/^Changes · 2$/.test(await t.eval(`[...${D}.querySelectorAll('.dr-tabs button')].find(x => /^Changes/.test(x.textContent)).textContent`)), 'and the tab says 2');
@@ -858,14 +907,10 @@ const secScores = t => t.eval(`Object.fromEntries([...${D}.querySelectorAll('.dr
     const firstAt = (await savedNow())[0].at;
     await t.eval(`__marketMoves() && __marketMovesAgain()`);
     await clickButton(t, /^Scan$/);
-    await until(async () => /Scanned: 22 listings/.test(await noticeText(t)), 60000);
-    await clickButton(t, /^Save scan$/);
-    await until(async () => /Add as new/.test(await askText()), 5000);
-    await askClick(/^Add as new$/);
-    await noteIs(/^Stored for the team\.$/);
+    await until(async () => /^Scanned: 19 listings.*Stored for the team\.$/.test(await noticeText(t)), 60000);
     list = await savedNow();
     const remoteAts = (await remoteNow()).map(x => x.at);
-    expect(list.length === 3 && list[0].at === firstAt && remoteAts.length === 3, 'a third scan added: all three kept, here and in the app', { list, remoteAts });
+    expect(list.length === 3 && list[0].at === firstAt && remoteAts.length === 3, 'a third scan stored: all three kept, here and in the app', { list, remoteAts });
     expect(list[0].rows === null && list[1].rows === 22 && list[2].rows === 19,
       'this PC keeps the listings of the newest two only; the older ones stay in Supabase', list);
 
@@ -875,7 +920,7 @@ const secScores = t => t.eval(`Object.fromEntries([...${D}.querySelectorAll('.dr
     expect(await changesTab() === 'Changes · 3', 'the tab counts all three');
     await until(async () => (await picks()).length === 3, 3000);
     expect((await picks()).filter(x => x.on).length === 2, 'by default the newest two are picked');
-    await t.eval(`(() => { [...${D}.querySelectorAll('.dr-pick input')][2].click(); return true; })()`);
+    await t.eval(`(() => { [...${D}.querySelectorAll('.dr-saved-chip.dr-pick input')][2].click(); return true; })()`);
     const heads = await until(() => t.eval(`(() => { const x = ${D}.querySelector('.dr-timeline'); return x && [...x.querySelectorAll('thead th')].map(th => th.textContent); })()`), 5000);
     const rowsAsked = await t.eval('window.__rowsAsked || []');
     expect(!!heads && heads.length === 4 && heads[0] === 'Section' && rowsAsked.length === 1 && rowsAsked[0] === 'db' + firstAt,
@@ -890,7 +935,7 @@ const secScores = t => t.eval(`Object.fromEntries([...${D}.querySelectorAll('.dr
     expect(!!tracks && tracks.length === 3 && tracks.some(r => r[1] === '$16.00' && r[2] === '$14.00' && r[3] === '$14.00') && tracks.some(r => /^yours/.test(r[0])),
       'opening E101: each listing with its price in every scan, yours marked', tracks);
     console.log('   screenshot:', await t.shot('viagogo-event-timeline.png'));
-    await t.eval(`(() => { [...${D}.querySelectorAll('.dr-pick input')][0].click(); return true; })()`);
+    await t.eval(`(() => { [...${D}.querySelectorAll('.dr-saved-chip.dr-pick input')][0].click(); return true; })()`);
     const twoAgain = await until(() => t.eval(`(() => { const x = ${D}.querySelector('.dr-diff-tiles'); return !${D}.querySelector('.dr-timeline') && x ? x.innerText.replace(/\\s+/g, ' ') : null; })()`), 3000);
     expect(!!twoAgain && /1 new/.test(twoAgain), 'unticking one leaves two: compared listing by listing again, the oldest with the middle one', twoAgain);
 
@@ -913,71 +958,46 @@ const secScores = t => t.eval(`Object.fromEntries([...${D}.querySelectorAll('.dr
     await openDrawer(t);
     await until(async () => (await savedNow()).length === 4, 5000);
 
-    /* × only on the newest, for the whole team; one stored meanwhile wins */
+    /* × on every stored scan, for the whole team (D36) */
     await changesTab();
     const vgChips = await until(async () => { const p = await picks(); return p.length === 4 ? p : null; }, 3000);
-    expect(!!vgChips && vgChips.filter(x => x.del).length === 1 && vgChips[0].del && /Ana's PC/.test(vgChips[0].text), '× is on the newest stored scan only', vgChips);
-    let vgAsked = '';
+    expect(!!vgChips && vgChips.every(x => x.del) && /Ana's PC/.test(vgChips[0].text), '× is on every stored scan, newest first', vgChips);
     await t.eval(`window.confirm = m => { window.__confirmed = m; return true; }; true`);
-    await t.eval(`(() => { const all = JSON.parse(localStorage.getItem('__vgRemote')); const last = all[all.length - 1]; localStorage.setItem('__vgRemote', JSON.stringify(all.concat(Object.assign({}, last, { at: last.at + 1000, id: String(last.at + 1000), dbId: 'db' + (last.at + 1000) })))); return true; })()`);
-    await t.eval(`(() => { [...${D}.querySelectorAll('.dr-saved-chip button')][0].click(); return true; })()`);
-    const raced = await noteIs(/A newer scan was stored meanwhile/);
+    const chipX = i => t.eval(`(() => { [...${D}.querySelectorAll('.dr-saved-chip.dr-pick')][${i}].querySelector('button').click(); return true; })()`);
+    await t.eval(`localStorage.setItem('__deleteAnswer', 'changed'); true`);
+    await chipX(1);
+    const raced = await noteIs(/^The stored scans changed meanwhile/);
+    let vgAsked = await t.eval('window.__confirmed || ""');
+    expect(!!raced && /^Delete the stored scan of .+ \(Office PC\) for the whole team\? The next scan's changes are worked out again, against the scan before this one\.$/.test(vgAsked) && (await remoteNow()).length === 4,
+      'an older scan: it asks first, saying the next scan\'s changes are worked out again; when the list changed meanwhile nothing goes', { raced, vgAsked });
+    const middle = (await remoteNow()).sort((a, b) => a.at - b.at)[2].dbId;
+    await chipX(1);
+    list = await until(async () => { const l = await savedNow(); return l.length === 3 ? l : null; }, 4000);
+    const dels = await t.eval('window.__deletes || []');
+    expect(!!list && (await remoteNow()).length === 3 && dels.length === 2 && dels[1].id === middle && dels[1].market === 'viagogo' && /^Deleted for the whole team\.$/.test(await noticeText(t)),
+      'then it goes, here and in the app', { list, dels });
+    await chipX(0);
+    list = await until(async () => { const l = await savedNow(); return l.length === 2 ? l : null; }, 4000);
     vgAsked = await t.eval('window.__confirmed || ""');
-    expect(!!raced && /^Delete the newest stored scan \(.+, Ana's PC\) for the whole team\?$/.test(vgAsked) && (await remoteNow()).length === 5,
-      'it asks first; a scan stored on another PC meanwhile is newer, so nothing is deleted', { raced, vgAsked });
-    const five = await until(async () => { const p = await picks(); return p.length === 5 && p[0].del ? p : null; }, 3000);
-    await t.eval(`(() => { [...${D}.querySelectorAll('.dr-saved-chip button')][0].click(); return true; })()`);
-    await noteIs(/^Deleted for the whole team\.$/);
-    list = await until(async () => { const l = await savedNow(); return l.length === 4 ? l : null; }, 3000);
-    expect(!!five && !!list && (await remoteNow()).length === 4, 'the newest is deleted, here and in the app', { list });
+    expect(!!list && (await remoteNow()).length === 2 && /^Delete the stored scan of .+ \(Ana's PC\) for the whole team\?$/.test(vgAsked),
+      'the newest goes the same way, asked without the sentence on the next scan', vgAsked);
     await t.eval(`(() => { [...${D}.querySelectorAll('.dr-tabs button')].find(x => x.textContent === 'Listings').click(); return true; })()`);
 
-    /* almost the same as the latest stored scan: warned, and asked twice */
+    /* nothing changed since the stored scan: stored all the same, no question (D11) */
     await t.eval(`localStorage.removeItem('__lasting'); localStorage.removeItem('__vgRemote'); true`);
     await t.reload();
     await openDrawer(t);
     await clickButton(t, /^Scan$/);
-    await until(async () => /Scanned: 22 listings/.test(await noticeText(t)), 60000);
-    await clickButton(t, /^Save scan$/);
-    await noteIs(/^Stored for the team\.$/);
+    await noteIs(/Stored for the team\.$/);
     await clickButton(t, /^Scan again$/);
-    await until(async () => /Scanned: 22 listings/.test(await noticeText(t)), 60000);
-    const before = (await sentNow()).length;
-    await clickButton(t, /^Save scan$/);
-    const warn = await until(async () => /^Almost nothing changed since the scan stored \d+ min ago: nothing changed\. Store it anyway\?/.test(await askText()) ? await askText() : null, 5000);
-    expect(!!warn && /Store anyway/.test(warn) && /Cancel/.test(warn), 'nothing changed since the stored scan: a warning first, Store anyway or Cancel', warn || await askText());
-    await askClick(/^Cancel$/);
-    expect(!!(await noteIs(/^Not stored\.$/)) && !(await askText()) && (await sentNow()).length === before, 'Cancel at the warning stores nothing');
-    await clickButton(t, /^Save scan$/);
-    await until(async () => /Store anyway/.test(await askText()), 5000);
-    await askClick(/^Store anyway$/);
-    const sure = await until(async () => /^Sure\? It adds almost nothing\./.test(await askText()) ? await askText() : null, 3000);
-    expect(!!sure && /Yes, store it/.test(sure), 'then: Sure? It adds almost nothing.', sure || await askText());
-    await askClick(/^Cancel$/);
-    expect(!!(await noteIs(/^Not stored\.$/)) && (await sentNow()).length === before, 'Cancel at the second question stores nothing either');
-    await clickButton(t, /^Save scan$/);
-    await until(async () => /Store anyway/.test(await askText()), 5000);
-    await askClick(/^Store anyway$/);
-    await until(async () => /Yes, store it/.test(await askText()), 3000);
-    await askClick(/^Yes, store it$/);
-    await until(async () => /Replace latest/.test(await askText()), 3000);
-    const latestId = (await remoteNow())[0].dbId;
-    await askClick(/^Replace latest$/);
-    const replaced = await noteIs(/in place of the latest/);
-    vgSent = await sentNow();
-    const rem = await remoteNow();
-    expect(!!replaced && vgSent[vgSent.length - 1].replaceId === latestId && rem.length === 1 && rem[0].dbId !== latestId,
-      'then replace or add: Replace latest sends the latest\'s id, and it is replaced', { replaced, vgSent: vgSent[vgSent.length - 1], rem: rem.map(x => x.dbId) });
+    const same = await until(async () => (await remoteNow()).length === 2 ? await noticeText(t) : null, 60000);
+    expect(same === 'Scanned: 22 listings in 5 sections. Stored for the team.', 'a scan that changed nothing is stored too: no question asked', same || await noticeText(t));
 
     /* stored elsewhere meanwhile */
     await t.eval(`__marketMoves()`);
-    await clickButton(t, /^Scan again$/);
-    await until(async () => /Scanned: 22 listings/.test(await noticeText(t)), 60000);
     await t.eval(`localStorage.setItem('__saveAnswer', 'older'); true`);
-    await clickButton(t, /^Save scan$/);
-    await until(async () => /Add as new/.test(await askText()), 5000);
-    await askClick(/^Add as new$/);
-    const olderNote = await noteIs(/^A newer scan was stored meanwhile \(.+, Office PC\)\. Scan again to store a newer one\.$/);
+    await clickButton(t, /^Scan again$/);
+    const olderNote = await until(async () => /A newer scan was stored meanwhile \(.+, Office PC\)\. Scan again to store a newer one\.$/.test(await noticeText(t)) ? await noticeText(t) : null, 60000);
     expect(!!olderNote, 'older (or stale): a newer scan was stored meanwhile, scan again', olderNote || await noticeText(t));
     await t.eval(`localStorage.removeItem('__lasting'); localStorage.removeItem('__vgRemote'); true`);
 
@@ -992,24 +1012,27 @@ const secScores = t => t.eval(`Object.fromEntries([...${D}.querySelectorAll('.dr
     st = await stored(t);
     expect(!!stopped && !!st && st.scan.complete === false && st.scan.listings < 22, 'Stop ends the scan and keeps what was loaded, marked partly read', { notice: await noticeText(t), listings: st && st.scan.listings });
     expect(/partly read/.test(await sub(t)), 'the header says partly read');
-    const partial = await buttonState(t, /^Save scan$/);
-    const partialTitle = await t.eval(`[...${D}.querySelectorAll('button')].find(x => x.textContent === 'Save scan').title`);
-    expect(!!partial && partial.disabled && /Only a complete scan is stored/.test(partialTitle), 'a partial scan cannot be stored, and the button says why', partialTitle);
+    await sleep(500);
+    expect(!(await t.eval('window.__vgSaved || []')).length && /Not stored: only a complete scan is\.$/.test(await noticeText(t)), 'a partial scan is not stored, and the note says so', await noticeText(t));
 
     console.log('\n== not stored with viagogo\'s filters on, nor signed out of Seat Tracker');
     await t.go(url(1).replace('quantity=0', 'quantity=2'));
     await openDrawer(t);
+    const loadsFilt = t.loads;
+    expect(/filters are on, and a scan with them is not stored/.test(await sub(t)), 'quantity=2 in the address: the bar says a scan of it is not stored', await sub(t));
     await clickButton(t, /^Scan$/);
-    await until(async () => /Scanned: 22 listings/.test(await noticeText(t)), 60000);
-    const filteredTitle = await t.eval(`[...${D}.querySelectorAll('button')].find(x => x.textContent === 'Save scan').title`);
-    expect((await buttonState(t, /^Save scan$/)).disabled && /viagogo filters were on/.test(filteredTitle), 'quantity=2 in the address: the scan shows, but Save scan is off, and says why', filteredTitle);
+    const filtNote = await until(async () => /Not stored/.test(await noticeText(t)) ? await noticeText(t) : null, 60000);
+    expect(filtNote === 'Scanned: 22 listings in 5 sections. Not stored: viagogo\'s filters were on. Clear them and scan again.' && !(await t.eval('window.__vgSaved || []')).length && t.loads === loadsFilt,
+      'the page is scanned as it is (no reload), not stored, and the note says why (D20)', filtNote || await noticeText(t));
     await t.eval(`localStorage.setItem('__signedOut', '1'); true`);
     await t.go(url(1));
     await openDrawer(t);
+    const outSel = await scopeSel();
     await clickButton(t, /^Scan$/);
-    await until(async () => /Scanned: 22 listings/.test(await noticeText(t)), 60000);
-    const outTitle = await t.eval(`[...${D}.querySelectorAll('button')].find(x => x.textContent === 'Save scan').title`);
-    expect((await buttonState(t, /^Save scan$/)).disabled && /Sign in to Seat Tracker/.test(outTitle), 'signed out of Seat Tracker: Save scan is off', outTitle);
+    const outNote = await until(async () => /Sign in to Seat Tracker/.test(await noticeText(t)) ? await noticeText(t) : null, 60000);
+    expect(outNote === 'Scanned: 22 listings in 5 sections. Sign in to Seat Tracker to store scans for the team.' && !(await t.eval('window.__vgSaved || []')).length && !(await t.eval('window.__gates || []')).length,
+      'signed out of Seat Tracker: nothing stored, no gate asked, and the note says why', outNote || await noticeText(t));
+    expect(!!outSel && outSel.disabled && outSel.options.join() === 'Everything', 'and the scope offers only Everything: the page is on no event of yours (D20)', outSel);
     expect(!(await buttonState(t, /^Features/)), 'and no Features in the bar: the page belongs to no event of yours', await buttonState(t, /^Features/));
     await t.eval(`localStorage.removeItem('__signedOut'); true`);
 
@@ -1036,96 +1059,114 @@ const secScores = t => t.eval(`Object.fromEntries([...${D}.querySelectorAll('.dr
     expect(!!(await until(async () => !(await drForm()), 2000)), 'Features ✓ closes it');
     await t.eval(`localStorage.removeItem('__links'); localStorage.removeItem('__ticks'); true`);
 
-    console.log('\n== scanning and storing by themselves, once an hour for the team');
-    const scanningNow = async () => /^Scanning/.test(await sub(t));
-    const holds = () => t.eval('window.__holds || []');
-    await t.eval(`localStorage.removeItem('__lasting'); localStorage.removeItem('__vgRemote'); localStorage.setItem('__auto', '1'); true`);
-    await t.go(url(1).replace('quantity=0', 'quantity=2'));
+    console.log('\n== scopes: some sectors, on the page filtered on them (docs/plans/listing-scans.md)');
+    const extraKept = await t.eval(`localStorage.getItem('__extraSectors')`);
+    await t.eval(`localStorage.removeItem('__extraSectors'); localStorage.removeItem('__lasting'); localStorage.removeItem('__vgRemote'); localStorage.removeItem('__enrolled'); localStorage.setItem('__lsEvery', '60'); true`);
+    await t.go(url(1));
     await openDrawer(t);
-    await sleep(4500);
-    expect(!(await scanningNow()) && !(await stored(t)) && /scans by itself once viagogo's filters are off/.test(await sub(t)) && !(await t.eval('window.__gates || []')).length,
-      'with a viagogo filter on, nothing starts and no gate is asked; the bar says it will once they are off', await sub(t));
-    /* the filter cleared, as viagogo does it: the address changes, the page stays */
-    await t.eval(`(() => { const u = new URL(location.href); u.searchParams.set('quantity', '0'); history.pushState({}, '', u); return true; })()`);
-    expect(!!(await until(scanningNow, 8000)) && (await t.eval('window.__gates || []')).join() === '161613516', 'once the filters are off, the team gate is asked and the scan starts by itself');
-    const autoNote = await until(async () => /Stored for the team/.test(await noticeText(t)) ? await noticeText(t) : null, 60000);
-    expect(autoNote === 'Scanned: 22 listings in 5 sections. Stored for the team.', 'when it is complete it is stored by itself, and the note says so', autoNote || await noticeText(t));
-    let autoSaved = await savedNow();
-    vgSent = await sentNow();
-    expect(autoSaved.length === 1 && autoSaved[0].rows === 22 && vgSent.length === 1 && vgSent[0].auto === true && vgSent[0].summary && vgSent[0].summary.listings > 0,
-      'stored with all 22 listings and a summary, as an automatic save, exactly once', { autoSaved, vgSent });
-    expect((await holds()).map(h => h.until).join() === '', 'then the event is let go for the team (hold released)', await holds());
-    expect((await buttonState(t, /^Stored ✓$/) || {}).disabled === true, 'the bar says Stored');
-    await sleep(4000);
-    expect(!(await scanningNow()) && (await savedNow()).length === 1 && (await t.eval('window.__gates.length')) === 1, 'and it is not scanned again on the same page');
-
-    await t.reload();
-    const sameNote = await until(async () => /Not stored/.test(await noticeText(t)) ? await noticeText(t) : null, 60000);
-    const held = (await holds()).slice(-1)[0] || {};
-    expect(/^Scanned: 22 listings in 5 sections\. Not stored: nothing changed since the scan stored \d+ min ago\.$/.test(sameNote || '') && (await savedNow()).length === 1,
-      'a refresh scans again; the same list is not stored, and the note says why', sameNote || await noticeText(t));
-    expect(held.until > Date.now() + 55 * 60000 && held.until <= Date.now() + 61 * 60000, 'and this PC holds the event for the hour, so nobody rescans it', held);
-
-    for (const [g, re, label] of [['recent', /^Not scanned by itself: Ana's PC stored a scan 23 min ago\.$/, 'a scan stored 23 minutes ago by another PC'],
-      ['held', /^Not scanned by itself: another PC checked this event in the last hour\.$/, 'another PC holding the event']]) {
-      await t.eval(`localStorage.setItem('__gate', '${g}'); true`);
-      await t.reload();
-      const why = await until(async () => re.test(await noticeText(t)) ? await noticeText(t) : null, 8000);
-      await sleep(1500);
-      expect(!!why && !(await scanningNow()) && !(await stored(t)), `${label}: no scan, and one quiet note says why`, why || await noticeText(t));
-    }
-
-    /* a Stop releases the event: nothing stored, nothing started again */
-    await t.eval(`localStorage.removeItem('__gate'); true`);
-    await t.reload();
-    expect(!!(await until(scanningNow, 10000)), 'every page load asks the gate, and starts one when it is open');
-    const holdsBefore = (await holds()).length;
-    await clickButton(t, /^Stop$/);
-    const stoppedAuto = await until(async () => /Stopped — partly read/.test(await noticeText(t)) ? await noticeText(t) : null, 20000);
-    await sleep(4500);
-    const lastHold = (await holds()).slice(holdsBefore);
-    expect(!!stoppedAuto && !(await scanningNow()) && (await savedNow()).length === 1 && lastHold.length === 1 && lastHold[0].until === null,
-      'Stop ends it: the partial scan is not stored, the event is let go, and no scan starts again on that page', { stoppedAuto, lastHold });
-
-    /* Scan pressed by hand: stored by itself when the gate is open, not when it is closed */
-    await t.eval(`localStorage.setItem('__gate', 'recent'); true`);
-    await t.reload();
+    /* the event's Automatic scans (D16): what they cover, how often, when */
+    await clickButton(t, /^Auto scans$/);
+    const autoText = () => t.eval(`(() => { const a = ${D}.querySelector('.dr-auto'); return a && a.innerText.replace(/\\s+/g, ' '); })()`);
+    const autoFirst = await until(async () => { const a = await autoText(); return a && /viagogo:/.test(a) ? a : null; }, 4000);
+    expect(!!autoFirst && /Automatic scans/.test(autoFirst) && /Everything · every hour \(team\)/.test(autoFirst) && /viagogo: Scan it once by hand to start automatic scans/.test(autoFirst),
+      'Auto scans: the event\'s scope and interval, and its page waits for a first scan by hand (D35)', autoFirst);
+    await t.eval(`(() => { const s = ${D}.querySelector('.dr-auto-every'); s.value = '120'; s.dispatchEvent(new Event('change')); return true; })()`);
+    const lsSet = await until(() => t.eval('(window.__lsSet || [])[0] || null'), 3000);
+    expect(!!lsSet && lsSet.key === 'ebileta:2153' && lsSet.change.every === 120 && !!(await noteIs(/^Automatic scans of this event: Everything, every 2 h\.$/)),
+      'a new interval is saved on the event, and said', lsSet);
+    await clickButton(t, /^Auto scans ✓$/);
+    /* Pick sectors…: the checklist starts from the sectors the team lists in */
+    await t.eval(`(() => { const s = ${D}.querySelector('.dr-bar select.dr-scope'); s.value = 'picked'; s.dispatchEvent(new Event('change')); return true; })()`);
+    const checklist = () => t.eval(`(() => { const p = ${D}.querySelector('.dr-scope-pick'); return p && [...p.querySelectorAll('.dr-pick-list label')].map(l => (l.querySelector('input').checked ? '+' : '-') + l.querySelector('span').textContent); })()`);
+    const firstPicks = await until(checklist, 3000);
+    expect(!!firstPicks && firstPicks.join() === '-E101,-N102,+E106', 'Pick sectors… lists the event\'s sectors, E106 ticked: the team lists there (Ana\'s S202 is on no sector)', firstPicks);
+    await t.eval(`(() => { const l = [...${D}.querySelectorAll('.dr-scope-pick .dr-pick-list label')].find(x => x.textContent.startsWith('E101')); l.querySelector('input').click(); return true; })()`);
+    const loadsPick = t.loads;
+    await t.eval(`(() => { [...${D}.querySelectorAll('.dr-scope-pick button')].find(b => b.textContent === 'Scan these').click(); return true; })()`);
+    const pickedNote = await until(async () => /Stored for the team/.test(await noticeText(t)) ? await noticeText(t) : null, 60000);
+    const here = await t.eval('location.pathname + location.search');
+    expect(here === '/E-161613516?quantity=0&sections=1844496,1844501' && t.loads === loadsPick + 1,
+      'Scan these opens the event\'s page on the picked sectors\' sections (D28, D29)', { here, loads: t.loads - loadsPick });
+    expect(pickedNote === 'Scanned (Picked sectors: E106, E101): 15 listings in 2 sections. Stored for the team. Automatic scans start from now.',
+      'the scan starts there by itself and is stored; the first scan by hand starts the event\'s automatic scans (D35)', pickedNote || await noticeText(t));
+    const pickedSent = (await t.eval('window.__vgSaved || []'))[0] || {};
+    expect(!!pickedSent.scope && pickedSent.scope.kind === 'picked' && pickedSent.scope.ids.join() === '1844496,1844501' && pickedSent.scope.codes.join() === 'E106,E101'
+      && pickedSent.keys.join() === '1844496,1844501' && !pickedSent.auto,
+      'stored with its scope; your N102 listing that viagogo pins into the list is not kept', pickedSent);
     await openDrawer(t);
-    await until(async () => /Not scanned by itself/.test(await noticeText(t)), 8000);
-    /* as the gate opens for real: the stored scan is more than an hour old */
-    await t.eval(`(() => { const all = JSON.parse(localStorage.getItem('__vgRemote') || '[]').map(x => Object.assign({}, x, { at: x.at - 2 * 3600e3, id: String(x.at - 2 * 3600e3) })); localStorage.setItem('__vgRemote', JSON.stringify(all)); localStorage.removeItem('__gate'); return __marketMoves(); })()`);
-    await clickButton(t, /^Scan$/);
-    const handOpen = await until(async () => /Stored for the team/.test(await noticeText(t)) ? await noticeText(t) : null, 60000);
-    expect(handOpen === 'Scanned: 22 listings in 5 sections. Stored for the team.' && (await savedNow()).length === 2,
-      'a Scan pressed by hand with the gate open counts as the hourly scan: stored by itself', handOpen || await noticeText(t));
-    await t.eval(`localStorage.setItem('__gate', 'held'); __marketMoves()`);
+    const scopeLine1 = await until(() => t.eval(`(${D}.querySelector('.dr-scope-line') || {}).textContent || ''`), 3000);
+    expect(scopeLine1 === 'Scope: Picked sectors: E106, E101 · filtered · 15 listings', 'the Listings tab says what it covered', scopeLine1);
+    const onFiltered = await scopeSel();
+    expect(!!onFiltered && onFiltered.value === 'page' && onFiltered.options.includes('This page\'s 2 sections'), 'on the filtered page, the scope is that page\'s sections', onFiltered);
+    await changesTab();
+    const chipScope = await until(() => t.eval(`(() => { const c = ${D}.querySelector('.dr-saved-chip .dr-scope-chip'); return c && c.textContent; })()`), 3000);
+    expect(chipScope === 'Picked sectors', 'its stored scan carries its scope in Changes', chipScope);
+    await t.eval(`(() => { [...${D}.querySelectorAll('.dr-tabs button')].find(x => x.textContent === 'Listings').click(); return true; })()`);
+
+    /* Everything on a filtered page opens the whole list first */
+    await t.eval(`(() => { const s = ${D}.querySelector('.dr-bar select.dr-scope'); s.value = 'all'; s.dispatchEvent(new Event('change')); return true; })()`);
+    const loadsAll = t.loads;
+    await clickButton(t, /^Scan( again)?$/);
+    const allNote = await until(async () => /^Scanned: 22 listings in 5 sections\. Stored for the team\.$/.test(await noticeText(t)) ? await noticeText(t) : null, 60000);
+    expect(!!allNote && (await t.eval('location.search')) === '?quantity=0' && t.loads === loadsAll + 1, 'Everything on a filtered page: the whole list is opened, scanned and stored', { allNote, search: await t.eval('location.search') });
+    await openDrawer(t);
+    await changesTab();
+    const overlap = await until(() => t.eval(`(() => { const p = [...${D}.querySelectorAll('.dr-diff-view p.note')].find(x => /scopes differ/.test(x.textContent)); return p && p.textContent; })()`), 4000);
+    expect(/^Their scopes differ: compared only on the 2 sections all of them covered \((E101, E106|E106, E101)\)\.$/.test(overlap || ''),
+      'Changes compares the picked scan with Everything on the sections both covered, and says which', overlap);
+    await t.eval(`(() => { [...${D}.querySelectorAll('.dr-tabs button')].find(x => x.textContent === 'Listings').click(); return true; })()`);
+
+    /* D32: a section picked on the map is scanned where it is */
+    await t.eval(`__pickSection('1844533'); true`);
+    await until(async () => { const s = await scopeSel(); return s && s.value === 'page'; }, 4000);
+    const loadsPage = t.loads;
     await clickButton(t, /^Scan again$/);
-    await until(scanningNow, 10000);
-    await until(async () => !(await scanningNow()), 60000);
-    await sleep(800);
-    expect((await savedNow()).length === 2 && !!(await buttonState(t, /^Save scan$/)) && !(await buttonState(t, /^Save scan$/)).disabled,
-      'with the gate closed it stays on screen, for Save scan', await noticeText(t));
-    await t.eval(`localStorage.removeItem('__gate'); true`);
+    const pageNote = await until(async () => /S202\).*Stored for the team/.test(await noticeText(t)) ? await noticeText(t) : null, 60000);
+    const pageSent = (await t.eval('window.__vgSaved || []')).slice(-1)[0] || {};
+    expect(pageNote === 'Scanned (Picked sectors: S202): 2 listings in 1 section. Stored for the team.' && t.loads === loadsPage,
+      'a section picked on the map: scanned where it is, as a scan of that section, and stored (D32)', pageNote || await noticeText(t));
+    expect(!!pageSent.scope && pageSent.scope.ids.join() === '1844533' && pageSent.keys.join() === '1844533', 'its scope is the address\'s section; your listings pinned from other sections are left out', pageSent);
+    await t.eval(`__pickSection(''); true`);
 
-    /* viagogo's bot check has paused this PC: nothing by itself */
-    await t.eval(`localStorage.setItem('__blocked', String(Date.now() + 3600000)); true`);
-    await t.reload();
-    await sleep(4500);
-    expect(!(await scanningNow()) && !(await stored(t)), 'while viagogo\'s bot check has paused this PC, nothing starts by itself');
-    await t.eval(`localStorage.removeItem('__blocked'); localStorage.removeItem('__auto'); true`);
+    console.log('\n== a scheduled scan\'s tab: the service worker paces it (bg/listscan.js, T12)');
+    const lastLayout = await until(() => t.eval('(window.__layouts || []).slice(-1)[0] || null'), 4000);
+    const layoutId = lastLayout ? lastLayout.layout.layoutId : '';
+    const runSteps = async jobId => {
+      let answer = null, steps = 0;
+      for (; steps < 12; steps++) {
+        answer = await t.eval(`__step({ type: 'listScanStep', jobId: '${jobId}', act: true, marker: false })`);
+        if (!answer || answer.done) break;
+        await sleep(700);
+      }
+      return { answer, steps };
+    };
+    const job1 = { jobId: 'j1', market: 'viagogo', eventId: '161613516', eventKey: 'ebileta:2153', title: 'Albania vs Belarus', scope: { kind: 'all', codes: null, ids: [] },
+      filtered: false, problem: '', layoutId, url: 'https://www.viagogo.com/E-161613516?quantity=0', reloads: 0 };
+    await t.eval(`localStorage.removeItem('__lasting'); localStorage.removeItem('__vgRemote'); localStorage.setItem('__job', ${JSON.stringify(JSON.stringify(job1))}); localStorage.removeItem('__jobDone'); localStorage.removeItem('__jobReady'); true`);
+    await t.go(job1.url);
+    expect(!!(await until(() => t.eval(`localStorage.getItem('__jobReady')`), 15000)), 'the drawer in the tab takes its job, waits for the list and says it is ready');
+    const paced1 = await runSteps('j1');
+    expect(!!paced1.answer && paced1.answer.done && paced1.steps <= 4, 'each step presses "Show more" once; the drawer says when the list is whole', paced1);
+    const done1 = await until(() => t.eval(`JSON.parse(localStorage.getItem('__jobDone') || 'null')`), 10000);
+    const auto1 = (await t.eval('window.__vgSaved || []'))[0] || {};
+    expect(!!done1 && done1.jobId === 'j1' && done1.ok === true && done1.stored === true && done1.listings === 22 && done1.loaded === 22 && auto1.auto === true && auto1.rows === 22
+      && !(await t.eval('window.__gates || []')).length,
+      'it is read, stored as a scheduled scan (no gate asked: the worker holds the event), and listScanDone says so', { done1, auto1 });
 
-    /* the switch off: Scan is a button again, and nothing is stored by itself */
-    await t.reload();
-    await openDrawer(t);
-    await sleep(4500);
-    expect(!(await scanningNow()) && !(await stored(t)) && /then press Scan/.test(await sub(t)), 'with this PC\'s switch off, nothing starts by itself', await sub(t));
-    const gatesBefore = (await t.eval('window.__gates || []')).length;
-    await clickButton(t, /^Scan$/);
-    await until(async () => /Scanned: 22 listings/.test(await noticeText(t)), 60000);
-    await sleep(800);
-    expect(await noticeText(t) === 'Scanned: 22 listings in 5 sections.' && (await savedNow()).length === 2 && (await t.eval('window.__gates || []')).length === gatesBefore,
-      'and a scan is not stored until Save scan is pressed', await noticeText(t));
-    await t.eval(`localStorage.removeItem('__lasting'); localStorage.removeItem('__vgRemote'); true`);
+    const job2 = Object.assign({}, job1, { jobId: 'j2', scope: { kind: 'picked', codes: ['E106'], ids: [], labels: [], missing: [] }, filtered: false, problem: 'no-layout', layoutId: '' });
+    await t.eval(`localStorage.setItem('__evListScan', JSON.stringify({ scope: 'picked', codes: ['E106'] })); localStorage.setItem('__job', ${JSON.stringify(JSON.stringify(job2))}); localStorage.removeItem('__jobDone'); localStorage.removeItem('__jobReady'); localStorage.removeItem('__jobReload'); true`);
+    await t.go(job2.url);
+    const reloaded = await until(() => t.eval(`JSON.parse(localStorage.getItem('__jobReload') || 'null')`), 15000);
+    expect(!!reloaded && reloaded.ids.join() === '1844501' && reloaded.filtered === true && reloaded.url === 'https://www.viagogo.com/E-161613516?quantity=0&sections=1844501',
+      'worked out with no layout known (T8): the page has one, so the scope is worked out again and the tab reloads once on its section', reloaded);
+    expect(!!(await until(() => t.eval(`localStorage.getItem('__jobReady')`), 15000)) && (await t.eval('location.search')) === '?quantity=0&sections=1844501', 'ready on the filtered page');
+    await runSteps('j2');
+    const done2 = await until(() => t.eval(`JSON.parse(localStorage.getItem('__jobDone') || 'null')`), 10000);
+    expect(!!done2 && done2.ok === true && done2.filtered === true && done2.kept === 12 && done2.loaded === 14 && done2.stored === false && done2.reason === 'recent',
+      'kept to the scope (your listings pinned from other sections left out); a scheduled scan stored minutes ago means this one is not, and the worker is told why', done2);
+    await t.eval(`['__evListScan', '__job', '__jobDone', '__jobReady', '__jobReload', '__lsEvery', '__lasting', '__vgRemote'].forEach(k => localStorage.removeItem(k)); true`);
+    if (extraKept) await t.eval(`localStorage.setItem('__extraSectors', ${JSON.stringify(extraKept)}); true`);
+
     console.log('\n== your listings, signed out');
     /* the signed-in scan above handed itself on; scan again so it is fresh */
     await t.go(url(1));
@@ -1297,7 +1338,7 @@ const secScores = t => t.eval(`Object.fromEntries([...${D}.querySelectorAll('.dr
 
     console.log('\n== the Last sales tab');
     const openButtons = await t.eval(`[...${D}.querySelectorAll('.dr-bar button')].map(b => b.textContent)`);
-    expect(openButtons.includes('Sell') && openButtons.includes('Clear') && openButtons.some(x => /Save|Saved/.test(x)), 'open, the header has every button, Sell too', openButtons);
+    expect(openButtons.includes('Sell') && openButtons.includes('Clear') && openButtons.includes('Auto scans') && !openButtons.some(x => /Save/.test(x)), 'open, the header has every button, Sell and Auto scans too (no Save scan)', openButtons);
     const salesTab = await t.eval(`(() => { const b = [...${D}.querySelectorAll('.dr-tabs button')].find(x => /^Last sales/.test(x.textContent)); if (!b) return null; b.click(); return b.textContent; })()`);
     expect(salesTab === 'Last sales · 3', 'the tab counts this event\'s sales: by viagogo ID, by tracked event and by name, not another event\'s', salesTab);
     const notScanned = await until(async () => { const x = await t.eval(`(${D}.querySelector('.dr-last-view .sk-lsw') || {}).innerText || ''`); return /not scanned/.test(x) ? x : null; }, 3000);
@@ -1367,8 +1408,23 @@ const secScores = t => t.eval(`Object.fromEntries([...${D}.querySelectorAll('.dr
     await clickButton(t, /^Delete$/);
     const nmDropped = await until(async () => (await t.eval('(window.__namesSent || []).slice(-1)[0]')).type === 'dropName', 3000);
     expect(!!nmDropped && (await t.eval('window.__namesSent.slice(-1)[0].id')) === '1', 'Delete takes the row off the list');
+    console.log('  short names (docs/plans/sector-short-names.md S7, Q1)');
+    await t.eval(`localStorage.setItem('__names', JSON.stringify(['Floor General Admission', 'General Admission'].map((label, i) =>
+      ({ id: String(7 + i), venueId: null, eventKey: 'ebileta:2153', market: 'viagogo', key: SK.names.keyOf(label), label, platformId: '', codes: ['E106'], how: 'picked' })))); true`);
+    await t.reload();
+    await openDrawer(t);
+    await clickButton(t, /^Scan( again)?$/);
+    await until(async () => /Scanned: \d+ listings/.test(await noticeText(t)), 60000);
+    await clickButton(t, /^Sections/);
+    const gaCell = await until(() => t.eval(`(() => { const r = [...${D}.querySelectorAll('.dr-names-table tr')].find(x => x.cells[0] && x.cells[0].innerText.trim() === 'E106');
+      const b = r ? [...r.cells[1].querySelectorAll('button')].map(x => [x.textContent, x.title]) : [];
+      return b.some(x => /^GA/.test(x[0])) ? b : null; })()`), 4000);
+    const ga = (gaCell || []).filter(x => /^GA/.test(x[0]));
+    expect(ga.length === 2 && ga.some(x => x[0] === 'GA (Floor General Admission)' && /^Floor General Admission: mapped by hand/.test(x[1]))
+      && ga.some(x => x[0] === 'GA (General Admission)' && /^General Admission: mapped by hand/.test(x[1])),
+      'two names with one short name each say which, the full name in the tooltip', gaCell);
     console.log('  (D9) an event with no sectors anywhere');
-    await t.eval("localStorage.setItem('__noSectors', '1'); window.__namesSent = []; true");
+    await t.eval("localStorage.setItem('__noSectors', '1'); localStorage.setItem('__names', '[]'); window.__namesSent = []; true");
     await t.reload();
     await openDrawer(t);
     await clickButton(t, /^Scan( again)?$/);

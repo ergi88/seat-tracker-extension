@@ -14,10 +14,11 @@
 'use strict';
 
 importScripts(
-  'core/util.js', 'core/events.js', 'core/names.js', 'core/features.js', 'core/rules.js', 'core/registry.js', 'core/settings.js', 'core/config.js', 'core/viagogo.js', 'core/profit.js', 'core/team.js', 'core/market.js', 'core/sales.js', 'core/stages.js', 'core/whose.js', 'core/ticketalerts.js', 'core/lastsales.js', 'core/face.js', 'core/update.js',
+  'core/util.js', 'core/events.js', 'core/names.js', 'core/features.js', 'core/rules.js', 'core/registry.js', 'core/settings.js', 'core/config.js', 'core/viagogo.js', 'core/stubhub.js', 'core/profit.js', 'core/team.js', 'core/market.js', 'core/sales.js', 'core/stages.js', 'core/whose.js', 'core/ticketalerts.js', 'core/lastsales.js', 'core/face.js', 'core/update.js', 'core/layouts.js', 'core/listscan.js',
   'sites/ebileta.js', 'sites/efinity.js', 'sites/posttick.js',
   'bg/net.js', 'bg/store.js', 'bg/supabase.js', 'bg/remote.js',
-  'bg/events.js', 'bg/alerts.js', 'bg/notify.js', 'bg/commands.js', 'bg/importer.js', 'bg/fx.js', 'bg/lastsalescan.js', 'bg/scandays.js', 'bg/names.js', 'bg/stubhub.js'
+  'bg/events.js', 'bg/alerts.js', 'bg/notify.js', 'bg/commands.js', 'bg/importer.js', 'bg/fx.js', 'bg/lastsalescan.js', 'bg/scandays.js', 'bg/names.js', 'bg/stubhub.js',
+  'bg/layouts.js', 'bg/listscan.js'
 );
 
 const ALARM = { sync: 'sync', events: 'event-list', digest: 'daily-summary' };
@@ -136,6 +137,9 @@ async function syncAlarms() {
   /* viagogo's last sales, asked event by event with no page open: a 30 s tick while it is on */
   const vg = await LastSaleScan.settingsOf(m);
   await ensureAlarm(LastSaleScan.ALARM, signedIn && vg.every > 0 && vg.here ? 0.5 : 0, 0.5);
+  /* scheduled listing scans (bg/listscan.js): a 30 s tick while this PC takes part */
+  const ls = await ListScan.settingsOf(m);
+  await ensureAlarm(ListScan.ALARM, signedIn && ls.on ? 0.5 : 0, 0.5);
 }
 
 /* THE DOUBLE-SALE ALARM as the badge, the popup and the sidebar show it: a
@@ -511,7 +515,7 @@ chrome.alarms.onAlarm.addListener(alarm => {
   let run;
   if (alarm.name.startsWith(AUTO_PREFIX)) run = () => autoCheckEvent(alarm.name.slice(AUTO_PREFIX.length));
   else if (alarm.name.startsWith(SWEEP_PREFIX)) run = () => sweepEvent(alarm.name.slice(SWEEP_PREFIX.length));
-  else run = { [ALARM.sync]: tick, [ALARM.events]: eventListCheck, [ALARM.digest]: dailySummaries, [LastSaleScan.ALARM]: LastSaleScan.tick }[alarm.name];
+  else run = { [ALARM.sync]: tick, [ALARM.events]: eventListCheck, [ALARM.digest]: dailySummaries, [LastSaleScan.ALARM]: LastSaleScan.tick, [ListScan.ALARM]: ListScan.tick }[alarm.name];
   /* a newer version is downloaded: restart into it now, between two syncs */
   if (alarm.name === ALARM.sync && updateReady) { chrome.runtime.reload(); return; }
   /* stopped by a required update: only the sync runs, to notice the update */
@@ -738,6 +742,9 @@ async function buildState(msg) {
       /* every sector, not just the wanted ones: null = the team default */
       sweepMin: ev.extra && ev.extra.sweepMin !== undefined ? ev.extra.sweepMin : null,
       sweepEvery: sweepMinutesOf(ev, m.team, watched.has(ev.key)),
+      /* its scheduled listing scans (docs/plans/listing-scans.md): its own
+       * setting (SK.listScan.settingOf) and how often, minutes (0: off) */
+      listScan: SK.listScan.settingOf(ev), listScanEvery: SK.listScan.minutesOf(ev, m.team),
       watched: watched.has(ev.key),
       canSweep: !!(site && site.can.sweep),
       sweptAt: (m.health[ev.key] || {}).sweptAt || 0,
@@ -892,6 +899,12 @@ async function buildState(msg) {
     /* the viagogo event it is on, tracked or not: the listing score's margin */
     vgEventId: t.vgEventId || ''
   }));
+  /* every live team listing, yours too, as the drawer works out a scan's
+   * "Sectors with listings" (SK.listScan.resolve): where only, no price */
+  const scopePrices = Object.values(m.teamPrices).filter(t => /^(active|pending|live)/i.test(t.status || 'active')).map(t => ({
+    eventKey: t.eventKey, sectorId: t.sectorId, section: t.section, status: t.status, market: t.market || 'viagogo',
+    vgEventId: t.vgEventId || '', shEventId: t.shEventId || ''
+  }));
   /* teammates' open requests: whose, where and how many — never their client,
    * buy price or payout. Shown on viagogo's price step for the section being listed. */
   const teamRequests = m.requests.filter(r => r.userId !== me && !r.done).map(r => ({
@@ -929,7 +942,7 @@ async function buildState(msg) {
   const sweepLoad = F.loadOf(m.events, sweepMapOf(m, watched));
 
   return Object.assign(base, {
-    events, venues, requests, scans, catalog, devices, listings, teamPrices, teamRequests, team, stale, sweepLoad,
+    events, venues, requests, scans, catalog, devices, listings, teamPrices, scopePrices, teamRequests, team, stale, sweepLoad,
     /* the double-sale alarm: the popup's and the sidebar's red banner */
     vital: vitalState(m, me),
     compares: await liveCompares(),
@@ -1163,6 +1176,43 @@ async function afterVgStore(m, ev, scan, row, list, market) {
     from ? { market: mk, signedIn: from.signedIn, userId: from.userId, currency: from.currency } : null);
 }
 
+/* D23: does a scan by hand restart its event's scheduled-scan timer? A scan
+ * of Everything does; a scoped one when it covered the whole of the scope
+ * the event's scheduled scans read now (its layout from this PC's copy, or
+ * the team's) */
+async function coversEventScope(m, ev, scan, market) {
+  if (!SK.market.isScoped(scan)) return true;
+  if (!ev) return false;
+  const layout = await Layouts.forEvent(market, scan.eventId).catch(() => null);
+  const own = SK.listScan.resolve({ ev, venue: ev.venue, teamPrices: Object.values(m.teamPrices || {}), market, layout });
+  if (own.why) return false;
+  return SK.listScan.covers(scan.scope, SK.listScan.scopeRecord(own));
+}
+
+/* Any stored scan can go (docs/plans/listing-scans.md D36, T14): the scan
+ * whose changes were measured against it has them measured again, against
+ * the scan before it, in the same step. If the list changed meanwhile, read
+ * it again and try once more. msg: { id, vgEventId, market }
+ * -> { answer, list } (Remote.deleteVgScan) */
+async function deleteStoredScan(msg) {
+  const market = msg.market === 'stubhub' ? 'stubhub' : 'viagogo';
+  if (!msg.vgEventId) return Remote.deleteVgScan(msg.id, null, market, null, null);
+  let list = await Remote.listVgScans(msg.vgEventId, market);
+  for (let tries = 0; ; tries++) {
+    const { next, before } = SK.market.afterDelete(list, msg.id);
+    let delta = null;
+    if (next && before) {
+      const full = await Remote.vgScanRows([next.dbId, before.dbId]);
+      const byId = id => full.find(x => String(x.dbId) === String(id)) || null;
+      delta = SK.market.redelta(byId(next.dbId), byId(before.dbId));
+    }
+    const res = await Remote.deleteVgScan(msg.id, msg.vgEventId, market, next ? next.dbId : null, delta);
+    const a = res && res.answer;
+    if (tries >= 1 || !a || a.deleted || !['changed', 'not_newest'].includes(a.reason)) return res;
+    list = res.list || await Remote.listVgScans(msg.vgEventId, market);
+  }
+}
+
 async function me() {
   const m = await model();
   if (!m.meId) throw new Error('Sign in first — open the extension popup.');
@@ -1343,6 +1393,9 @@ const HANDLERS = {
   createEvent: msg => me().then(m => createEvent(msg.fields, m.meId, { confirmed: !!msg.confirmed, purchases: msg.purchases })),
   updateEventInfo: msg => me().then(m => updateEventInfo(msg.key, msg.fields, m.meId, { confirmed: !!msg.confirmed, purchases: msg.purchases })),
   saveVenue: msg => me().then(m => saveVenue(msg.fields, m.meId)),
+  /* Shorten names (docs/plans/sector-short-names.md): the preview unless
+   * dry: false, which needs the preview's sig */
+  venueShorten: msg => me().then(() => shortenVenue(msg.venueId, msg.dry !== false, msg.sig)),
   /* a ticket site on a hand-made event (phase 3): the question, then Merge,
    * Back or Keep apart (bg/events.js) */
   mergePreview: msg => me().then(() => mergePreview(msg.from, { url: msg.url, into: msg.into })),
@@ -1471,16 +1524,23 @@ const HANDLERS = {
    * and holding or letting go of the event after the scan */
   vgScanGate: msg => model().then(m => ScanDays.gate(m, msg.vgEventId, null, msg.market)),
   vgScanHold: msg => me().then(m => ScanDays.hold(m, msg.vgEventId, msg.until || null, null, msg.market)),
-  /* { scan (with summary, currency and market), replaceId, auto } -> { answer, list } */
-  saveVgScan: msg => model().then(m => {
+  /* { scan (with summary, currency, market, and since 7.17.0 its scope), auto }
+   * -> { answer, list }. Since 7.17.0 a store never replaces another
+   * (replaceId is not sent), its rows go compact with their labels, and a
+   * scan by hand says whether it restarts the event's timer (D23). */
+  saveVgScan: msg => model().then(async m => {
     if (!m.meId) return { answer: { stored: false, reason: 'signed-out' }, list: null };
     const market = SK.market.marketOf(msg.scan);
     /* the event that links this viagogo (StubHub) event first (exact); else
      * the drawer's pick. save_vg_scan does the same on the database's side. */
     const ev = SK.viagogo.eventOfVg(m.events, msg.scan && msg.scan.eventId, market) || (msg.eventKey ? m.events[msg.eventKey] : null);
-    const row = SK.market.scanToRow(msg.scan, { eventKey: ev ? ev.key : null, by: m.device.name || m.device.id });
-    return Remote.saveVgScan(row, msg.replaceId || null, !!msg.auto).then(async res => {
+    const resets = !!msg.auto || await coversEventScope(m, ev, msg.scan || {}, market).catch(() => false);
+    const row = SK.market.scanToRow(Object.assign({}, msg.scan, { resets }), { eventKey: ev ? ev.key : null, by: m.device.name || m.device.id });
+    return Remote.saveVgScan(row, null, !!msg.auto).then(async res => {
       if (res && res.answer && res.answer.stored) {
+        /* the schedule knows at once (bg/listscan.js): the timer, the page enrolled (D23, D35) */
+        await ListScan.stored(market, row.vg_event_id, Date.parse(row.scanned_at) || Date.now(),
+          { resets: row.resets, enrolled: !!res.answer.enrolled }).catch(() => {});
         /* Features: Not scanned lately and the market pushes, both platforms (phase 5) */
         await afterVgStore(m, ev, msg.scan, row, res.list, market).catch(() => {});
         /* the names it saw join the event's list (bg/names.js, docs/plans/stubhub.md D2, D3) */
@@ -1492,6 +1552,7 @@ const HANDLERS = {
   /* StubHub on this PC (bg/stubhub.js): the drawer saw StubHub's bot page,
    * and the popup's Turn on (the permission is asked by the popup) / off */
   shBlocked: () => StubHub.blocked(),
+  shUnblock: () => StubHub.unblock(),
   shStatus: () => StubHub.status(),
   shSync: () => StubHub.sync(),
   shTurnOff: () => StubHub.turnOff(),
@@ -1505,8 +1566,27 @@ const HANDLERS = {
   vgScans: msg => me().then(m => (m.meId ? Remote.listVgScans(msg.vgEventId, msg.market) : null)),
   /* the rows of the saved scans picked to compare (the list comes without them) */
   vgScanRows: msg => me().then(m => (m.meId ? Remote.vgScanRows(msg.ids) : null)),
-  /* only the event's newest stored scan: { id, vgEventId } -> { answer, list } */
-  deleteVgScan: msg => me().then(() => Remote.deleteVgScan(msg.id, msg.vgEventId, msg.market)),
+  /* any stored scan (D36): { id, vgEventId, market } -> { answer, list } */
+  deleteVgScan: msg => me().then(() => deleteStoredScan(msg)),
+  /* scheduled listing scans (bg/listscan.js, docs/plans/listing-scans.md):
+   * the drawer in a scheduled tab asks its job and says when it is done;
+   * the popup and the drawer ask how it stands (eventKey: one event's) */
+  listScanJob: (msg, sender) => ListScan.job(msg, sender),
+  listScanDone: (msg, sender) => ListScan.done(msg, sender),
+  listScanStatus: msg => model().then(m => ListScan.status(m, msg.eventKey || null)),
+  /* an event's scheduled scans: { key, change: { scope, codes, every } } */
+  async setEventListScan(msg) {
+    await me();
+    const v = await setEventListScan(msg.key, msg.change || {});
+    await syncAlarms();
+    return v;
+  },
+  /* the marketplaces' layouts (bg/layouts.js): a page read its layout
+   * { market, eventId, layout, eventKey }; the layout an event uses
+   * { market, eventId }; a venue's, for the venue form's Fill { venueId } */
+  putLayout: msg => model().then(m => Layouts.put(m, msg)),
+  layoutFor: msg => me().then(() => Layouts.forEvent(msg.market, msg.eventId)),
+  venueLayouts: msg => me().then(() => Layouts.forVenue(msg.venueId)),
   saveSales: msg => me().then(m => saveSales(msg.items, m.meId)),
   setSalesBuy: msg => me().then(m => setSalesBuy(msg.ids, msg.price, msg.currency, m.meId)),
   /* a "just sold" toast read on a sell page: saved, and it counts as that event's turn of the scan */

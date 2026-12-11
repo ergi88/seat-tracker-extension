@@ -31,6 +31,9 @@ and Posttick: client requests, blocks of adjacent seats, desktop and phone alert
 > • Finds blocks of adjacent seats and shows them on the site's own map.
 > • Reads your own viagogo listings and sales to show profit per sale, warns before the same ticket is
 > sold twice, and compares prices on viagogo event pages.
+> • Keeps a price history of the team's events on viagogo (and StubHub, once turned on): on a schedule
+> the team sets, one of its computers opens each event page in a background tab, reads the listings
+> and closes it. Each computer can opt out in Settings.
 > • Optional, off until you turn it on (Chrome asks first): the same on StubHub (stubhub.ie) event
 > pages and your own StubHub listings and sales.
 > • Shares scans across the team: one computer scans, everyone's requests are checked from that scan.
@@ -64,7 +67,7 @@ and Posttick: client requests, blocks of adjacent seats, desktop and phone alert
 |---|---|
 | `storage` | Keeps the sign-in session, the user's settings and a local copy of the team's data between syncs. |
 | `unlimitedStorage` | Seat scans of large venues and stored viagogo event scans go beyond the default 10 MB. |
-| `alarms` | Syncs with the team's database every 30 seconds and re-checks tracked events on a schedule the user sets. |
+| `alarms` | Syncs with the team's database every 30 seconds, re-checks tracked events on a schedule the user sets, and paces the team's scheduled listing scans (one event page at a time, in a background tab that is closed afterwards). |
 | `notifications` | Desktop alerts when a client request can or can no longer be filled, and the double-sale alarm. |
 | `offscreen` | Plays the double-sale alarm sound (a service worker cannot play audio). Reason: AUDIO_PLAYBACK. |
 | `scripting` | Registers the StubHub panels (the event-page drawer, and the sidebar on the user's own My listings and My sales pages) only after the user turns StubHub on and Chrome grants the optional stubhub.ie permission; they are unregistered when they turn it off. |

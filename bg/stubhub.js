@@ -17,8 +17,9 @@
  * sync() runs at every start and on every change of the permission.
  *
  * StubHub's bot page (E6): the drawer reports it (blocked), and this PC's
- * StubHub scans by themselves wait 6 hours; viagogo's go on. Kept in
- * chrome.storage.local shBlockedUntil.
+ * scheduled StubHub scans wait 6 hours (the popup's Start again now ends
+ * it sooner: unblock); viagogo's go on. Kept in chrome.storage.local
+ * shBlockedUntil.
  * ------------------------------------------------------------------ */
 'use strict';
 
@@ -30,7 +31,7 @@ const StubHub = (() => {
   const DRAWER_JS = [
     'core/util.js', 'core/events.js', 'core/features.js', 'core/rules.js', 'core/registry.js', 'core/settings.js',
     'core/profit.js', 'core/help.js', 'sites/ebileta.js', 'sites/efinity.js', 'sites/posttick.js', 'core/names.js',
-    'core/viagogo.js', 'core/stubhub.js', 'core/market.js', 'core/team.js', 'core/face.js', 'core/score.js', 'core/lastsales.js',
+    'core/viagogo.js', 'core/stubhub.js', 'core/layouts.js', 'core/listscan.js', 'core/market.js', 'core/team.js', 'core/face.js', 'core/score.js', 'core/lastsales.js',
     'ui/components.js', 'ui/lastsalewatch.js', 'content/sites/viagogo-event.js'
   ];
   /* the sidebar's files, as the manifest gives viagogo's My listings / My sales */
@@ -67,7 +68,7 @@ const StubHub = (() => {
     return { on: await has(), blockedUntil: until > Date.now() ? until : 0 };
   }
 
-  /* the drawer saw StubHub's bot page: this PC's StubHub scans by themselves wait */
+  /* the drawer saw StubHub's bot page: this PC's scheduled StubHub scans wait */
   async function blocked(now) {
     now = now || Date.now();
     const { shBlockedUntil } = await chrome.storage.local.get('shBlockedUntil');
@@ -77,11 +78,17 @@ const StubHub = (() => {
     return { blockedUntil: until };
   }
 
+  /* the popup's Start again now: StubHub pages open normally again */
+  async function unblock() {
+    await chrome.storage.local.remove('shBlockedUntil');
+    return true;
+  }
+
   /* Turn off: the permission goes (the scripts with it, by sync) */
   async function turnOff() {
     await chrome.permissions.remove({ origins: ORIGINS }).catch(() => false);
     return sync();
   }
 
-  return { ORIGINS, MATCHES, PAUSE_MS, SCRIPTS, sync, status, blocked, turnOff };
+  return { ORIGINS, MATCHES, PAUSE_MS, SCRIPTS, sync, status, blocked, unblock, turnOff };
 })();

@@ -48,7 +48,7 @@ function doc({ scripts = [], links = [], fees, title = '', body = '', captcha = 
 const STATE = {
   event: { id: Number(EV), name: 'Backstreet Boys Las Vegas Tickets', eventDateLocal: '2026-12-26T20:00:00-08:00', currencyCode: 'USD', venue: { id: 102777035, name: 'Sphere', city: 'Las Vegas' } },
   listings: {
-    offset: 0, totalListings: 45, currency: 'USD',
+    offset: 2, totalListings: 45, currency: 'USD', // offset: where the next page starts (2 listings here)
     data: [listing(1, 3322292, 'Section 107', 200), listing(2, 3322293, 'Section 108', 180, { sellerOwnInd: 1 })],
     sectionStats: [{ sectionId: 3322292, sectionName: 'Section 107', zoneId: 9001, zoneName: 'Lower Bowl' }, { sectionId: 3322293, sectionName: 'Section 108', zoneId: 9001, zoneName: 'Lower Bowl' }]
   },
@@ -105,6 +105,22 @@ test('the pages the list loads, read once each, in list order; how far they reac
   assert.equal(SH.listFooter({ 0: first, 2: second, 40: last }).covered, true, 'the pages reach the total');
   assert.equal(SH.listFooter({}), null);
   assert.equal(SH.listFooter({ 0: SH.pageOf({ start: 0, listing: [] }) }).covered, true, 'no total: an empty page is the end');
+});
+
+test('the first page in the state starts at 0: its offset is where the next page starts (stubhub.ie 2026-12-09)', () => {
+  const twenty = Array.from({ length: 20 }, (_, i) => listing(100 + i, 3322289, 'Section 104', 150 + i));
+  const st = { listings: { offset: 20, totalListings: 32, currency: 'USD', data: twenty } };
+  const first = SH.firstPage(st);
+  assert.deepEqual([first.start, first.list.length, first.total], [0, 20, 32]);
+  assert.deepEqual(SH.listFooter({ [first.start]: first }), { shown: 20, total: 32, covered: false }, '20 of 32 is not the whole list');
+  const next = SH.pageOf({ start: 20, totalListings: 32, listing: Array.from({ length: 12 }, (_, i) => listing(200 + i, 3322289, 'Section 104', 180 + i)) });
+  const pages = { [first.start]: first, [next.start]: next };
+  assert.equal(SH.readRows(pages).length, 32, 'the second page sits after the first, not on it');
+  assert.equal(SH.listFooter(pages).covered, true);
+  assert.equal(SH.firstPage({ listings: { offset: 0, data: twenty } }).start, 0, 'an offset of 0 stays 0');
+  assert.equal(SH.firstPage({ listings: { data: twenty } }).start, 0, 'no offset: 0');
+  assert.equal(SH.firstPage({ listings: { nothing: true } }), null);
+  assert.equal(SH.firstPage(null), null);
 });
 
 test('sections: StubHub\'s own list first, then what the rows name', () => {

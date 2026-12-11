@@ -590,6 +590,12 @@
 .sk-app .note.warn { color: var(--low); }
 .sk-app .picker-list li.new .code { color: var(--accent); }
 .sk-app .ev-form textarea, .sk-app .venue-form textarea { width: 100%; resize: vertical; }
+/* Shorten names (ui/components.js shortenBox, docs/plans/sector-short-names.md) */
+.sk-app .ev-venue > .shorten:empty { display: none; }
+.sk-app .ev-venue > .shorten:not(:has(> button:only-child)) { flex-basis: 100%; border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; display: grid; gap: 4px; }
+.sk-app .shorten > .note { margin: 0; }
+.sk-app .shorten .row { display: flex; gap: 6px; align-items: center; }
+.sk-app .shorten-list { margin: 0; padding-left: 16px; max-height: 160px; overflow: auto; font-size: 12px; }
 
 /* features per event (ui/components.js featuresForm, featuresLine; core/features.js) */
 .sk-app .features-form { border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; margin: 4px 0; display: grid; gap: 3px; }

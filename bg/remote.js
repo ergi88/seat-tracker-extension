@@ -530,6 +530,22 @@ const Remote = (() => {
     return toVenue(r);
   }
 
+  /* schema.sql rename_venue_sections (docs/plans/sector-short-names.md T8):
+   * shorten a venue's section codes, everything that holds them with them.
+   * dry: the preview -> { dry, stale, sig, pairs: [{ from, to, merge }],
+   * counts }; else done, only with the preview's sig (a venue changed since:
+   * stale, and a new preview). A database without the function says so. */
+  async function renameVenueSections(venueId, dry, sig) {
+    try {
+      return await Supa.rpc('rename_venue_sections', { p_venue_id: String(venueId), p_dry: !!dry, p_sig: sig || null });
+    } catch (e) {
+      if (/rename_venue_sections|PGRST202|Could not find the function/i.test((e && e.message) || '')) {
+        throw new Error('The database cannot shorten names yet: run the new supabase/schema.sql in Supabase first.');
+      }
+      return said(e);
+    }
+  }
+
   /* the database refuses while an event is at it (events_venue_id_fkey) */
   async function deleteVenue(id) {
     await Supa.rest('DELETE', `venues?${eq('id', id)}`, { prefer: 'return=minimal' }).catch(said);
@@ -679,7 +695,10 @@ const Remote = (() => {
    * come with vgScanRows. */
   /* StubHub's scans are in the same tables, market 'stubhub' (docs/plans/stubhub.md phase 2) */
   /* with each scan's small summary: the listing score's demand and margin (docs/plans/listing-score.md) */
-  const VG_SCAN_LIST = 'id,user_id,market,vg_event_id,event_key,name,start_text,scanned_at,signed_in,complete,shown,total,listings,currency,saved_by,created_at,summary';
+  /* and since 7.17.0 what each covered and whether it restarted the event's
+   * scheduled-scan timer (docs/plans/listing-scans.md T7, D23); its rows'
+   * labels come with the rows (vgScanRows: select=*) */
+  const VG_SCAN_LIST = 'id,user_id,market,vg_event_id,event_key,name,start_text,scanned_at,signed_in,complete,shown,total,listings,currency,saved_by,created_at,summary,scope,resets';
   const mk = market => (market === 'stubhub' ? 'stubhub' : 'viagogo');
   /* -> { answer: save_vg_scan's answer, list: the event's stored scans now } */
   async function saveVgScan(row, replaceId, auto) {
@@ -697,12 +716,64 @@ const Remote = (() => {
     const rows = await Supa.rest('GET', `vg_scans?select=*&${inList('id', ids)}`);
     return (rows || []).map(SK.market.scanFromRow);
   }
-  /* only the event's newest stored scan can go (an undo)
-   * -> { answer: { deleted } | { deleted: false, reason: 'gone' | 'not_newest' }, list } */
-  async function deleteVgScan(dbId, vgEventId, market) {
-    const answer = await Supa.rpc('delete_vg_scan', { p_id: Number(dbId) });
+  /* any stored scan can go (docs/plans/listing-scans.md D36): next is the
+   * scan whose changes were measured against it, as this PC saw it (null:
+   * none), nextDelta its changes against the scan before (SK.market.redelta)
+   * -> { answer: { deleted, next } | { deleted: false, reason: 'gone' | 'not_newest' | 'changed', next }, list } */
+  async function deleteVgScan(dbId, vgEventId, market, next, nextDelta) {
+    const answer = await Supa.rpc('delete_vg_scan', {
+      p_id: Number(dbId), p_next: next ? Number(next) : null, p_next_delta: nextDelta || null
+    });
     return { answer, list: vgEventId ? await listVgScans(vgEventId, market) : null };
   }
+  /* which of these pages of one platform someone scanned by hand, so the
+   * schedule may open them (vg_scan_enrolled, D35) -> Set of ids */
+  async function enrolledPages(ids, market) {
+    const list = [...new Set((ids || []).map(String).filter(x => /^\d{5,}$/.test(x)))];
+    const out = new Set();
+    for (let i = 0; i < list.length; i += 150) {
+      const rows = await Supa.rest('GET', `vg_scan_enrolled?select=vg_event_id&${eq('market', mk(market))}&${inList('vg_event_id', list.slice(i, i + 150))}`);
+      for (const r of rows || []) out.add(String(r.vg_event_id));
+    }
+    return out;
+  }
+  /* the newest scan of each of these events of one platform that restarted
+   * its scheduled-scan timer (D23) -> { <id>: { at, by } }; one never
+   * scanned is missing. 500 ids a call. */
+  async function vgScanResets(ids, market) {
+    const list = [...new Set((ids || []).map(String).filter(x => /^\d{5,}$/.test(x)))];
+    const out = {};
+    for (let i = 0; i < list.length; i += 500) {
+      const rows = await Supa.rpc('vg_scan_resets', { p_ids: list.slice(i, i + 500), p_market: mk(market) });
+      for (const r of rows || []) out[String(r.vg_event_id)] = { at: Date.parse(r.scanned_at) || 0, by: r.saved_by || '' };
+    }
+    return out;
+  }
+
+  /* ---------------- the platforms' layouts (docs/plans/listing-scans.md D30) ---
+   * Written only through put_layout; any member reads them. bg/layouts.js
+   * keeps the ones this PC needs. */
+  /* -> put_layout's answer { layout, event, venue, venue_id, sig } */
+  async function putLayout(market, eventId, layout, venueId) {
+    return Supa.rpc('put_layout', { p_market: mk(market), p_event_id: String(eventId), p_layout: layout, p_venue_id: venueId || null });
+  }
+  /* one layout -> SK.layouts.fromRow, or null */
+  async function fetchLayout(market, layoutId) {
+    const r = first(await Supa.rest('GET', `platform_layouts?select=*&${eq('market', mk(market))}&${eq('layout_id', String(layoutId))}`));
+    return r ? SK.layouts.fromRow(r) : null;
+  }
+  /* which layout a platform's event is drawn with -> { layoutId, at } | null */
+  async function eventLayout(market, eventId) {
+    const r = first(await Supa.rest('GET', `platform_event_layouts?select=layout_id,updated_at&${eq('market', mk(market))}&${eq('event_id', String(eventId))}`));
+    return r ? { layoutId: String(r.layout_id), at: Date.parse(r.updated_at) || 0 } : null;
+  }
+  /* a venue's layouts, both platforms, the newest first (the venue form's Fill, D31) */
+  async function venueLayouts(venueId) {
+    if (!venueId) return [];
+    const rows = await Supa.rest('GET', `platform_layouts?select=*&${eq('venue_id', String(venueId))}&order=updated_at.desc&limit=20`);
+    return (rows || []).map(SK.layouts.fromRow);
+  }
+
   /* every team scan stored before the cutoff, by event and time, with its summary */
   async function dueVgScans(cutoffIso, limit) {
     const rows = await Supa.rest('GET', `vg_scans?select=${VG_SCAN_LIST}&scanned_at=lt.${enc(cutoffIso)}&order=market.asc,vg_event_id.asc,scanned_at.asc&limit=${Number(limit) || 1000}`);
@@ -1058,6 +1129,7 @@ const Remote = (() => {
   /* ---------------- alerts and commands ----------------------------- */
 
   async function insertAlert(row) {
+    row = Object.assign({}, row, { title: SK.util.to24h(row.title), message: SK.util.to24h(row.message) });   // as the table keeps it
     return first(await Supa.rest('POST', 'alerts', { body: [row], prefer: 'return=representation' }));
   }
 
@@ -1146,9 +1218,10 @@ const Remote = (() => {
 
   return {
     pull, toEvent, toRequest, toVenue,
-    insertEvent, createEvent, patchEvent, deleteEvent, linkEventItems, mergeIntoSiteEvent, insertVenue, patchVenue, deleteVenue,
+    insertEvent, createEvent, patchEvent, deleteEvent, linkEventItems, mergeIntoSiteEvent, insertVenue, patchVenue, deleteVenue, renameVenueSections,
     insertRequest, insertRequests, patchRequest, insertAccount, insertPurchases, insertTickets, insertReservation, confirmReservation, deleteReservation, deleteRequest, deleteRequests, saveListings, patchListing, patchListings, deleteListings, saveSales, patchSales,
-    patchTickets, unlinkTickets, shareSell, shareUnlink, insertSale, insertLastSale, patchLastSale, saveVgScan, listVgScans, vgScanRows, deleteVgScan, dueVgScans, compactVgDay, latestVgScans, latestMarketScans, saveFx, fxNewest,
+    patchTickets, unlinkTickets, shareSell, shareUnlink, insertSale, insertLastSale, patchLastSale, saveVgScan, listVgScans, vgScanRows, deleteVgScan, dueVgScans, compactVgDay, latestVgScans, latestMarketScans, vgScanResets, enrolledPages, saveFx, fxNewest,
+    putLayout, fetchLayout, eventLayout, venueLayouts,
     saveFeatures,
     addSectionNames, mapSectionName, dropSectionName, allScanSummaries,
     baselineState, casState, resetState, forgetRequest,

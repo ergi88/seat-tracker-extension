@@ -9,17 +9,24 @@
  *
  * What was read lives in sessionStorage, and a page refresh starts from
  * nothing. Stored scans are the team's (Supabase vg_scans,
- * docs/plans/team-scans.md): with this PC's switch on (popup → Settings →
- * On-site panels) the drawer scans an event by itself at most once an hour
- * for the whole team, and stores the scan unless it adds almost nothing;
- * Save scan stores one by hand. See maybeAutoScan, afterScan and saveScan.
+ * docs/plans/team-scans.md). Listing scans (docs/plans/listing-scans.md):
+ * a scan covers a scope, picked next to Scan (Everything, Sectors with
+ * listings, Tribunes with listings, picked sectors); a scoped one opens the
+ * page filtered on the scope's sections first and starts there (D29), or
+ * reads the whole list and keeps the scope's rows (T8). Every complete scan
+ * pressed by hand is stored (afterScan). Scheduled scans run in a background
+ * tab the service worker opens (bg/listscan.js): the drawer there loads the
+ * list one step at a time as the worker paces it, stores the scan and says
+ * how it went (runJob). Every page load sends the page's section layout to
+ * the team (sendLayout).
  *
  * The page, as captured on 2026-09-17: the map is WebGL (nothing readable);
  * listing rows carry the data (data-listing-id, data-feature-id
  * "<zone>_<sprite>", data-price); "Show more" appends rows and leaves the page
  * when all are loaded. With a section picked on the map the same list shows
  * only that section, so the scan waits for no section to be picked.
- * The only thing this script ever does on viagogo: click "Show more".
+ * The only things this script ever does on viagogo: click "Show more", and
+ * open the event's page filtered on a scan's sections (or without them).
  *
  * StubHub (docs/plans/stubhub.md phase 2): the same drawer on stubhub.ie
  * event pages, once this PC pressed Turn on StubHub (bg/stubhub.js registers
@@ -31,8 +38,9 @@
  * StubHub's prices without fees are stored: with the fees switch on, the
  * scan stops and the page can be opened without them. No Last sales tab, no
  * signed-out compare, no calculator there; vanished listings are "removed".
- * The only things this script does on StubHub: scroll its list, and open
- * the page without fees.
+ * The only things this script does on StubHub: scroll its list (with the
+ * scroll events a hidden tab needs, T11), and open the page without fees or
+ * filtered on a scan's sections.
  *
  *
  *
@@ -70,11 +78,13 @@
         listFooter: () => { const f = SH.listFooter(sh.pages); return f ? { shown: f.shown, total: f.total } : null; },
         /* the address's filters, and the fees switch on (or not known) */
         listFilters: (loc) => SH.listFilters(loc).concat(loc === location && shFees() !== false ? [{ key: "fees", value: "on" }] : []),
-        selectedSection: () => null,
         readSections: () => SH.readSections(sh.state, sh.pages),
+        /* the event's layout (docs/plans/listing-scans.md D30): its venue configuration */
+        readLayout: () => SH.readLayout(sh.state),
+        botPage: () => SH.isBotPage(document),
+        /* T10: the page says it has no listing (not merely none loaded) */
+        saysNone: () => !!(sh.state && sh.state.listings && Number(sh.state.listings.totalListings) === 0),
         sellUrl: () => SH.sellUrl(eventId),
-        autoKey: "shAutoScan",
-        blockedUntil: () => Number(state && state.stubhub && state.stubhub.blockedUntil) || 0,
       }
     : {
         isEventPage: (loc) => VG.isEventPage(loc),
@@ -85,11 +95,12 @@
         readRows: () => VG.readRows(document),
         listFooter: () => VG.listFooter(document),
         listFilters: (loc) => VG.listFilters(loc),
-        selectedSection: () => VG.selectedSectionOf(location),
         readSections: () => VG.readSections(document),
+        /* the map's sections and its number (T3) */
+        readLayout: () => VG.readLayout(document),
+        botPage: () => false,
+        saysNone: () => { const f = VG.listFooter(document); return !!f && f.total === 0; },
         sellUrl: () => (SK.lastSales && SK.lastSales.sellUrl(eventId)) || "",
-        autoKey: "vgAutoScan",
-        blockedUntil: () => Number(state && state.lastSaleScan && state.lastSaleScan.blockedUntil) || 0,
       };
 
   /* StubHub: the state's first 20, then each page the list loads (posted by
@@ -188,8 +199,16 @@
     faceExpanded.clear();
     loadConfirms();
     pasteOpen = false;
-    saveAsk = null;
     saved = [];
+    pageLayout = null;
+    layoutSig = "";
+    layoutSends = 0;
+    layoutTries = 0;
+    pickOpen = false;
+    pickEl = null;
+    pickCodes = new Set();
+    scopePick = "";
+    scopeSelEl = null;
     diffPick = null;
     diffAll = false;
     rowsAsked.clear();
@@ -208,6 +227,23 @@
         render();
       }
     }, 8100);
+  }
+
+  /* A platform's section name as it is shown (docs/plans/sector-short-names.md
+   * S7): its short name ("Section 104" -> "104"), the name itself as the
+   * tooltip. shown: shownNames of the list it is in, where two names with
+   * one short name each say which, "GA (Floor General Admission)" (Q1). */
+  const shownNames = (labels) => {
+    const list = (labels || []).map((l) => String(l || ""));
+    const d = SK.layouts.displayAll(list);
+    return new Map(list.map((l, i) => [l, d[i]]));
+  };
+  function secName(label, shown, tag) {
+    const raw = String(label || "");
+    const d = (shown && shown.get(raw)) || SK.layouts.display(raw);
+    const n = ui.el(tag || "b", null, d.text || raw);
+    if (d.title) n.title = d.title;
+    return n;
   }
 
   /* ---------------- scanning ----------------------------------------- */
@@ -236,6 +272,28 @@
     }
   }
 
+  /* StubHub: whatever scrolls the list (StubHub gives the list and its box
+   * the same class): every scrolling box around the last row, to its end;
+   * marker (a second try) also brings the "loading" marker into view. Then
+   * a scroll event on each box, on window and on document (T11: a hidden
+   * tab runs no rendering steps, so StubHub's loader hears nothing else;
+   * in a tab in front it does no harm). */
+  function shScrollEnd(marker) {
+    const rows = document.querySelectorAll("li.RoyalTicketListPanel");
+    const seen = new Set();
+    for (let el = rows.length ? rows[rows.length - 1].parentElement : null; el && el !== document.body && el !== document.documentElement; el = el.parentElement) {
+      if (el.scrollHeight > el.clientHeight + 2 && /auto|scroll/.test(getComputedStyle(el).overflowY)) { el.scrollTop = el.scrollHeight; seen.add(el); }
+    }
+    const box = SH.listBox(document);
+    if (box && !seen.has(box)) box.scrollTop = box.scrollHeight;
+    const end = SH.loader(document);
+    if (end && (marker || !seen.size)) end.scrollIntoView({ block: "nearest" });
+    if (box) seen.add(box);
+    for (const el of seen) el.dispatchEvent(new Event("scroll"));
+    window.dispatchEvent(new Event("scroll"));
+    document.dispatchEvent(new Event("scroll"));
+  }
+
   /* StubHub: scroll its list to the end until the pages reach the last
    * listing -> true when every listing was loaded */
   async function expandStubHub(run) {
@@ -243,26 +301,12 @@
       if (run.stop || Date.now() > run.until) return false;
       const f = SH.listFooter(sh.pages);
       if (f && f.covered) return true;
-      if (SH.isBotPage(document)) { botSeen(); return false; }
+      if (SH.isBotPage(document)) { run.bot = true; botSeen(); return false; }
       const reach = shReach();
-      /* whatever scrolls the list (StubHub gives the list and its box the
-       * same class): every scrolling box around the last row, to its end;
-       * the second try also brings the "loading" marker into view */
-      const scrollEnd = (marker) => {
-        const rows = document.querySelectorAll("li.RoyalTicketListPanel");
-        const seen = new Set();
-        for (let el = rows.length ? rows[rows.length - 1].parentElement : null; el && el !== document.body && el !== document.documentElement; el = el.parentElement) {
-          if (el.scrollHeight > el.clientHeight + 2 && /auto|scroll/.test(getComputedStyle(el).overflowY)) { el.scrollTop = el.scrollHeight; seen.add(el); }
-        }
-        const box = SH.listBox(document);
-        if (box && !seen.has(box)) box.scrollTop = box.scrollHeight;
-        const end = SH.loader(document);
-        if (end && (marker || !seen.size)) end.scrollIntoView({ block: "nearest" });
-      };
-      scrollEnd(false);
+      shScrollEnd(false);
       let grew = await waitFor(() => shReach() > reach || !!(SH.listFooter(sh.pages) || {}).covered, 8000);
       if (!grew) {
-        scrollEnd(true);
+        shScrollEnd(true);
         grew = await waitFor(() => shReach() > reach || !!(SH.listFooter(sh.pages) || {}).covered, 6000);
       }
       run.pages++;
@@ -297,11 +341,21 @@
     return !VG.showMoreButton(document);
   }
 
-  /* auto: started by the drawer itself (maybeAutoScan), not by the Scan
-   * button; gate: this PC holds the event's team lease for it (vgScanGate)
-   * -> the run, or null when none could start */
-  async function startScan(auto, gate) {
-    if (scanning || PL.selectedSection()) return null;
+  /* A scan of what the page shows. opts:
+   *   scope     what it covers ({ kind, codes, ids }, SK.listScan.scopeRecord),
+   *             null for Everything. Rows outside it are dropped before
+   *             anything is kept: viagogo's own listings pinned in from
+   *             other sections, and everything else after a load of the
+   *             whole list (T8)
+   *   filtered  the page is filtered on the scope's sections (D29, D32)
+   *   problem   why it is not (SK.layouts.filterProblem's reason, T8)
+   *   job       scheduled mode: the service worker's job. It paces the
+   *             loading one step at a time (T12): nothing waits on the
+   *             page's own timers
+   * -> the run, or null while another runs */
+  async function startScan(opts) {
+    opts = opts || {};
+    if (scanning) return null;
     const run = {
       pages: 0,
       rows: rowCount(),
@@ -310,26 +364,53 @@
       until: Date.now() + SCAN_CAP,
       search: location.search, // the platform's filters when it started (checked again at the end)
       fees: ON_SH ? shFees() : null, // StubHub's fees switch when it started
-      auto: !!auto,
-      gate: !!gate,
+      scope: opts.scope || null,
+      filtered: !!(opts.scope && opts.filtered),
+      problem: opts.scope ? opts.problem || "" : "",
+      ids: SK.layouts.filterOf(MARKET, location).ids, // the sections in the address when it started
+      job: opts.job || null,
+      loaded: 0,
+      kept: 0,
+      gate: null,
+      bot: false,
+      why: "",
     };
     scanning = run;
-    saveAsk = null;
     render();
+    /* by hand, signed in, on a page whose scan can be stored (no other
+     * filter, no StubHub fees): the event is this PC's while it scans, so
+     * no scheduled scan opens it elsewhere meanwhile (bg/scandays.js gate);
+     * the scan is stored either way */
+    const storable = !SK.layouts.filterOf(MARKET, location).other && !(ON_SH && shFees() !== false);
+    if (!run.job && signedIn() && storable) run.gate = claimEvent(eventId);
     let done = "";
     try {
-      await settle();
-      const complete = await expandAll(run);
-      const rows = PL.readRows();
+      if (!run.job) await settle();
+      const complete = run.job ? await pacedLoad(run) : await expandAll(run);
+      const all = PL.readRows();
+      const ev = run.job ? jobEvent(run.job) : signedIn() ? trackedEvent() : null;
+      const rows = run.scope ? all.filter((r) => SK.listScan.inScope(rowKey(r), run.scope, ev, MARKET)) : all;
+      run.loaded = all.length;
+      run.kept = rows.length;
       const scan = M.putAll(
         store,
         rows,
         complete && !run.stop,
         Date.now(),
-        PL.listFooter(),
+        !run.scope || run.filtered ? PL.listFooter() : null,
       );
-      /* the platform's filters on, at the start or the end: not the whole market */
+      /* the platform's other filters on, at the start or the end: not what the scope says */
       scan.filtered = filtersOn(run).length > 0;
+      scan.scope = run.scope;
+      scan.how = run.scope ? { filtered: run.filtered, problem: run.problem, loaded: run.loaded, kept: run.kept } : null;
+      /* D33: StubHub's own figures for every section, the ones outside the scope too */
+      if (ON_SH && run.scope) {
+        const st = SH.sectionStatsOf(sh.state);
+        if (st) scan.sectionStats = st;
+      }
+      /* T10: nothing read counts only when the page says it has nothing, or
+       * a whole list was read and none of it is in the scope */
+      scan.none = !rows.length && (PL.saysNone() || (!!run.scope && !run.filtered && all.length > 0));
       /* StubHub: who looked (your own listings are marked only signed in) */
       if (ON_SH) scan.signedIn = SH.signedIn(document) === true;
       save();
@@ -337,23 +418,26 @@
       /* signed in: hand your sections on to the other pages by itself */
       if (!ON_SH && ownSeen()) publishCompare(true);
       const what = `${U.plural(scan.listings, "listing")} in ${U.plural(Object.keys(store.sections).length, "section")}`;
-      if (run.stop) note(`Stopped — partly read: ${what}.`);
+      /* a partial scan is never stored (D11): signed in, the note says so */
+      const kept = signedIn() ? " Not stored: only a complete scan is." : "";
+      if (run.stop) note(`Stopped — partly read: ${what}.${kept}`);
+      else if (run.bot) note(`${PL_NAME} showed its robot check — partly read: ${what}.${kept}`, true);
       else if (!complete && ON_SH && SH.rowCount(document) > shReach())
         note(`Stopped — partly read: ${what}. The page loaded listings Seat Tracker did not see: reload the page and scan again.`, true);
       else if (!complete)
-        note(`${ON_SH ? "Stopped: StubHub stopped loading more" : "Stopped at the safety limit"} — partly read: ${what}.`, true);
+        note(`${ON_SH ? "Stopped: StubHub stopped loading more" : "Stopped at the safety limit"} — partly read: ${what}.${kept}`, true);
       else {
-        done = `Scanned: ${what}.`;
+        done = `Scanned${run.scope ? ` (${SK.listScan.scopeText(run.scope)})` : ""}: ${what}.`;
         note(done);
       }
     } catch (e) {
+      run.why = String(e.message || e);
       note(e.message, true);
     }
     scanning = null;
     render();
-    if (done) afterScan(done, run);
-    /* stopped, partly read or failed: let go of the event for the team */
-    else if (run.gate) holdEvent(eventId, null);
+    if (run.job) await jobFinish(run);
+    else afterScan(done, run);
     return run;
   }
 
@@ -363,135 +447,533 @@
     return ui.send("vgScanHold", { vgEventId: id, until, market: MARKET }).catch(() => {});
   }
 
-  /* A complete scan of the whole list (this PC's switch on, no viagogo
-   * filter, something in it), once it is over: stored for the team by
-   * itself (autoStore) when this run had the event's gate, or, pressed by
-   * hand, when the gate is open now. Not awaited, so it cannot hold up or
-   * fail the scan; what it did is added to the scan's note. */
-  function afterScan(done, run) {
-    const s = state && state.settings;
-    const ok = !!s && s[PL.autoKey] !== false && !!store.scan && store.scan.complete && !store.scan.filtered && store.scan.listings > 0;
-    if (!ok) {
-      if (run.gate) holdEvent(eventId, null);
-      return;
-    }
-    const id = eventId;
-    const open = run.gate ? Promise.resolve(true)
-      : ui.send("vgScanGate", { vgEventId: id, market: MARKET }).then((g) => {
-        if (g && Array.isArray(g.list) && id === eventId) takeList(g.list);
-        return !!(g && g.go);
-      }, () => false);
-    open
-      .then((go) => {
-        if (!go) return null;
-        if (id === eventId) return autoStore(run);
-        holdEvent(id, null); /* another event by now: let this one go */
-        return null;
-      })
-      .then((said) => { if (said && said.text && id === eventId) addToNote(done, said.text, said.isError); })
-      .catch(() => {});
+  /* the event's hold while a scan by hand runs (bg/scandays.js gate: no
+   * other PC holds it) -> a promise of whether this PC got it */
+  function claimEvent(id) {
+    return ui.send("vgScanGate", { vgEventId: id, market: MARKET }).then((g) => {
+      if (g && Array.isArray(g.list) && id === eventId) takeList(g.list);
+      return !!(g && g.go);
+    }, () => false);
   }
 
-  /* ---------------- scanning by itself ---------------------------------
-   * With this PC's switch on (popup → Settings → On-site panels → Scan and
-   * store viagogo event pages by themselves), an event page is scanned as
-   * soon as it can be, exactly as the Scan button does, when the team's gate
-   * is open (bg/scandays.js gate: no scan of the event stored in the last
-   * hour, no PC holding it, signed in to Seat Tracker); then:
-   *   - no viagogo filter in the address (quantity, a section, rows, fees,
-   *     instant delivery, features), and the address unchanged for a moment,
-   *     so a list viagogo is still swapping is not read;
-   *   - the listing list on the page, the tab in view, the drawer switched on;
-   *   - viagogo's bot check not holding this PC's automation back.
-   * Once per page load and event (the gate is asked once): a Stop is
-   * respected, a tab left open does not scan again, and a refresh or another
-   * event starts over. An event whose whole list was read in this tab in the
-   * last 30 minutes is not read again. A gate that cannot be asked (offline)
-   * is closed. */
-  const AUTO_STEADY = 2500;
-  const HOUR = 3600e3;
-  let autoAsked = ""; // the event the gate was asked for, this page load
-  let hrefSince = Date.now(); // when the address last changed
+  /* A scan by hand, once it is over: every complete one is stored for the
+   * team (D11), unless other filters were on (D20). Not awaited, so it
+   * cannot hold up or fail the scan; what it did is added to the scan's
+   * note. The event's hold, if this scan got it, is let go after. */
+  function afterScan(done, run) {
+    const id = eventId;
+    const release = () => {
+      if (run.gate) run.gate.then((go) => { if (go) holdEvent(id, null); });
+    };
+    const why = done ? whyNotStored() : null;
+    if (!done || why) {
+      if (why) addToNote(done, why.text, why.isError);
+      return release();
+    }
+    storeScan(false)
+      .then((said) => { if (said && said.text && id === eventId) addToNote(done, said.text, said.isError); })
+      .catch(() => {})
+      .then(release);
+  }
 
-  /* StubHub's bot page (E6): this PC's StubHub scans by themselves wait 6 h */
+  /* why the complete scan on screen is not stored, or null when it is */
+  function whyNotStored() {
+    const sc = store && store.scan;
+    if (!sc || !sc.complete) return { text: "Not stored: only a complete scan is stored." };
+    if (sc.filtered)
+      return ON_SH
+        ? { text: "Not stored: StubHub's filters or its fees were on. Clear them (Prices without fees) and scan again.", isError: true }
+        : { text: "Not stored: viagogo's filters were on. Clear them and scan again.", isError: true };
+    if (!signedIn()) return { text: "Sign in to Seat Tracker to store scans for the team." };
+    if (!sc.listings && !sc.none) return { text: "Not stored: no listing was read.", isError: true };
+    return null;
+  }
+
+  /* StubHub's bot page (E6): this PC's scheduled StubHub scans wait 6 h */
   let botSaid = "";
   function botSeen() {
     if (!ON_SH || botSaid === eventId) return;
     botSaid = eventId;
     ui.send("shBlocked", {}).then((r) => {
-      const until = r && r.blockedUntil ? new Date(r.blockedUntil).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }) : "";
-      note(`StubHub showed its robot check: this PC's StubHub scans by themselves wait${until ? ` until ${until}` : " 6 hours"}. viagogo's go on.`, true);
+      const until = r && r.blockedUntil ? SK.util.fmtClock(r.blockedUntil) : "";
+      note(`StubHub showed its robot check: this PC's scheduled StubHub scans wait${until ? ` until ${until}` : " 6 hours"}. viagogo's go on.`, true);
     }).catch(() => {});
   }
 
-  /* StubHub with its fees switch on: the page again without fees, by
-   * itself once per event in this tab (only prices without fees are stored) */
-  const FEES_KEY = "seat-tracker:sh-nofees:";
-  function openWithoutFees(auto) {
+  /* StubHub with its fees switch on: the page again without fees (only
+   * prices without fees are stored) */
+  function openWithoutFees() {
     if (!ON_SH) return false;
-    if (auto) {
-      if (ss.get(FEES_KEY + eventId)) return false;
-      ss.set(FEES_KEY + eventId, Date.now());
-    }
     location.assign(SH.noFeesUrl(location));
     return true;
   }
 
-  function maybeAutoScan() {
-    if (stopped || scanning || !state || !state.settings || !eventId || !store) return;
-    if (state.settings[PL.autoKey] === false || autoAsked === eventId) return;
-    if (!SK.settings.panelOn(state.settings, MARKET, "event")) return;
-    if (document.visibilityState === "hidden" || Date.now() - hrefSince < AUTO_STEADY) return;
-    if (ON_SH && SH.isBotPage(document)) return botSeen();
-    const blocked = PL.blockedUntil();
-    if (blocked && blocked > Date.now()) return;
-    /* StubHub: fees on (the only filter left) -> the page without them, once */
-    if (ON_SH && shFees() !== false && !SH.listFilters(location).length && state.auth && state.auth.signedIn) {
-      if (openWithoutFees(true)) return;
+  const HOUR = 3600e3;
+
+  /* ---------------- what a scan covers (docs/plans/listing-scans.md) ----
+   * The select next to Scan: the event's own default, Everything, Sectors
+   * with listings, Tribunes with listings, picked sectors; untracked, only
+   * Everything (D20); a page filtered on map sectors alone adds its own
+   * (D32). Scan works the scope out from the page's own layout (no database
+   * call), and when the page is not on those sections it opens them and the
+   * scan starts there (D29: maybePending). */
+  const PENDING_KEY = "seat-tracker:listscan-pending";
+  const PENDING_MS = 2 * 60e3;
+  const NO_LIST_MS = 20e3;
+  let scopePick = ""; // the select's choice, this page load ("": its default)
+  let scopeSelEl = null; // the select, kept while its choices are the same
+  let scopeSelSig = "";
+  let pickOpen = false; // Pick sectors…: the checklist
+  let pickEl = null; // and its box, kept across redraws
+  let pickCodes = new Set();
+  let pageLayout = null; // the page's own layout (SK.layouts.clean), once read
+  let layoutSig = ""; // the event and layout sent with putLayout, this page load
+  let layoutSends = 0;
+  let layoutTries = 0;
+  let hrefSince = Date.now(); // when the address last changed
+
+  const sameIds = (a, b) => {
+    const x = (a || []).map(String).sort();
+    const y = (b || []).map(String).sort();
+    return x.length === y.length && x.every((v, i) => v === y[i]);
+  };
+  /* a read row as SK.listScan.inScope takes it: its section key and name (core/market.js keyOf) */
+  const rowKey = (r) => {
+    const label = String(r.section || r.label || "").trim();
+    return { k: r.sprite ? String(r.sprite) : "name:" + label.toUpperCase(), label };
+  };
+  const fmtN = (n) => Number(n || 0).toLocaleString("en");
+
+  function readPageLayout() {
+    try {
+      return SK.layouts.clean(PL.readLayout());
+    } catch (e) {
+      return null;
     }
-    if (PL.listFilters(location).length) return;
-    const s = store.scan;
-    if (s && s.complete && !s.filtered && Date.now() - s.at < STALE) return;
-    if (!rowCount()) return; // the list is not on the page yet (or the event has none)
-    const id = (autoAsked = eventId);
-    ui.send("vgScanGate", { vgEventId: id, market: MARKET })
-      .then((g) => {
-        if (stopped || id !== eventId) {
-          if (g && g.go) holdEvent(id, null);
-          return;
-        }
-        if (g && Array.isArray(g.list)) takeList(g.list);
-        if (!g || !g.go) return note(gateNote(g));
-        /* a Scan pressed meanwhile takes the gate; otherwise this one starts */
-        if (scanning) scanning.gate = true;
-        else startScan(true, true).then((run) => { if (!run) holdEvent(id, null); });
-      })
-      .catch(() => { /* offline: no scan by itself */ });
   }
 
-  /* why the gate is closed, in one quiet line */
-  function gateNote(g) {
-    if (g && g.why === "recent")
-      return `Not scanned by itself: ${g.by || "a teammate's PC"} stored a scan ${M.agoText(Date.now() - g.at)}.`;
-    if (g && g.why === "held")
-      return `Not scanned by itself: ${g.device === "this PC" ? "this PC" : "another PC"} checked this event in the last hour.`;
-    if (g && g.why === "signed-out") return "Not scanned by itself: sign in to Seat Tracker.";
-    return "Not scanned by itself.";
+  /* T1: every event page load, tracked or not, sends its layout (with the
+   * tracked event's venue, bg/layouts.js); again when it changes, at most 3
+   * times. Read every second for the first minute and a half. */
+  function layoutTick() {
+    if (!eventId || !state || !signedIn() || layoutSends >= 3 || layoutTries > 90) return;
+    layoutTries++;
+    const l = readPageLayout();
+    if (!l) return;
+    pageLayout = l;
+    sendLayout();
+  }
+
+  function sendLayout() {
+    if (!pageLayout || !signedIn() || layoutSends >= 3 || layoutSig === `${eventId}|${pageLayout.sig}`) return;
+    layoutSig = `${eventId}|${pageLayout.sig}`;
+    layoutSends++;
+    ui.send("putLayout", { market: MARKET, eventId, layout: pageLayout, eventKey: trackedKey() }).catch(() => {});
+  }
+
+  /* SK.listScan.resolve's context for an event on this page */
+  function scopeCtx(ev) {
+    const venue = ev && ev.venueId ? ((state && state.venues) || []).find((v) => v.id === ev.venueId) || null : null;
+    return { ev, venue, teamPrices: (state && state.scopePrices) || [], market: MARKET, layout: pageLayout };
+  }
+
+  const ownSetting = (ev) => (ev && ev.listScan) || { scope: "all", codes: [], every: null };
+
+  /* [[value, label]] */
+  function scopeChoices(tracked) {
+    const f = SK.layouts.filterOf(MARKET, location);
+    const out = [];
+    if (tracked) out.push(["event", `Event default: ${SK.listScan.SCOPE_LABELS[ownSetting(tracked).scope] || "Everything"}`]);
+    out.push(["all", "Everything"]);
+    if (tracked)
+      out.push(["listed", "Sectors with listings"], ["stands", "Tribunes with listings"],
+        ["picked", pickCodes.size ? `Picked sectors (${pickCodes.size})` : "Pick sectors…"]);
+    if (f.ids.length && !f.other) out.push(["page", `This page's ${U.plural(f.ids.length, "section")}`]);
+    return out;
+  }
+
+  function scopeValue(tracked) {
+    const ch = scopeChoices(tracked).map((c) => c[0]);
+    if (scopePick && ch.includes(scopePick)) return scopePick;
+    if (ch.includes("page")) return "page";
+    return tracked ? "event" : "all";
+  }
+
+  const settingFor = (choice, ev) =>
+    choice === "event" ? ownSetting(ev) : choice === "picked" ? { scope: "picked", codes: [...pickCodes] } : { scope: choice };
+
+  /* the select, kept across redraws while its choices are the same (an
+   * open list is not closed under the mouse) */
+  function scopeSelect(tracked) {
+    const ch = scopeChoices(tracked);
+    const value = scopeValue(tracked);
+    const sig = JSON.stringify([ch, value, !!scanning, !!tracked]);
+    if (scopeSelEl && sig === scopeSelSig) return scopeSelEl;
+    scopeSelSig = sig;
+    const sel = ui.el("select", "dr-scope");
+    for (const [v, label] of ch) {
+      const o = ui.el("option", null, label);
+      o.value = v;
+      o.selected = v === value;
+      sel.append(o);
+    }
+    sel.disabled = !!scanning || ch.length < 2;
+    sel.title = tracked
+      ? "What Scan covers: every listing, or only some sectors (the page opens on them first)"
+      : "Scopes need the event in Seat Tracker: this scan covers every listing";
+    sel.addEventListener("change", () => {
+      scopePick = sel.value;
+      pickOpen = sel.value === "picked";
+      pickEl = null;
+      if (pickOpen) {
+        const ev = signedIn() ? trackedEvent() : null;
+        if (!pickCodes.size && ev) seedPicks(ev);
+        if (!view.open) { view.open = true; saveView(); }
+      }
+      render();
+    });
+    return (scopeSelEl = sel);
+  }
+
+  /* the checklist starts from the event's own picks, else the sectors the team lists in */
+  function seedPicks(ev) {
+    const own = ownSetting(ev);
+    const codes = own.scope === "picked" && own.codes.length ? own.codes
+      : SK.listScan.listedSectors(ev, (state && state.scopePrices) || [], MARKET).codes;
+    pickCodes = new Set(codes);
+  }
+
+  /* Pick sectors… (D7): the event's sectors, by stand when its venue has them */
+  function pickBox(tracked) {
+    const box = ui.el("div", "dr-pick dr-scope-pick");
+    if (!tracked.sectors.length) {
+      box.append(ui.el("span", null, "This event has no sectors yet, so none can be picked: scan Everything."),
+        ui.button("Close", "ghost", () => { pickOpen = false; scopePick = ""; pickEl = null; render(); }));
+      return box;
+    }
+    box.append(ui.el("div", "dr-pick-head", "The sectors to scan: the page opens on their sections"));
+    const count = ui.el("span", "m");
+    const said = () => {
+      count.textContent = pickCodes.size ? `${U.plural(pickCodes.size, "sector")}: ${SK.names.codesText([...pickCodes])}` : "none picked";
+      scopeSelEl = null;
+    };
+    /* the checklist is ui/components.js's, shared with the popup */
+    const list = ui.sectorChecklist({
+      sectors: tracked.sectors, stands: SK.listScan.standsOf(tracked, scopeCtx(tracked).venue),
+      picked: pickCodes, cls: "dr-pick-list", onChange: said,
+    });
+    said();
+    const foot = ui.el("div", "dr-pick-foot");
+    foot.append(count,
+      ui.button("Scan these", "primary", () => {
+        if (!pickCodes.size) return note("Pick at least one sector.", true);
+        scopePick = "picked";
+        scopeSelEl = null;
+        scanPressed();
+      }),
+      ui.button("Use for automatic scans", "", () => {
+        if (!pickCodes.size) return note("Pick at least one sector.", true);
+        setListScan(tracked, { scope: "picked", codes: [...pickCodes] });
+      }, "This event's scheduled scans cover these sectors from now"),
+      ui.button("Close", "ghost", () => { pickOpen = false; pickEl = null; render(); }));
+    box.append(list, foot);
+    return box;
+  }
+
+  /* D32: a page filtered on map sectors alone is a scan of picked sectors:
+   * the IDs from the address, the codes from their names */
+  function pageScope(tracked, ids) {
+    const codes = [];
+    const seen = new Set();
+    const add = (c) => {
+      const k = U.normKey(c);
+      if (k && !seen.has(k)) { seen.add(k); codes.push(String(c)); }
+    };
+    for (const id of ids) {
+      const name = pageLayout ? SK.layouts.nameOf(pageLayout, id) : "";
+      const got = name && tracked ? SK.layouts.codesOfName(tracked, name, MARKET) : null;
+      if (got && got.length) got.forEach(add);
+      else add(name ? SK.layouts.shortOf(name) : id);
+    }
+    return { kind: "picked", codes, ids: ids.map(String) };
+  }
+
+  /* Scan: the scope picked next to it, on the page that scope needs (D29) */
+  function scanPressed() {
+    if (scanning) return;
+    const tracked = signedIn() ? trackedEvent() : null;
+    const f = SK.layouts.filterOf(MARKET, location);
+    const feesOn = ON_SH && shFees() !== false;
+    /* other filters on: what the page shows, not stored (D20) */
+    if (f.other) return startScan({});
+    const choice = scopeValue(tracked);
+    if (choice === "page") {
+      const scope = pageScope(tracked, f.ids);
+      if (feesOn) return openFor({ scope, filtered: true, ids: f.ids });
+      return startScan({ scope, filtered: true });
+    }
+    let scope = null;
+    let ids = [];
+    let problem = "";
+    if (choice !== "all" && tracked) {
+      if (choice === "picked" && !pickCodes.size) {
+        pickOpen = true;
+        seedPicks(tracked);
+        return render();
+      }
+      const r = SK.listScan.resolve(Object.assign(scopeCtx(tracked), { setting: settingFor(choice, tracked) }));
+      if (r.why) return note(`Nothing to scan: ${SK.listScan.WHY[r.why] || r.why}.`, true);
+      scope = SK.listScan.scopeRecord(r);
+      ids = scope && r.filter ? r.ids : [];
+      problem = scope && !r.filter ? r.problem : "";
+    }
+    if (sameIds(f.ids, ids) && !feesOn) return startScan({ scope, filtered: ids.length > 0, problem });
+    openFor({ scope, filtered: ids.length > 0, problem, ids });
+  }
+
+  /* the page again on these sections (none: the whole list, without
+   * StubHub's fees); the scan starts there by itself (maybePending) */
+  function openFor(p) {
+    const ids = (p.ids || []).map(String);
+    const url = SK.layouts.filterUrl(MARKET, eventId, ids);
+    if (!url) return note("This page's event number is not one Seat Tracker knows.", true);
+    ss.set(PENDING_KEY, { eventId, market: MARKET, scope: p.scope || null, filtered: !!p.filtered, problem: p.problem || "", ids, at: Date.now() });
+    note(ids.length ? `Opening the page on ${U.plural(ids.length, "section")}: the scan starts there…` : "Opening the whole list: the scan starts there…");
+    location.assign(url);
+  }
+
+  /* D29: after the reload a Scan asked for, the scan starts by itself: the
+   * same event, the address on the sections asked, under 2 minutes old. A
+   * filtered page with no list after 20 s opens the whole list instead,
+   * keeping the scope (T10). */
+  function maybePending() {
+    if (stopped || scanning || job || !state || !eventId || !store) return;
+    const p = ss.get(PENDING_KEY);
+    if (!p) return;
+    const drop = () => {
+      try { sessionStorage.removeItem(PENDING_KEY); } catch (e) { /* blocked */ }
+    };
+    if (p.eventId !== eventId || p.market !== MARKET || Date.now() - p.at > PENDING_MS) return drop();
+    const f = SK.layouts.filterOf(MARKET, location);
+    if (f.other || !sameIds(f.ids, p.ids)) return drop();
+    if (ON_SH && shFees() !== false) return;
+    if (PL.botPage()) { drop(); botSeen(); return; }
+    if (!rowCount() && !PL.saysNone()) {
+      if (p.filtered && Date.now() - hrefSince > NO_LIST_MS) {
+        ss.set(PENDING_KEY, Object.assign({}, p, { filtered: false, problem: "no-list", ids: [], at: Date.now() }));
+        note("The filtered page showed no list: opening the whole list instead…", true);
+        location.assign(SK.layouts.filterUrl(MARKET, eventId, []));
+      }
+      return;
+    }
+    drop();
+    startScan({ scope: p.scope, filtered: p.filtered, problem: p.problem });
+  }
+
+  /* the Listings tab's line on a scoped scan: "Scope: … · filtered · 37
+   * listings", "· loaded all 1,204, kept 37" */
+  function scopeLine() {
+    const sc = store && store.scan;
+    if (!sc || !sc.scope) return null;
+    const how = sc.how || {};
+    const why = how.problem ? ` (${SK.listScan.NO_FILTER[how.problem] || how.problem})` : "";
+    const text = how.filtered ? `filtered · ${U.plural(sc.listings, "listing")}` : `loaded all ${fmtN(how.loaded)}, kept ${fmtN(how.kept)}${why}`;
+    return ui.el("p", "m dr-scope-line", `Scope: ${SK.listScan.scopeText(sc.scope)} · ${text}`);
+  }
+
+  /* ---------------- scheduled scans (docs/plans/listing-scans.md 5.4) ---
+   * The service worker opens an event's page in a background tab
+   * (bg/listscan.js); the drawer there asks whether it is that tab
+   * (listScanJob). Then: the list (or the page saying it has none), or the
+   * robot check; the page's layout sent, and when it is not the one the
+   * job was worked out on, the scope again and one reload on its sections
+   * (T8); then the list loads one listScanStep at a time as the worker
+   * paces it (T12; on StubHub with the scroll events, T11), is read, kept to
+   * the scope, stored as a scheduled scan, and listScanDone says how it
+   * went. The only scan that starts without a click, besides a Scan's own
+   * reload (D29). */
+  let job = null;
+  const JOB_LIST_MS = 60e3;
+
+  const jobEvent = (j) =>
+    (state && state.events && state.events.find((e) => e.key === j.eventKey)) || (signedIn() ? trackedEvent() : null);
+
+  async function jobBoot() {
+    let j = null;
+    try {
+      j = await ui.send("listScanJob", {});
+    } catch (e) {
+      return;
+    }
+    if (!j || !j.jobId || j.market !== MARKET || String(j.eventId) !== eventId || stopped) return;
+    job = j;
+    try {
+      await runJob(j);
+    } catch (e) {
+      if (job === j) await jobReport(j, { ok: false, why: String(e.message || e) });
+    }
+  }
+
+  function jobReport(j, r) {
+    if (job === j) job = null;
+    return ui.send("listScanDone", Object.assign({ jobId: j.jobId }, r)).catch(() => {});
+  }
+
+  async function runJob(j) {
+    await waitFor(() => rowCount() > 0 || PL.saysNone() || PL.botPage(), JOB_LIST_MS);
+    if (PL.botPage()) {
+      botSeen();
+      return jobReport(j, { ok: false, bot: true, why: `${PL_NAME} showed its robot check` });
+    }
+    let scope = j.scope && j.scope.codes ? { kind: j.scope.kind, codes: j.scope.codes.slice(), ids: (j.scope.ids || []).map(String) } : null;
+    let filtered = !!j.filtered;
+    let problem = j.problem || "";
+    /* the page's layout: sent; not the job's -> the scope again, one reload */
+    const l = readPageLayout();
+    if (l) {
+      pageLayout = l;
+      sendLayout();
+    }
+    if (scope && l && !j.reloads && l.layoutId !== j.layoutId) {
+      const ev = jobEvent(j);
+      const r = ev ? SK.listScan.resolve(Object.assign(scopeCtx(ev), { setting: ownSetting(ev) })) : null;
+      if (r && !r.why && r.codes) {
+        const ids = r.filter ? r.ids : [];
+        if (!sameIds(ids, SK.layouts.filterOf(MARKET, location).ids)) {
+          const url = SK.layouts.filterUrl(MARKET, eventId, ids);
+          const ok = await ui.send("listScanJob", { jobId: j.jobId, reload: { url, ids, filtered: !!r.filter, problem: r.problem } }).catch(() => null);
+          if (ok && ok.ok) {
+            job = null;
+            location.assign(url);
+            return;
+          }
+        } else {
+          scope = SK.listScan.scopeRecord(r);
+          filtered = !!r.filter;
+          problem = r.filter ? "" : r.problem;
+        }
+      }
+    }
+    /* T10: a page with no list is a failed scan; filtered, the next loads everything */
+    if (!rowCount() && !PL.saysNone())
+      return jobReport(j, { ok: false, noList: filtered, filtered, why: filtered ? "the filtered page showed no list" : "the page showed no list" });
+    await startScan({ scope, filtered, problem, job: j });
+  }
+
+  /* the list, loaded as the worker's steps come -> true when every listing
+   * was loaded */
+  function pacedLoad(run) {
+    return new Promise((resolve) => {
+      run.settle = resolve;
+      run.noButton = 0;
+      ui.send("listScanJob", { jobId: run.job.jobId, ready: true }).then(
+        (r) => { if (!r || !r.ok) endPaced(run, false, "the scan's job was gone"); },
+        () => endPaced(run, false, "the service worker did not answer"),
+      );
+    });
+  }
+
+  function endPaced(run, complete, why) {
+    if (why && !run.why) run.why = why;
+    const f = run.settle;
+    run.settle = null;
+    if (f) f(!!complete);
+  }
+
+  /* is the list loaded to its end? viagogo: "Show more" gone, and the
+   * footer says so (no footer: gone for two steps in a row) */
+  function listWhole(run) {
+    if (ON_SH) return !!(SH.listFooter(sh.pages) || {}).covered;
+    if (VG.showMoreButton(document)) {
+      run.noButton = 0;
+      return false;
+    }
+    const f = VG.listFooter(document);
+    if (f && f.total !== null && f.total !== undefined) return f.shown >= f.total;
+    run.noButton = (run.noButton || 0) + 1;
+    return run.noButton >= 2;
+  }
+
+  /* one listScanStep: { jobId, act, marker, end } -> { rows, done } */
+  function jobStep(msg) {
+    const run = scanning;
+    if (!run || !run.job || run.job.jobId !== msg.jobId || !run.settle) return { rows: rowCount(), done: true };
+    if (run.stop) {
+      endPaced(run, false, "stopped");
+      return { rows: rowCount(), done: true };
+    }
+    if (PL.botPage()) {
+      run.bot = true;
+      botSeen();
+      endPaced(run, false, `${PL_NAME} showed its robot check`);
+      return { rows: rowCount(), done: true };
+    }
+    if (listWhole(run)) {
+      endPaced(run, true);
+      return { rows: rowCount(), done: true };
+    }
+    if (msg.end) {
+      endPaced(run, false, `${PL_NAME} stopped loading more`);
+      return { rows: rowCount(), done: true };
+    }
+    if (msg.act) {
+      if (ON_SH) shScrollEnd(!!msg.marker);
+      else {
+        const b = VG.showMoreButton(document);
+        if (b) b.click();
+      }
+      run.pages++;
+    }
+    run.rows = rowCount();
+    render();
+    return { rows: run.rows, done: false };
+  }
+
+  try {
+    chrome.runtime.onMessage.addListener((msg, sender, reply) => {
+      if (!msg || msg.type !== "listScanStep") return false;
+      reply(jobStep(msg));
+      return false;
+    });
+  } catch (e) {
+    /* extension context gone, or a page without the runtime */
+  }
+
+  /* the scheduled scan is over: stored, or why not, to the worker */
+  async function jobFinish(run) {
+    const j = run.job;
+    const sc = store && store.scan;
+    const base = { listings: sc ? sc.listings : 0, kept: run.kept, loaded: run.loaded, filtered: run.filtered };
+    if (run.bot) return jobReport(j, Object.assign(base, { ok: false, bot: true, why: `${PL_NAME} showed its robot check` }));
+    if (!sc || !sc.complete) return jobReport(j, Object.assign(base, { ok: false, why: run.why || "the list did not load to the end" }));
+    if (sc.filtered) return jobReport(j, Object.assign(base, { ok: false, why: `${PL_NAME}'s filters were on` }));
+    if (!sc.listings && !sc.none)
+      return jobReport(j, Object.assign(base, { ok: false, noList: run.filtered, why: run.filtered ? "the filtered page showed no list" : "no listing was read" }));
+    const said = await storeScan(true, j.eventKey);
+    return jobReport(j, Object.assign(base, {
+      ok: true, stored: !!(said && said.stored), reason: said && !said.stored ? said.reason || said.text || "" : "",
+    }));
   }
 
   /* the platform's filters in the address when the scan started or now,
-   * each key once (StubHub: its fees switch on, then or now, is one) */
+   * each key once (StubHub: its fees switch on, then or now, is one), other
+   * than the sections of a scan filtered on its scope (D29, D32), as long
+   * as they stayed the same */
   function filtersOn(run) {
     const seen = new Set();
     const fees = ON_SH && run.fees !== false ? [{ key: "fees", value: "on" }] : [];
-    return PL.listFilters(run.search)
+    const own = run.scope && run.filtered ? (ON_SH ? ["sid"] : ["sections", "ticketClasses"]) : [];
+    const out = PL.listFilters(run.search)
       .concat(PL.listFilters(location), fees)
-      .filter((f) => !seen.has(f.key) && seen.add(f.key));
+      .filter((f) => !own.includes(f.key) && !seen.has(f.key) && seen.add(f.key));
+    if (own.length && !sameIds(SK.layouts.filterOf(MARKET, location).ids, run.ids)) out.push({ key: own[0], value: "changed" });
+    return out;
   }
 
   function stopScan() {
     if (!scanning) return;
     scanning.stop = true;
+    if (scanning.settle) endPaced(scanning, false, "stopped");
     render();
   }
 
@@ -504,7 +986,6 @@
 
   function clearEvent() {
     if (scanning) return;
-    saveAsk = null;
     store = M.emptyStore(eventId, MARKET);
     save();
     expanded.clear();
@@ -582,6 +1063,130 @@
   let featuresEl = null; // and its box, kept while nothing in it changed
   let featuresSig = "";
   let addressFilled = ""; // the event id whose link address was filled, this page load
+
+  /* ---------------- Automatic scans (docs/plans/listing-scans.md D16) --
+   * The event's scheduled scans, from the bar: what they cover and how
+   * often (setEventListScan), and on each of its pages when they ran and
+   * run next (listScanStatus: asked when the box opens, then at most once a
+   * minute while it is open). Kept while nothing in it changed, so an open
+   * select is not closed under the mouse. */
+  let autoOpen = false;
+  let autoEl = null;
+  let autoSig = "";
+  let lsStatus = null;
+  let lsAsked = 0;
+  let lsKey = "";
+  let lsBusy = false;
+
+  async function loadStatus(tracked, force) {
+    if (!tracked || (!force && lsKey === tracked.key && Date.now() - lsAsked < 60e3)) return;
+    lsKey = tracked.key;
+    lsAsked = Date.now();
+    try {
+      lsStatus = await ui.send("listScanStatus", { eventKey: tracked.key });
+    } catch (e) {
+      lsStatus = { problem: String(e.message || e) };
+    }
+    render();
+  }
+
+  async function setListScan(tracked, change) {
+    if (lsBusy || !tracked) return;
+    lsBusy = true;
+    render();
+    try {
+      const s = await ui.send("setEventListScan", { key: tracked.key, change });
+      const what = `${SK.listScan.SCOPE_LABELS[s.scope] || s.scope}${s.scope === "picked" ? ` (${U.plural(s.codes.length, "sector")})` : ""}`;
+      note(`Automatic scans of this event: ${what}, ${s.every === null ? "at the team's interval" : SK.listScan.everyText(s.every)}.`);
+      if (change.scope === "picked") {
+        pickOpen = false;
+        pickEl = null;
+      }
+      lsAsked = 0;
+      await refresh();
+    } catch (e) {
+      note(e.message, true);
+    }
+    lsBusy = false;
+    render();
+  }
+
+  const cap1 = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+
+  /* one page's line: "viagogo: last Wed 10 Dec, 13:05 · next about …" */
+  function autoStateText(x, here) {
+    const mk = M.marketLabel(x.market);
+    const parts = [];
+    if (x.lastAt) parts.push(`last stored ${when(x.lastAt)}`);
+    if (x.state === "off") parts.push("off");
+    else if (x.state === "first")
+      parts.push(x.market === MARKET ? "Scan it once by hand to start automatic scans" : `scan its ${mk} page once by hand to start automatic scans`);
+    else if (x.state === "due") parts.push(here ? "due now" : "due now, on a PC that runs them");
+    else if (x.nextAt) parts.push(`next about ${when(x.nextAt)}`);
+    const l = x.last;
+    if (l && l.result === "failed") parts.push(`this PC's last try failed: ${l.why || "no reason given"}`);
+    else if (l && l.result === "skipped") parts.push(`skipped: ${SK.listScan.WHY[l.why] || l.why || "nothing in scope"}`);
+    return `${mk}: ${parts.join(" · ")}`;
+  }
+
+  function autoBox(tracked) {
+    loadStatus(tracked, false);
+    const own = ownSetting(tracked);
+    const sig = JSON.stringify([tracked.key, own, tracked.listScanEvery, lsStatus, lsBusy, pickCodes.size]);
+    if (autoEl && sig === autoSig) return autoEl;
+    autoSig = sig;
+    const box = ui.el("div", "dr-auto");
+    const head = ui.el("div", "dr-auto-head");
+    head.append(ui.el("b", null, "Automatic scans"),
+      ui.el("span", "m", tracked.listScanEvery
+        ? `${SK.listScan.SCOPE_LABELS[own.scope] || "Everything"} · ${SK.listScan.everyText(tracked.listScanEvery, own.every === null)}`
+        : "off for this event"));
+    const scope = ui.el("select", "dr-auto-scope");
+    for (const k of SK.listScan.SCOPES) {
+      const o = ui.el("option", null, k === "picked" ? (own.scope === "picked" ? `Picked sectors (${own.codes.length})` : "Picked sectors…") : SK.listScan.SCOPE_LABELS[k]);
+      o.value = k;
+      o.selected = own.scope === k;
+      scope.append(o);
+    }
+    scope.disabled = lsBusy;
+    scope.title = "What each scheduled scan of this event covers";
+    scope.addEventListener("change", () => {
+      if (scope.value !== "picked") return setListScan(tracked, { scope: scope.value });
+      /* the sectors first: the checklist, then Use for automatic scans */
+      scopePick = "picked";
+      if (!pickCodes.size) seedPicks(tracked);
+      pickOpen = true;
+      pickEl = null;
+      scopeSelEl = null;
+      autoEl = null;
+      render();
+    });
+    const every = ui.el("select", "dr-auto-every");
+    const opts = [["", "Team's interval"]].concat(SK.listScan.EVERY_CHOICES.map((m) => [String(m), m ? cap1(SK.listScan.everyText(m)) : "Off"]));
+    for (const [v, label] of opts) {
+      const o = ui.el("option", null, label);
+      o.value = v;
+      o.selected = v === (own.every === null ? "" : String(own.every));
+      every.append(o);
+    }
+    every.disabled = lsBusy;
+    every.title = "How often this event is scanned: off, or every 1 to 24 hours";
+    every.addEventListener("change", () => setListScan(tracked, { every: every.value === "" ? null : Number(every.value) }));
+    head.append(scope, every);
+    box.append(head);
+    const st = lsStatus && !lsStatus.problem ? lsStatus : null;
+    const ev = st && st.event && st.event.key === tracked.key ? st.event : null;
+    if (lsStatus && lsStatus.problem) box.append(ui.el("div", "dr-auto-state err", lsStatus.problem));
+    else if (!ev) box.append(ui.el("div", "dr-auto-state m", "Reading the schedule…"));
+    else {
+      if (!ev.markets.length) box.append(ui.el("div", "dr-auto-state m", "No viagogo or StubHub page is linked to this event."));
+      for (const x of ev.markets)
+        box.append(ui.el("div", "dr-auto-state" + (x.state === "first" ? " warn" : ""), autoStateText(x, !!(st.here && st.here[x.market]))));
+      if (st.here && !st.here[MARKET])
+        box.append(ui.el("div", "dr-auto-state m", `This PC doesn't run scheduled ${PL_NAME} scans (popup → Settings): other PCs of the team do.`));
+    }
+    return (autoEl = box);
+  }
 
   /* A page that belongs to no event: Create event from this page, or Add
    * to the event the guess finds. */
@@ -1640,11 +2245,10 @@
 
   /* ---------------- the team's stored scans --------------------------- *
    * Stored scans are the team's (Supabase vg_scans, docs/plans/team-scans.md),
-   * listed here with who stored each: by itself at most once an hour per
-   * event (afterScan → autoStore), or by hand (Save scan). Each carries a
-   * small summary with what changed since the stored scan of its kind before
-   * it; a scan that adds almost nothing is not stored by itself, and asks
-   * twice by hand. Only the newest can be deleted (an undo). After 7 days a
+   * listed here with who stored each: every complete scan by hand (afterScan
+   * → storeScan), and the scheduled ones (docs/plans/listing-scans.md). Each
+   * carries a small summary with what changed since the stored scan of its
+   * kind before it, and its scope. Any can be deleted (D36). After 7 days a
    * day's scans become one daily record (in the app).
    * Supabase lists them without their listings; this PC keeps, in
    * chrome.storage under a "cache:" key (no other page redraws for it), the
@@ -1661,8 +2265,6 @@
   const diffOpen = new Set(); // sections opened in the Changes tab
   const rowsAsked = new Set(); // stored scans whose listings were asked of Supabase (by dbId)
   let rowsProblem = "";
-  /* Save scan by hand, asking: { step: 'warn' | 'sure' | 'choose', snap, latest, prev, w } */
-  let saveAsk = null;
 
   const savedKey = () => SAVED_PREFIX + eventId;
   const isSaved = () => !!(store && store.scan) && saved.some((x) => x.at === store.scan.at);
@@ -1671,7 +2273,7 @@
     const ev = signedIn() ? trackedEvent() : null;
     return ev ? ev.key : null;
   };
-  const clock = (ts) => new Date(ts).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  const clock = (ts) => SK.util.fmtClock(ts);
   const timeOf = (v) => (typeof v === "number" ? v : Date.parse(v) || 0);
 
   /* what this PC writes down: the list, with the listings of the newest few */
@@ -1787,157 +2389,66 @@
     return same.length ? rowsOf(same[same.length - 1]) : null;
   }
 
-  /* save_vg_scan's answer, taken in -> { text, isError } for the note */
+  /* save_vg_scan's answer, taken in -> { text, isError, stored, reason } for the note */
   async function takeAnswer(r, scan) {
     const a = (r && r.answer) || {};
     if (a.stored) {
       if (diffPick) diffPick = diffPick.map((p) => (p === "now" ? scan.id : p));
       await takeList(r.list, [Object.assign({}, scan, { dbId: String(a.id) })]);
-      return { text: a.replaced ? "Stored for the team, in place of the latest." : "Stored for the team." };
+      lsAsked = 0;
+      /* D35: the first scan by hand of a page enrols it */
+      const ev = signedIn() ? trackedEvent() : null;
+      return { text: a.enrolled && ev && ev.listScanEvery > 0 ? "Stored for the team. Automatic scans start from now." : "Stored for the team.", stored: true };
     }
     if (Array.isArray(r && r.list)) await takeList(r.list);
     const by = a.by || "another PC";
-    if (a.reason === "recent") return { text: `Not stored: ${by} stored one at ${clock(timeOf(a.at))}.` };
+    const reason = a.reason || "unknown";
+    if (a.reason === "recent") return { text: `Not stored: ${by} stored one at ${clock(timeOf(a.at))}.`, reason };
     if (a.reason === "stale" || a.reason === "older")
-      return { text: `A newer scan was stored meanwhile (${when(timeOf(a.at))}, ${by}). Scan again to store a newer one.`, isError: true };
-    if (a.reason === "duplicate") return { text: "Already stored." };
-    if (a.reason === "signed-out") return { text: "Not stored: sign in to Seat Tracker.", isError: true };
-    return { text: "Not stored: Supabase gave no answer it knows.", isError: true };
+      return { text: `A newer scan was stored meanwhile (${when(timeOf(a.at))}, ${by}). Scan again to store a newer one.`, isError: true, reason };
+    if (a.reason === "duplicate") return { text: "Already stored.", reason };
+    if (a.reason === "signed-out") return { text: "Not stored: sign in to Seat Tracker.", isError: true, reason };
+    return { text: "Not stored: Supabase gave no answer it knows.", isError: true, reason };
   }
 
-  /* A complete scan the gate let through: stored for the team unless it adds
-   * almost nothing next to the latest stored scan of its kind; then this PC
-   * holds the event until an hour after the scan, so nobody rescans it this
-   * hour. -> { text, isError } for the scan's note */
-  async function autoStore() {
+  /* the scan on screen, as stored: StubHub's section figures go with a scoped one (D33) */
+  const snapInfo = () =>
+    Object.assign({}, info, store && store.scan && store.scan.sectionStats ? { sectionStats: store.scan.sectionStats } : {});
+
+  /* The complete scan on screen, stored for the team with what changed
+   * since the stored scan of its kind before it. auto: a scheduled scan
+   * (D23: it always restarts the event's timer); eventKey: its event.
+   * -> { text, isError, stored, reason } for the note */
+  async function storeScan(auto, eventKey) {
     const id = eventId;
-    const snap = M.snapshotOf(store, info, Date.now());
+    const snap = M.snapshotOf(store, snapInfo(), Date.now());
     try {
       await refreshList(id);
       const prev = await baseOf(snap, null);
-      if (id !== eventId) { holdEvent(id, null); return null; }
-      const w = M.worthSaving(prev, snap, Date.now());
-      if (!w.worth) {
-        await holdEvent(id, snap.at + HOUR);
-        const ago = M.agoText(Date.now() - prev.at);
-        return { text: w.changed ? `Not stored: almost nothing changed (${U.plural(w.changed, "listing")}) since the scan stored ${ago}.`
-          : `Not stored: nothing changed since the scan stored ${ago}.` };
-      }
+      if (id !== eventId) return null;
       const scan = withScore(Object.assign({}, snap, { summary: M.scanSummary(snap, prev) }));
-      const r = await ui.send("saveVgScan", { scan, eventKey: trackedKey(), auto: true, mapNames: PL.readSections() });
-      holdEvent(id, null);
+      const r = await ui.send("saveVgScan", { scan, eventKey: eventKey || trackedKey(), auto: !!auto, mapNames: PL.readSections() });
       return id === eventId ? takeAnswer(r, scan) : null;
     } catch (e) {
-      holdEvent(id, null);
-      return { text: `Not stored: ${String(e.message || e).replace(/\.+$/, "")}.`, isError: true };
+      return { text: `Not stored: ${String(e.message || e).replace(/\.+$/, "")}.`, isError: true, reason: "error" };
     }
   }
 
-  /* Save scan by hand: why it can't be pressed now, or "" */
-  function cannotSave() {
-    const sc = store && store.scan;
-    if (!signedIn()) return "Sign in to Seat Tracker to store scans for the team";
-    if (scanning) return "A scan is running";
-    if (!sc) return "Scan first";
-    if (!sc.complete) return "Only a complete scan is stored: scan again, to the end";
-    if (sc.filtered) return ON_SH ? "StubHub filters or its fees were on: clear them (prices without fees) and scan again" : "viagogo filters were on: clear them and scan again";
-    if (!sc.listings) return "Nothing in this scan to store";
-    if (isSaved()) return "This scan is stored for the team";
-    if (saveAsk) return "Answer the question below first";
-    return "";
-  }
-
-  /* Save scan: checked against the latest stored scan of its kind first;
-   * almost the same asks twice; with a scan stored, replace it or add this
-   * one (saveAsk, drawn under the buttons) */
-  async function saveScan() {
-    if (cannotSave()) return;
-    const id = eventId;
-    const snap = M.snapshotOf(store, info, Date.now());
-    note("Checking against the stored scans…");
-    try {
-      await refreshList(id);
-      const prev = await baseOf(snap, null);
-      if (id !== eventId) return;
-      const stored = saved.filter((x) => x.dbId);
-      const latest = stored.length ? stored[stored.length - 1] : null;
-      const w = M.worthSaving(prev, snap, Date.now());
-      const step = !w.worth ? "warn" : latest ? "choose" : "";
-      if (!step) return storeByHand(snap, prev, null);
-      saveAsk = { step, snap, latest, prev, w };
-      notice = null;
-      lastBodySig = null;
-      render();
-    } catch (e) {
-      note(`Not stored: ${String(e.message || e).replace(/\.+$/, "")}.`, true);
-    }
-  }
-
-  async function answerAsk(choice) {
-    const a = saveAsk;
-    if (!a) return;
-    if (choice === "cancel") {
-      saveAsk = null;
-      note("Not stored.");
-      return;
-    }
-    if (a.step === "warn") a.step = "sure";
-    else if (a.step === "sure" && a.latest) a.step = "choose";
-    else {
-      saveAsk = null;
-      render();
-      try {
-        if (choice === "replace") return await storeByHand(a.snap, await baseOf(a.snap, a.latest.dbId), a.latest.dbId);
-        return await storeByHand(a.snap, a.prev, null);
-      } catch (e) {
-        return note(`Not stored: ${String(e.message || e).replace(/\.+$/, "")}.`, true);
-      }
-    }
-    lastBodySig = null;
-    render();
-  }
-
-  async function storeByHand(snap, base, replaceId) {
-    const id = eventId;
-    const scan = withScore(Object.assign({}, snap, { summary: M.scanSummary(snap, base) }));
-    note("Storing…");
-    try {
-      const r = await ui.send("saveVgScan", { scan, eventKey: trackedKey(), replaceId: replaceId || null, mapNames: PL.readSections() });
-      if (id !== eventId) return;
-      const said = await takeAnswer(r, scan);
-      note(said.text, said.isError);
-    } catch (e) {
-      note(`Not stored: ${String(e.message || e).replace(/\.+$/, "")}.`, true);
-    }
-  }
-
-  /* the ask panel, under the buttons */
-  function askPanel() {
-    const a = saveAsk;
-    const box = ui.el("div", "dr-ask" + (a.step === "choose" ? "" : " warn"));
-    const by = (x) => `${when(x.at)}, ${x.by || "a PC"}`;
-    if (a.step === "warn")
-      box.append(ui.el("span", null, `Almost nothing changed since the scan stored ${M.agoText(Date.now() - a.prev.at)}: ${a.w.changed ? U.plural(a.w.changed, "listing") + " changed" : "nothing changed"}. Store it anyway?`),
-        ui.button("Store anyway", "", () => answerAsk("go")));
-    else if (a.step === "sure")
-      box.append(ui.el("span", null, "Sure? It adds almost nothing."), ui.button("Yes, store it", "", () => answerAsk("go")));
-    else
-      box.append(ui.el("span", null, `Replace the latest stored scan (${by(a.latest)}) or add this one as a new scan?`),
-        ui.button("Replace latest", "", () => answerAsk("replace")), ui.button("Add as new", "", () => answerAsk("add")));
-    box.append(ui.button("Cancel", "ghost", () => answerAsk("cancel")));
-    return box;
-  }
-
-  /* × on the newest stored scan: deleted for the whole team */
+  /* × on a stored scan (D36): deleted for the whole team; the scan after it
+   * has its changes worked out again, against the one before (the service
+   * worker does both in one step) */
   async function deleteSaved(id) {
     const x = saved.find((y) => y.id === id);
     if (!x || !x.dbId) return;
-    if (!confirm(`Delete the newest stored scan (${when(x.at)}, ${x.by || "a PC"}) for the whole team?`)) return;
+    const stored = saved.filter((y) => y.dbId);
+    const last = stored[stored.length - 1] === x;
+    if (!confirm(`Delete the stored scan of ${when(x.at)} (${x.by || "a PC"}) for the whole team?${last ? "" : " The next scan's changes are worked out again, against the scan before this one."}`)) return;
+    note("Deleting…");
     try {
       const r = await ui.send("deleteVgScan", { id: x.dbId, vgEventId: eventId, market: MARKET });
       const a = (r && r.answer) || {};
       if (a.deleted) note("Deleted for the whole team.");
-      else if (a.reason === "not_newest") note("A newer scan was stored meanwhile.", true);
+      else if (a.reason === "changed" || a.reason === "not_newest") note("The stored scans changed meanwhile: look again and retry.", true);
       else note("Already gone.");
       if (r && Array.isArray(r.list)) await takeList(r.list);
     } catch (e) {
@@ -1970,7 +2481,7 @@
   /* ---------------- the Changes tab ---------------------------------- */
 
   const money = (n, cur) => P.formatMoney(n, cur || "USD");
-  const when = (ts) => new Date(ts).toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  const when = (ts) => new Date(ts).toLocaleString(undefined, Object.assign({ weekday: "short", day: "numeric", month: "short" }, SK.util.CLOCK));
   /* a saved scan listed by Supabase comes without its rows: its count is the one saved with it */
   const forSaleOf = (x) => (Array.isArray(x.rows) ? x.rows.filter((r) => !r.sold && r.price > 0).length : Number(x.listings) || 0);
   const scanText = (x) => `${when(x.at)} · ${U.plural(forSaleOf(x), "listing")} · ${x.signedIn ? "signed in" : "signed out"}${ON_SH ? " (StubHub)" : ""}${x.complete ? "" : " · partly read"}${x.by ? ` · ${x.by}` : ""}`;
@@ -2065,13 +2576,14 @@
     const tbody = ui.el("tbody");
     const cur = (d.to.rows.find((r) => r.currency) || d.from.rows.find((r) => r.currency) || {}).currency || "USD";
     const count = (n, cls) => ui.el("td", "n" + (n ? " " + cls : ""), n ? String(n) : "—");
+    const shown = shownNames(sections.map((s) => s.label || s.key));
     for (const s of sections) {
       const list = d.changes.filter((c) => c.k === s.key && test(c));
       const open = diffOpen.has(s.key);
       const tr = ui.el("tr", "sec" + (open ? " open" : "") + (s.status ? " st-" + s.status : ""));
       tr.tabIndex = 0;
       const first = ui.el("td");
-      first.append(ui.el("b", null, s.label || s.key));
+      first.append(secName(s.label || s.key, shown));
       if (s.status === "new") first.append(ui.el("small", "badge new", `new on ${M.marketLabel(chMarket)}`));
       else if (s.status === "gone") first.append(ui.el("small", "badge gone", "nothing left"));
       tr.append(
@@ -2168,7 +2680,7 @@
   function changesOwn(tracked) {
     const box = ui.el("div", "dr-diff-view");
     if (!saved.length) {
-      box.append(ui.el("p", "dr-empty", "No scans stored for this event in the last 7 days. One is stored by itself at most once an hour when someone opens the event; Save scan stores one by hand."));
+      box.append(ui.el("p", "dr-empty", "No scans stored for this event in the last 7 days. Every complete scan pressed by hand is stored for the team, and the automatic scans store theirs (Auto scans in the bar)."));
       return box;
     }
     const { now, ids, list } = pickedScans();
@@ -2221,9 +2733,16 @@
       box2.addEventListener("change", () => togglePick(id));
       label.append(box2, ui.el("span", null, `${x === now ? "This scan, not stored · " : ""}${scanText(x)}`));
       chip.append(label);
-      /* only the newest can go: an undo, for the whole team */
-      if (x !== now && x === newest && x.dbId && signedIn()) {
-        const del = ui.button("×", "ghost mini", () => deleteSaved(x.id), "Delete the newest stored scan, for the whole team");
+      /* what it covered, when not everything (T7) */
+      if (M.isScoped(x)) {
+        const sc = ui.el("span", "dr-scope-chip", SK.listScan.SCOPE_LABELS[x.scope.kind] || x.scope.kind);
+        sc.title = SK.listScan.scopeText(x.scope);
+        chip.append(sc);
+      }
+      /* any stored scan can go, for the whole team (D36) */
+      if (x !== now && x.dbId && signedIn()) {
+        const del = ui.button("×", "ghost mini", () => deleteSaved(x.id), x === newest ? "Delete this stored scan, for the whole team"
+          : "Delete this stored scan, for the whole team: the next scan's changes are worked out again");
         del.setAttribute("aria-label", `Delete the scan of ${when(x.at)}`);
         chip.append(del);
       }
@@ -2232,6 +2751,21 @@
     if (all.length > PICK_SHOWN)
       box.append(ui.button(diffAll ? "Show the newest only" : `Show all ${all.length}`, "ghost mini", () => { diffAll = !diffAll; lastBodySig = null; render(); }));
     return box;
+  }
+
+  /* scans of different scopes are compared on the sections all of them
+   * covered (core/market.js overlapOf): which, or none */
+  function overlapLine(keys, scans) {
+    if (!keys.length) return ui.el("p", "note err", "No shared sectors: these scans covered different sectors, so nothing is compared.");
+    const label = (k) => {
+      for (const s of scans) {
+        const r = (s.rows || []).find((x) => String(x.k) === k);
+        if (r && r.label) return r.label;
+      }
+      return (pageLayout && SK.layouts.nameOf(pageLayout, k)) || (k.startsWith("name:") ? k.slice(5) : k);
+    };
+    const names = SK.layouts.displayAll(keys.slice(0, 8).map(label)).map((d) => d.text);
+    return ui.el("p", "note", `Their scopes differ: compared only on the ${U.plural(keys.length, "section")} all of them covered (${names.join(", ")}${keys.length > 8 ? ", …" : ""}).`);
   }
 
   function olderLine() {
@@ -2244,6 +2778,7 @@
   function diffBody(box, from, to, tracked) {
     box.append(ui.el("p", "m dr-diff-span", `From ${scanText(from)} to ${scanText(to)} · ${spanOf(from.at, to.at)} apart`));
     const d = M.diffScans(from, to);
+    if (d.overlap) box.append(overlapLine(d.overlap, [from, to]));
     if (d.warnings.includes("signed")) {
       box.append(ui.el("p", "note err", `One scan was made signed in and the other signed out. viagogo shows every viewer its own prices, so prices can't be compared, and signed out no listing has an ID: everything may look new and removed.`));
     }
@@ -2316,6 +2851,7 @@
     if (T.warnings.includes("partial"))
       box.append(ui.el("p", "note", "A scan stopped before the end of the list: a listing missing from it may only be one it did not reach."));
     box.append(ui.el("p", "m dr-diff-span", `${U.plural(n, "scan")} over ${spanOf(T.scans[0].at, T.scans[n - 1].at)}, oldest on the left`));
+    if (T.overlap) box.append(overlapLine(T.overlap, list));
     const kinds = ui.el("div", "dr-qty dr-diff-kinds");
     kinds.append(ui.checkbox("Only sections that changed", view.diffOnly !== false, (v) => {
       view.diffOnly = v;
@@ -2349,7 +2885,7 @@
     const wrap = ui.el("div", "dr-table-wrap");
     const t = ui.el("table", "dr-table dr-diff dr-timeline");
     const cur = ((T.scans[T.scans.length - 1].rows || []).find((r) => r.currency) || {}).currency || "USD";
-    const short = (ts) => new Date(ts).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+    const short = (ts) => new Date(ts).toLocaleString(undefined, Object.assign({ day: "numeric", month: "short" }, SK.util.CLOCK));
     const hr = ui.el("tr");
     hr.append(ui.el("th", null, "Section"));
     for (const s of T.scans) {
@@ -2373,13 +2909,14 @@
       steps.append(td);
     });
     tbody.append(whole, steps);
+    const shown = shownNames(sections.map((s) => s.label || s.key));
     for (const s of sections) {
       const key = "t:" + s.key;
       const open = diffOpen.has(key);
       const tr = ui.el("tr", "sec" + (open ? " open" : "") + (s.status ? " st-" + s.status : ""));
       tr.tabIndex = 0;
       const first = ui.el("td");
-      first.append(ui.el("b", null, s.label || s.key));
+      first.append(secName(s.label || s.key, shown));
       if (s.status === "new") first.append(ui.el("small", "badge new", `new on ${M.marketLabel(chMarket)}`));
       else if (s.status === "gone") first.append(ui.el("small", "badge gone", "nothing left"));
       tr.append(first);
@@ -2526,21 +3063,48 @@
   let namesBusy = false;
   let venueAsk = false; // "Use these as the venue's sections": asked, waiting for Yes
 
-  /* listings per name: the scan on screen, else the newest stored one */
-  function namesSummary() {
+  /* listings per name: the scan on screen, else the newest stored one;
+   * withLayout (the Sections tab): every name of the page's layout too,
+   * with no listings (docs/plans/listing-scans.md 5.4) */
+  function namesSummary(withLayout) {
+    let out = null;
     const live = store && store.sections && Object.keys(store.sections).length;
     if (live) {
       const sections = {};
       for (const [k, s] of Object.entries(store.sections))
         sections[k] = { label: s.label, listings: s.rows.filter((r) => !r.sold).length };
-      return { sections };
+      out = { sections };
+    } else {
+      const last = saved.length ? saved[saved.length - 1] : null;
+      out = last && last.summary ? last.summary : null;
     }
-    const last = saved.length ? saved[saved.length - 1] : null;
-    return last && last.summary ? last.summary : null;
+    if (!withLayout || !pageLayout) return out;
+    const sections = Object.assign({}, (out && out.sections) || {});
+    const have = new Set(Object.values(sections).map((s) => SK.names.keyOf((s && s.label) || "")));
+    for (const [id, name] of pageLayout.sections) {
+      const k = SK.names.keyOf(name);
+      if (!k || have.has(k) || sections[id]) continue;
+      have.add(k);
+      sections[id] = { label: name, listings: 0 };
+    }
+    return Object.assign({}, out || {}, { sections });
   }
 
-  const namesCheck = (tracked) =>
-    tracked && SK.names && Array.isArray(tracked.names) ? SK.names.checkOf(tracked, { [MARKET]: namesSummary() }) : null;
+  const namesCheck = (tracked, withLayout) =>
+    tracked && SK.names && Array.isArray(tracked.names) ? SK.names.checkOf(tracked, { [MARKET]: namesSummary(withLayout) }) : null;
+
+  /* the event's scan scope on this page: its sectors no section here is for,
+   * and its listings' names that map to no sector (they make its scans read
+   * every listing, T8) -> a warning, or null */
+  function scopeMissing(tracked) {
+    if (!pageLayout || !SK.listScan) return null;
+    const r = SK.listScan.resolve(Object.assign(scopeCtx(tracked), { setting: ownSetting(tracked) }));
+    if (!r.codes || (!r.missing.length && !r.labels.length)) return null;
+    const parts = [];
+    if (r.missing.length) parts.push(`${U.plural(r.missing.length, "sector")} of this event's scan scope ${r.missing.length === 1 ? "has" : "have"} no ${PL_NAME} section: ${SK.names.codesText(r.missing)}`);
+    if (r.labels.length) parts.push(`the team lists in ${SK.layouts.displayAll(r.labels.slice(0, 6)).map((d) => d.text).join(", ")}${r.labels.length > 6 ? ", …" : ""}, which ${r.labels.length === 1 ? "maps" : "map"} to no sector`);
+    return ui.el("div", "dr-link warn", `${cap1(parts.join("; "))}. Map them below: until then its scans read every listing.`);
+  }
 
   function openPicker(x, codes) {
     nameEdit = { market: x.market, key: x.key, label: x.label, codes: new Set(codes || (x.row ? x.row.codes : [])), only: !!(x.row && x.row.eventKey), platformId: x.row ? x.row.platformId : "" };
@@ -2634,7 +3198,7 @@
     const li = ui.el("li", "dr-name");
     const head = ui.el("div", "dr-name-head");
     const where = x.row && x.row.eventKey && tracked.venueId ? " · this event only" : "";
-    head.append(ui.el("b", null, x.label), ui.el("span", "m", `${SK.names.marketLabel(x.market)} · ${U.plural(x.listings || 0, "listing")}${where}`));
+    head.append(secName(x.label), ui.el("span", "m", `${SK.names.marketLabel(x.market)} · ${U.plural(x.listings || 0, "listing")}${where}`));
     if (extra) head.append(extra);
     const btns = ui.el("span", "dr-name-btns");
     if (x.suggestion)
@@ -2654,7 +3218,7 @@
       box.append(ui.el("p", "dr-empty", "This page is on no event yet: add it to an event (the bar above) to see and map its section names."));
       return box;
     }
-    const c = namesCheck(tracked);
+    const c = namesCheck(tracked, true);
     if (!c) {
       box.append(ui.el("p", "dr-empty", "The section names list is not there yet: run supabase/schema.sql in Supabase, then reload the extension."));
       return box;
@@ -2662,6 +3226,8 @@
     const venue = tracked.venue;
     const named = c.sectors.reduce((n, s) => n + s.names[MARKET].length, 0) + c.zones.length + c.off.length + c.unmapped.length;
     box.append(ui.el("p", "dr-names-intro", `${venue ? `${venue.name}'s section names, the team's: every event there reads them.` : "This event's own section names (it has no venue)."} ${U.plural(named, "name")} · ${c.unmapped.length ? `${c.unmapped.length} not mapped` : "all mapped"}. Mapping a name reads every saved listing, sale and last sale with it again.`));
+    const missing = scopeMissing(tracked);
+    if (missing) box.append(missing);
 
     /* D9: nothing to map onto */
     if (c.noSectors) {
@@ -2719,11 +3285,12 @@
         tr.append(ui.el("td", null, s.code));
         for (const mk of ["viagogo", "stubhub"]) {
           const td = ui.el("td");
+          const shown = shownNames(s.names[mk].map((n) => n.label));
           s.names[mk].forEach((n, i) => {
             if (i) td.append(", ");
-            const b = ui.button(n.label, "linkish", n.row
+            const b = ui.button(shown.get(String(n.label || "")).text, "linkish", n.row
               ? () => openPicker({ market: mk, key: SK.names.keyOf(n.label), label: n.label, row: n.row, listings: n.listings }, null)
-              : null, n.row ? (n.row.how === "picked" ? "Mapped by hand — change it" : "Matched by its name — change it") : "Matched by its name (not in the list yet)");
+              : null, `${n.label}: ` + (n.row ? (n.row.how === "picked" ? "mapped by hand — change it" : "matched by its name — change it") : "matched by its name (not in the list yet)"));
             td.append(b);
           });
           if (!s.names[mk].length) td.append(ui.el("span", "m", "—"));
@@ -2814,10 +3381,13 @@
     if (ON_SH && SH.isBotPage(document)) return "StubHub shows its robot check: nothing to read here.";
     if (ON_SH && SH.signedIn(document) === false && !t.sections)
       return "Signed out of StubHub: prices are the same, but your own listings are not marked. Nothing scanned yet.";
-    if (!t.sections)
-      return state && state.settings && state.settings[PL.autoKey] !== false
-        ? `Nothing scanned yet — it scans by itself once ${PL_NAME}'s filters${ON_SH ? " and fees" : ""} are off.`
-        : `Nothing scanned yet — remove ${PL_NAME}'s filters${ON_SH ? " and fees" : ""}, then press Scan.`;
+    if (!t.sections) {
+      if (SK.layouts.filterOf(MARKET, location).other)
+        return `Nothing scanned yet — ${PL_NAME}'s filters are on, and a scan with them is not stored: clear them, then press Scan.`;
+      /* Scan opens the page without them first (the clean address, D29) */
+      const fees = ON_SH && shFees() !== false ? " StubHub shows prices with its fees: Scan opens the page without them first." : "";
+      return (signedIn() ? "Nothing scanned yet — press Scan: every complete scan is stored for the team." : "Nothing scanned yet — press Scan.") + fees;
+    }
     const partly = store.scan && !store.scan.complete ? " · partly read" : "";
     return `${U.plural(t.sections, "section")} · ${U.plural(t.listings, "listing")} · ${U.plural(t.tickets, "ticket")} · yours in ${t.withMine} · read ${U.ago(t.oldest)}${partly}`;
   }
@@ -2839,18 +3409,15 @@
     );
     b.append(logo, titles);
 
-    const sel = PL.selectedSection();
     const scan = ui.button(
       t.sections ? "Scan again" : "Scan",
       "primary",
-      () => startScan(),
-      sel
-        ? "A section is picked on the map, so the list shows only that section — clear it first"
-        : ON_SH ? "Scroll StubHub's list until every listing is loaded, then read them all"
-          : 'Press "Show more" until every listing is loaded, then read them all',
+      () => scanPressed(),
+      ON_SH ? "Scroll StubHub's list until every listing in the scope is loaded, then read them all; a complete scan is stored for the team"
+        : 'Press "Show more" until every listing in the scope is loaded, then read them all; a complete scan is stored for the team',
     );
-    scan.disabled = !!sel || !!scanning;
-    b.append(scan);
+    scan.disabled = !!scanning;
+    b.append(scopeSelect(tracked), scan);
     if (scanning) b.append(ui.button("Stop", "danger", () => stopScan()));
     /* StubHub with its fees on: only prices without fees are stored */
     if (ON_SH && !scanning && shFees() !== false)
@@ -2864,12 +3431,7 @@
       b.append(openToggle());
       return b;
     }
-    const kept = isSaved();
-    const why = cannotSave();
-    const keep = ui.button(kept ? "Stored ✓" : "Save scan", kept ? "ghost" : "", () => saveScan(),
-      why || "Store this scan for the team: checked against the latest stored scan first; Changes compares them");
-    keep.disabled = !!why;
-    b.append(keep);
+    if (isSaved()) b.append(ui.el("span", "dr-stored", "Stored ✓"));
     const clear = ui.button(
       "Clear",
       "ghost",
@@ -2893,6 +3455,13 @@
     if (tracked) {
       b.append(ui.button(featuresOpen ? "Features ✓" : "Features", featuresOpen ? "on" : "", () => { featuresOpen = !featuresOpen; render(); },
         "Your features on this event: watch its seats, its alerts, the viagogo reminder and pushes"));
+      /* D16: its scheduled scans */
+      b.append(ui.button(autoOpen ? "Auto scans ✓" : "Auto scans", autoOpen ? "on" : "", () => {
+        autoOpen = !autoOpen;
+        autoEl = null;
+        if (autoOpen) loadStatus(tracked, true);
+        render();
+      }, "This event's scheduled scans: what they cover, how often, and when they ran"));
       /* D8: the platform's names no sector is known for (the Sections tab maps them) */
       const chk = namesCheck(tracked);
       const warn = chk ? SK.names.warningOf({ [MARKET]: chk.counts[MARKET] }) : "";
@@ -3026,12 +3595,13 @@
     const thead = ui.el("thead");
     thead.append(head);
     const tbody = ui.el("tbody");
+    const shown = shownNames(list.map((s) => s.label));
     for (const s of list) {
       const key = "m:" + s.key;
       const tr = ui.el("tr", "sec" + (expanded.has(key) ? " open" : ""));
       tr.tabIndex = 0;
       const first = ui.el("td");
-      first.append(ui.el("b", null, s.label));
+      first.append(secName(s.label, shown));
       if (!s.mapped) first.append(ui.el("small", null, `not mapped · ${M.marketLabel(s.rows[0].market)}'s name`));
       tr.append(first);
       for (const mk of order) {
@@ -3143,7 +3713,7 @@
             "text-anchor": "end",
             class: "lab" + (s.sum.mine.length ? " mine" : ""),
           },
-          s.label,
+          SK.layouts.display(s.label).text,
         ),
       );
       chart.append(
@@ -3513,6 +4083,7 @@
     thead.append(head);
     const tbody = ui.el("tbody");
     const cols = heads.length;
+    const shown = shownNames(list.map((s) => s.label));
     const addRow = (s) => {
       const sum = s.sum;
       const best = sum.mine[0];
@@ -3526,7 +4097,7 @@
       tr.tabIndex = 0;
       const first = ui.el("td");
       first.append(
-        ui.el("b", null, s.label),
+        secName(s.label, shown),
         ui.el("small", null, s.complete ? U.ago(s.readAt) : "partly read"),
       );
       if (who.teamOnly) {
@@ -4627,7 +5198,7 @@
       diffPick,
       diffAll,
       rowsProblem,
-      saveAsk ? saveAsk.step : null,
+      pageLayout ? pageLayout.sig : "",
       saved.map((x) => x.by || ""),
       [...diffOpen],
       priceBusy,
@@ -4712,7 +5283,12 @@
     /* the same box every time, so what is typed in it survives a redraw */
     if (pasteOpen) top.append(pasteEl || (pasteEl = pasteBox()));
     else pasteEl = null;
-    if (saveAsk && view.open) top.append(askPanel());
+    /* Pick sectors…: the checklist (D7) */
+    if (pickOpen && view.open && tracked) top.append(pickEl || (pickEl = pickBox(tracked)));
+    else if (!tracked) {
+      pickOpen = false;
+      pickEl = null;
+    }
     /* no event has this viagogo (StubHub) event: create one from the page, or add it
      * to the event the guess finds (plan 2.7) */
     if (view.open && signedIn() && SK.events && eventId && !linkedEvent()) {
@@ -4724,6 +5300,8 @@
     }
     if (featuresOpen && view.open && tracked) top.append(featuresBox(tracked));
     else if (!tracked) featuresOpen = false;
+    if (autoOpen && view.open && tracked) top.append(autoBox(tracked));
+    else if (!tracked) autoOpen = false;
     if (notice && Date.now() - notice.at < 8000)
       top.append(
         ui.el("div", "dr-notice" + (notice.isError ? " err" : ""), notice.text),
@@ -4764,6 +5342,8 @@
     } else {
     const stage = stageLine();
     if (stage) body.append(stage);
+    const scoped = scopeLine();
+    if (scoped) body.append(scoped);
     if (curScore && store.scan.complete) body.append(scoreBlock(curScore));
     if (pricesOpen && curScore && store.scan.complete && curScore.state !== "review") body.append(pricesPanel(tracked));
     /* F1-F3: this page's scan and the other platform's newest stored one, as one list */
@@ -4780,8 +5360,8 @@
           scanning
             ? "Loading every listing… sections appear here when the list is read."
             : ON_SH
-              ? "Remove StubHub's filters and its fees (no section picked on the map), then press Scan: it scrolls StubHub's list until everything is loaded and sorts every listing into its section, at StubHub's price without fees in the event's currency. Refreshing the page clears what was read."
-              : 'Remove viagogo\'s filters (no section picked on the map), then press Scan: it presses "Show more" until everything is loaded and sorts every listing into its section. Refreshing the page clears what was read.',
+              ? "Press Scan: it scrolls StubHub's list until everything in the scope (the select next to it) is loaded and sorts every listing into its section, at StubHub's price without fees in the event's currency. A scope of some sectors opens the page on them first. Refreshing the page clears what was read; stored scans stay."
+              : 'Press Scan: it presses "Show more" until everything in the scope (the select next to it) is loaded and sorts every listing into its section. A scope of some sectors opens the page on them first. Refreshing the page clears what was read; stored scans stay.',
         ),
       );
     } else {
@@ -5002,14 +5582,21 @@
       /* extension context gone */
     }
     /* every second: the address (viagogo moves between events and filters
-     * without loading a page), then whether a scan can start by itself */
+     * without loading a page), the page's layout (sent once read), a scan
+     * a Scan's reload asked for (D29), and StubHub's robot page (E6: seen
+     * by hand too, it pauses this PC's scheduled StubHub scans) */
     timer = setInterval(() => {
       follow();
-      maybeAutoScan();
+      layoutTick();
+      maybePending();
+      if (ON_SH && !scanning && SH.isBotPage(document)) botSeen();
     }, 1000);
     /* a handed-over scan expires on its own: redraw so it leaves on time */
     setInterval(() => { if (!stopped && state && (state.compares || []).length) render(); }, 60000);
     window.addEventListener("popstate", () => setTimeout(follow, 50));
+    layoutTick();
+    /* a scheduled scan's tab: the service worker's job (runJob) */
+    jobBoot();
   }
 
   boot();

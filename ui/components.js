@@ -1601,6 +1601,63 @@
   }
 
   /* the event's "Features: Watch seats — you, Ana · Last sale — Aldo" line, or null */
+  /* Pick sectors (docs/plans/listing-scans.md D7), in the drawer and the
+   * popup: an event's sectors as ticks, grouped by stand when its venue has
+   * them (a stand's tick ticks its sectors).
+   * o: { sectors: [{ code, name }], stands: { <code>: stand }
+   *      (SK.listScan.standsOf), picked: a Set of codes, changed in place,
+   *      cls?: the list's class (its stands: cls + '-stand'),
+   *      onChange?(picked) } */
+  function sectorChecklist(o) {
+    const picked = o.picked;
+    const cls = o.cls || 'sector-checklist';
+    const list = el('div', cls);
+    const groups = new Map();
+    for (const s of o.sectors || []) {
+      const g = (o.stands || {})[s.code] || '';
+      if (!groups.has(g)) groups.set(g, []);
+      groups.get(g).push(s);
+    }
+    const order = [...groups.keys()].sort((a, b) => (a === '') - (b === '') || a.localeCompare(b, 'en', { numeric: true }));
+    const ticks = [];
+    const heads = [];
+    const sync = () => {
+      for (const t of ticks) t.input.checked = picked.has(t.code);
+      for (const h of heads) h.input.checked = h.codes.every(c => picked.has(c));
+    };
+    const changed = () => { sync(); if (o.onChange) o.onChange(picked); };
+    const tickBox = () => { const c = el('input'); c.type = 'checkbox'; return c; };
+    for (const g of order) {
+      const secs = groups.get(g);
+      if (order.length > 1) {
+        const head = el('label', cls + '-stand');
+        const c = tickBox();
+        const codes = secs.map(s => s.code);
+        c.addEventListener('change', () => {
+          for (const code of codes) { if (c.checked) picked.add(code); else picked.delete(code); }
+          changed();
+        });
+        heads.push({ input: c, codes });
+        head.append(c, el('b', null, g || 'No stand'));
+        list.append(head);
+      }
+      for (const s of secs) {
+        const l = el('label');
+        const c = tickBox();
+        c.addEventListener('change', () => {
+          if (c.checked) picked.add(s.code); else picked.delete(s.code);
+          changed();
+        });
+        ticks.push({ input: c, code: s.code });
+        l.append(c, el('span', null, s.code));
+        if (s.name && s.name !== s.code) l.append(el('span', 'm', s.name));
+        list.append(l);
+      }
+    }
+    sync();
+    return list;
+  }
+
   function featuresLine(ev) {
     const who = ev && ev.features && ev.features.who;
     return who ? el('div', 'event-features', who) : null;
@@ -1720,6 +1777,52 @@
     return box;
   }
 
+  /* Shorten names (docs/plans/sector-short-names.md S9): the venue's section
+   * codes the short-name rule changes ("Section 101" -> "101", "Floor
+   * General Admission" -> GA), with everything on them, after the
+   * database's preview; nothing changes until Apply. Shown only when a code
+   * would change (SK.layouts.toShorten).
+   * o: { keep: an object kept across re-renders (the preview stays on it),
+   *      redraw(), onDone() } */
+  function shortenBox(ctx, venue, o) {
+    const L = SK.layouts;
+    const keep = o.keep;
+    const box = el('div', 'shorten wide');
+    const p = keep.shorten && venue && keep.shorten.venueId === venue.id ? keep.shorten : null;
+    const todo = L && venue ? L.toShorten(venue) : [];
+    if (!p) {
+      if (!todo.length) return box;
+      const b = button('Shorten names', 'ghost mini', () => busy(b, async () => {
+        keep.shorten = { venueId: venue.id, answer: await send('venueShorten', { venueId: venue.id, dry: true }), stale: false };
+        o.redraw();
+      }, ctx), `${U.plural(todo.length, 'section code')} of ${venue.name} can be shorter ("${todo[0].from}" → "${todo[0].to}"): see what changes first`);
+      box.append(b);
+      return box;
+    }
+    const t = L.shortenText(p.answer);
+    const close = () => { keep.shorten = null; o.redraw(); };
+    box.append(el('strong', null, `Shorten ${venue.name}'s names`));
+    if (p.stale) box.append(el('div', 'note warn', 'The venue changed since that preview: this is the new one.'));
+    if (!t.lines.length) {
+      box.append(el('div', 'note', 'Nothing to shorten: every code is short already.'), button('Close', 'ghost mini', close));
+      return box;
+    }
+    const list = el('ul', 'shorten-list');
+    for (const line of t.lines) list.append(el('li', null, line));
+    box.append(list, el('div', 'note', t.moves), el('div', 'note', t.note));
+    const apply = button('Apply', 'primary', () => busy(apply, async () => {
+      const r = await send('venueShorten', { venueId: venue.id, dry: false, sig: p.answer.sig });
+      if (r.stale) { keep.shorten = { venueId: venue.id, answer: r, stale: true }; o.redraw(); return; }
+      keep.shorten = null;
+      ctx.notice(`${venue.name}: ${U.plural(r.pairs.length, 'section code')} shortened.`);
+      await o.onDone();
+    }, ctx));
+    const row = el('div', 'row');
+    row.append(apply, button('Cancel', 'ghost', close));
+    box.append(row);
+    return box;
+  }
+
   /* The New event / Edit event form (docs/plans/events-venues.md 2.2): type,
    * the type's fields, title (built from them until one is typed), venue,
    * day and time (the venue's local time), status, viagogo and StubHub
@@ -1809,7 +1912,8 @@
         }));
       } else if (venue && !d.venueSearch) {
         vbox.append(el('b', null, E.venueLabel(venue)), el('span', 'note', venue.tz),
-          button('Change', 'ghost mini', () => { d.venueSearch = true; draw(); }));
+          button('Change', 'ghost mini', () => { d.venueSearch = true; draw(); }),
+          shortenBox(ctx, venue, { keep: d, redraw: draw, onDone: () => ctx.refresh(true) }));
       } else {
         vbox.append(venuePicker(st, {
           onPick: v => { d.venueId = v.id; d.venueSearch = false; draw(); },
@@ -2188,6 +2292,6 @@
     helpButton, openHelp, priceChips, fieldBox, sectorPicker, requestCard, requestList, addForm, sectorCard, sectorLabel, sectorHintText,
     listingCard, listingGroups, forgetListingsButton, listingTotals, listingStateHint, trackToggle, sortRequests, sortListings,
     stagePill, stageCounts, vitalBanner,
-    linkChips, venuePicker, venueForm, eventForm, featuresForm, featuresLine
+    linkChips, venuePicker, venueForm, shortenBox, eventForm, featuresForm, featuresLine, sectorChecklist
   };
 })(globalThis);

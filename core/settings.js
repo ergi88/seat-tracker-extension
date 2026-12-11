@@ -78,11 +78,16 @@
     lastSaleEvents: {},
     /* this PC takes part in that scan (one signed out of viagogo should not) */
     lastSaleScan: true,
-    /* the event drawer scans a viagogo event page by itself, at most once an
-     * hour per event for the whole team, and stores the scan for the team
-     * unless it adds almost nothing (docs/plans/team-scans.md). This PC only. */
+    /* the team's scheduled listing scans (docs/plans/listing-scans.md D9,
+     * D25): every upcoming event's viagogo and StubHub pages, in a
+     * background tab, this often in minutes: 0 (off), 60, 120, 180, 360, 720
+     * or 1440. An event can have its own (events.extra.listScan). Team. */
+    listScanMin: 60,
+    /* this PC takes part in the scheduled viagogo scans (one PC at a time
+     * for the team, through a lease; D17). Before 7.17.0 it was the scan an
+     * opened event page ran by itself. This PC only. */
     vgAutoScan: true,
-    /* the same for StubHub's event pages, once this PC pressed Turn on StubHub
+    /* the same for StubHub's, once this PC pressed Turn on StubHub
      * (docs/plans/stubhub.md E3, E4) */
     shAutoScan: true,
 
@@ -157,6 +162,8 @@
   }
 
   function pick(v, allowed, dflt) { return allowed.includes(v) ? v : dflt; }
+  /* SK.listScan.EVERY_CHOICES, here too so settings needs nothing else */
+  const LIST_SCAN_CHOICES = [0, 60, 120, 180, 360, 720, 1440];
 
   function hm(v, dflt) { return SK.util.parseHM(v) === null ? dflt : String(v).trim().padStart(5, '0'); }
 
@@ -190,6 +197,7 @@
       sweepMin: num(s.sweepMin, 30, 0, 1440),
       lastSaleScanMin: num(s.lastSaleScanMin, 30, 0, 1440),
       lastSaleScan: s.lastSaleScan !== false,
+      listScanMin: pick(Number(s.listScanMin), LIST_SCAN_CHOICES, 60),
       vgAutoScan: s.vgAutoScan !== false,
       shAutoScan: s.shAutoScan !== false,
       lastSaleEvents: lastSaleEventsOf(s.lastSaleEvents),
@@ -292,7 +300,7 @@
    *   team   - shared by everyone (how often events are scanned)
    *   device - this PC only (look and on-site panels)
    *   user   - each person (notifications, topics, defaults for new requests) */
-  const TEAM_KEYS = ['autoMin', 'eventCheckMin', 'sweepMin', 'lastSaleScanMin', 'lastSaleEvents', 'fxOverride', 'buyLimits', 'eventBuyLimits', 'vgScore'];
+  const TEAM_KEYS = ['autoMin', 'eventCheckMin', 'sweepMin', 'lastSaleScanMin', 'lastSaleEvents', 'fxOverride', 'buyLimits', 'eventBuyLimits', 'vgScore', 'listScanMin'];
   const DEVICE_KEYS = ['theme', 'sidebarMode', 'panels', 'listSort', 'selectSeats', 'pcNotify', 'lastSaleScan', 'vgAutoScan', 'shAutoScan'];
 
   function scopeOf(key) {
@@ -313,7 +321,7 @@
 
   SK.settings = {
     NOTIFY_TYPES, DEFAULTS, normalize, panelOn, badgesOn, notifyType, showsHere, helperPages,
-    TEAM_KEYS, DEVICE_KEYS, scopeOf, splitChanges,
+    TEAM_KEYS, DEVICE_KEYS, LIST_SCAN_CHOICES, scopeOf, splitChanges,
     teamPart: raw => partOf(raw, 'team'),
     devicePart: raw => partOf(raw, 'device'),
     userPart: raw => partOf(raw, 'user')

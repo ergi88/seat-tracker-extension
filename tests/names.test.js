@@ -68,6 +68,37 @@ test('matching a new name: certain, a suggestion, or nothing — never a guess',
   assert.deepEqual(NM.match('E106', []), { codes: [], how: '' });
 });
 
+test('short names (docs/plans/sector-short-names.md): every case of the list SQL is checked on too', () => {
+  const { cases } = JSON.parse(fs.readFileSync(path.join(ROOT, 'tests/fixtures/short-names.json'), 'utf8'));
+  for (const [name, short] of cases) assert.equal(NM.shortOf(name), short, name);
+  assert.equal(NM.shortOf(null), '');
+  assert.equal(NM.renamedOf('Floor General Admission'), true, 'a rename made it');
+  assert.equal(NM.renamedOf('GA'), false, 'GA is GA already');
+  assert.equal(NM.renamedOf('Section 101'), false, 'only a word went');
+  assert.equal(NM.stripOf('Sector Block A'), 'A');
+});
+
+test('schema.sql section_rename() has the same renames as SK.names.RENAMES', () => {
+  const sql = fs.readFileSync(path.join(ROOT, 'supabase/schema.sql'), 'utf8');
+  const body = /create or replace function public\.section_rename[\s\S]*?\$\$([\s\S]*?)\$\$/.exec(sql);
+  assert.ok(body, 'section_rename() is in schema.sql');
+  const pairs = Object.fromEntries([...body[1].matchAll(/when '([A-Z0-9]+)' then '([A-Z]+)'/g)].map(m => [m[1], m[2]]));
+  assert.deepEqual(pairs, NM.RENAMES);
+  const words = /\^\(\(([a-z|]+)\)\\M/.exec(sql);
+  assert.ok(words, 'section_strip() lists its words');
+  assert.deepEqual(words[1].split('|'), NM.SECTOR_WORDS, 'and they are SK.names.SECTOR_WORDS, in order');
+});
+
+test('a name whose short name is one sector\'s code is that sector (T5)', () => {
+  const venue = ['GA', 'FS', 'A', 'VIP A', '101'].map(c => ({ id: c, code: c, name: c }));
+  assert.deepEqual(NM.match('Floor General Admission', venue), { codes: ['GA'], how: 'matched' });
+  assert.deepEqual(NM.match('Pitch Standing', venue), { codes: ['FS'], how: 'matched' });
+  assert.deepEqual(NM.match('Block A', venue), { codes: ['A'], how: 'matched' }, 'A, not VIP A');
+  assert.deepEqual(NM.match('Sector VIP A', venue), { codes: ['VIP A'], how: 'matched' });
+  assert.deepEqual(NM.match('Sec 101', venue), { codes: ['101'], how: 'matched' });
+  assert.deepEqual(NM.match('Block 101', AIR), { codes: ['N101'], how: 'suggest' }, 'eBileta\'s codes are never a short name: still a suggestion');
+});
+
 test('"Parkett (Parkett Links, Mitte, Rechts)": shared words said once', () => {
   assert.equal(NM.codesText(['Parkett Links', 'Parkett Mitte', 'Parkett Rechts']), 'Parkett Links, Mitte, Rechts');
   assert.equal(NM.zoneText('Parkett', ['Parkett Links', 'Parkett Mitte']), 'Parkett (Parkett Links, Mitte)');
@@ -177,5 +208,8 @@ test('no sectors anywhere: the names become the venue\'s sections (asked first)'
   NM.attach([ev], [row({ id: 1, venue_id: 'v1', label: 'Parking', how: 'off' })]);
   const c = NM.checkOf(ev, { viagogo: { sections: { a: { label: 'Block 10', listings: 2 }, b: { label: 'Block 9', listings: 1 }, c: { label: 'Parking', listings: 1 } } } });
   assert.equal(c.noSectors, true);
-  assert.deepEqual(NM.sectionsFromNames(c), [{ code: 'Block 9', name: '' }, { code: 'Block 10', name: '' }], 'in natural order, Not a section left out');
+  assert.deepEqual(NM.sectionsFromNames(c), [{ code: '9', name: '' }, { code: '10', name: '' }], 'by their short names, in natural order, Not a section left out');
+  const ga = NM.checkOf(ev, { viagogo: { sections: { a: { label: 'Floor General Admission', listings: 2 }, b: { label: 'General Admission', listings: 1 }, c: { label: 'Section 101', listings: 1 } } } });
+  assert.deepEqual(NM.sectionsFromNames(ga), [{ code: '101', name: '' }, { code: 'GA', name: 'Floor General Admission' }],
+    'names with one short name are one section; a renamed one says what it is');
 });

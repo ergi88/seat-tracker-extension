@@ -184,7 +184,7 @@
   /* what a page sends, cleaned -> sale | null */
   function clean(x) {
     if (!x) return null;
-    const title = String(x.title || '').trim().slice(0, 200);
+    const title = SK.util.to24h(String(x.title || '').trim().slice(0, 200));
     const section = String(x.section || '').trim().slice(0, 40);
     const tickets = num(x.tickets);
     const price = num(x.price);
@@ -194,7 +194,7 @@
       vgKey: vgKeyOf(title), title, section, row: String(x.row || '').trim().slice(0, 20),
       tickets: Math.round(tickets), price: Math.round(price * 100) / 100,
       currency: /^[A-Z]{3}$/.test(cur) ? cur : '',
-      when: String(x.when || '').trim().slice(0, 80),
+      when: SK.util.to24h(String(x.when || '').trim().slice(0, 80)),
       vgEventId: /^\d{5,}$/.test(String(x.vgEventId || '')) ? String(x.vgEventId) : '',
       /* the listing it sold from: only viagogo's own answer has it, the toast on the page does not */
       listingId: /^\d{4,}$/.test(String(x.listingId || '')) ? String(x.listingId) : ''

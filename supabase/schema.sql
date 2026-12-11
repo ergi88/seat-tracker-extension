@@ -189,6 +189,69 @@ end $$;
 create or replace function public.norm_key(p text) returns text
 language sql immutable as $$ select regexp_replace(upper(coalesce(p, '')), '[^A-Z0-9]', '', 'g') $$;
 
+-- Accents off, letters and digits only, upper case: "Parkétt-links" =
+-- "PARKETTLINKS", the key of a section name (section_names below).
+-- SK.names.keyOf is the same rule with the same two strings
+-- (tests/names.test.js checks they match).
+create or replace function public.name_key(p text) returns text
+language sql immutable as $$
+  select upper(regexp_replace(translate(replace(replace(coalesce(p, ''), 'ß', 'ss'), 'ẞ', 'SS'),
+    'ÀÁÂÃÄÅÇÈÉÊËÌÍÎÏÑÒÓÔÕÖØÙÚÛÜÝàáâãäåçèéêëìíîïñòóôõöøùúûüýÿĀāĂăĄąĆćĈĉĊċČčĎďĐđĒēĔĕĖėĘęĚěĜĝĞğĠġĢģĤĥĦħĨĩĪīĬĭĮįİıĴĵĶķĹĺĻļĽľĿŀŁłŃńŅņŇňŌōŎŏŐőŔŕŖŗŘřŚśŜŝŞşŠšŢţŤťŦŧŨũŪūŬŭŮůŰűŲųŴŵŶŷŸŹźŻżŽžƀƚƠơƯưǍǎǏǐǑǒǓǔǕǖǗǘǙǚǛǜǞǟǠǡǦǧǨǩǪǫǬǭǰǴǵǸǹǺǻȀȁȂȃȄȅȆȇȈȉȊȋȌȍȎȏȐȑȒȓȔȕȖȗȘșȚțȞȟȦȧȨȩȪȫȬȭȮȯȰȱȲȳ',
+    'AAAAAACEEEEIIIINOOOOOOUUUUYaaaaaaceeeeiiiinoooooouuuuyyAaAaAaCcCcCcCcDdDdEeEeEeEeEeGgGgGgGgHhHhIiIiIiIiIiJjKkLlLlLlLlLlNnNnNnOoOoOoRrRrRrSsSsSsSsTtTtTtUuUuUuUuUuUuWwYyYZzZzZzblOoUuAaIiOoUuUuUuUuUuAaAaGgKkOoOojGgNnAaAaAaEeEeIiIiOoOoRrRrUuUuSsTtHhAaEeOoOoOoOoYy'),
+    '[^A-Za-z0-9]', '', 'g'))
+$$;
+
+-- ------------------------------------------------- short sector names
+-- docs/plans/sector-short-names.md section 4: a platform's section name, or a
+-- venue code, with only what tells it apart. SK.names.shortOf is the same
+-- rule (tests/names.test.js and tests/db/schema.test.mjs hold them together
+-- on one list of cases).
+--   section_strip   trimmed, runs of spaces as one, the sector words in front
+--                   taken off, as many as there are ("Sector Block A" -> "A");
+--                   a word counts only whole ("Sectional", "Standing" stay).
+--                   The name as it was when no letter or digit is left
+--                   ("Section").
+--   section_rename  the fixed renames: a name's key (name_key) -> GA, FS or
+--                   US; null when it has none
+--   section_short   the rename, else what section_strip left, as the site
+--                   writes it, 40 characters at most (a venue code's limit):
+--                   "Section 101" -> "101", "Floor General Admission" -> "GA"
+create or replace function public.section_strip(p text) returns text
+language sql immutable as $$
+  select case when public.norm_key(b) = '' then s else b end
+    from (select s, btrim(regexp_replace(s,
+            '^((section|sector|sektor|sektori|block|blok|tribune|tribuna|tribina|stand|zone|zona|area|sect|sec|blk|sez)\M[[:space:]:.#-]*)+', '', 'i')) b
+            from (select btrim(regexp_replace(coalesce(p, ''), '\s+', ' ', 'g')) s) x) y
+$$;
+
+create or replace function public.section_rename(p_key text) returns text
+language sql immutable as $$
+  select case p_key
+    when 'GENERALADMISSION' then 'GA' when 'FLOORGENERALADMISSION' then 'GA' when 'GA' then 'GA'
+    when 'GAFLOOR' then 'GA' when 'FLOORGA' then 'GA' when 'GENERALADMISSIONFLOOR' then 'GA'
+    when 'GENERALADMISSIONSTANDING' then 'GA' when 'STANDINGGENERALADMISSION' then 'GA'
+    when 'FLOORSTANDING' then 'FS' when 'STANDINGFLOOR' then 'FS' when 'PITCHSTANDING' then 'FS' when 'STANDING' then 'FS'
+    when 'UNRESERVEDSEATING' then 'US' when 'GENERALADMISSIONSEATED' then 'US'
+  end
+$$;
+
+create or replace function public.section_short(p text) returns text
+language sql immutable as $$
+  select coalesce(public.section_rename(public.name_key(b)), btrim(left(b, 40)))
+    from (select public.section_strip(p) b) x
+$$;
+
+-- codes through a rename ({ "<old code, folded>": "<new code>" }), each once
+-- (folded), in their order: rename_venue_sections' moves of code lists
+create or replace function public.map_codes(p_codes text[], p_map jsonb) returns text[]
+language sql immutable as $$
+  select coalesce(array_agg(c order by o), '{}'::text[]) from (
+    select distinct on (public.norm_key(c)) c, o from (
+      select coalesce(p_map ->> public.norm_key(x), x) as c, o
+        from unnest(coalesce(p_codes, '{}'::text[])) with ordinality u(x, o)) y
+     order by public.norm_key(c), o) z
+$$;
+
 -- ---------------------------------------------------------------- venues
 --   id        'v…' (SK.util.newId('v')); seeded ones: the app's drawing id
 --   tz        the venue's time zone: an event's local day and time become a
@@ -673,8 +736,9 @@ delete from public.vg_last_sales v using seq s
 -- every section (rows: the drawer's saved-scan rows) and a small summary
 -- (summary: SK.market.scanSummary, with what changed since the stored scan
 -- of its kind before it). Written only through save_vg_scan; deleted only
--- through delete_vg_scan (the newest) and compact_vg_day (a day more than
--- 168 hours old becomes one vg_scan_days record). The app and the drawer
+-- through delete_vg_scan (any scan since 7.17.0, the newest before) and
+-- compact_vg_day (a day more than 168 hours old becomes one vg_scan_days
+-- record). The app and the drawer
 -- list them without their rows and fetch the rows of the scans picked.
 -- docs/plans/team-scans.md
 --   user_id     who stored it
@@ -706,6 +770,19 @@ alter table public.vg_scans add column if not exists market text not null defaul
 do $$ begin
   alter table public.vg_scans add constraint vg_scans_market check (market in ('viagogo', 'stubhub'));
 exception when duplicate_object then null; end $$;
+-- docs/plans/listing-scans.md (7.17.0): what a scan covered and its rows'
+-- section names, both null on every scan from before
+--   scope   null: Everything; else { kind: listed | stands | picked, codes:
+--           the sector codes, ids: the platform section IDs it covered } (T7)
+--   labels  null: the rows carry their section names (old scans); else
+--           { "<k>": "<section name>" }, once per section (compact rows, D34)
+alter table public.vg_scans add column if not exists scope jsonb;
+alter table public.vg_scans add column if not exists labels jsonb;
+--   resets  this scan restarts its event's scheduled-scan timer (D23, owner
+--           2026-12-10): a scheduled scan, a scan of Everything, or one by
+--           hand that covered the event's whole scope. Every scan from
+--           before was of Everything: true.
+alter table public.vg_scans add column if not exists resets boolean not null default true;
 
 -- one scan per platform, event and time for the team (it was one per person,
 -- then one per event and time before StubHub)
@@ -759,6 +836,35 @@ begin
   end if;
 end $$;
 
+-- The platform event pages the schedule may open (docs/plans/listing-scans.md
+-- D35, T13): a page joins with its first scan stored by hand (save_vg_scan,
+-- p_auto false), one platform at a time. Deleting scans never takes a page
+-- out (the event's interval Off does). The team reads it; only save_vg_scan
+-- writes it. Made once, and only then filled from every page that already has
+-- stored scans or daily records (they count as scanned); a rerun never
+-- refills it.
+--   since    the first manual scan's time (the oldest scan or day, for those
+--            from before)
+--   user_id  who stored that scan (null for those from before)
+do $$
+begin
+  if to_regclass('public.vg_scan_enrolled') is null then
+    create table public.vg_scan_enrolled (
+      market      text not null check (market in ('viagogo', 'stubhub')),
+      vg_event_id text not null,
+      since       timestamptz not null default now(),
+      user_id     uuid default auth.uid() references auth.users (id) on delete set null,
+      primary key (market, vg_event_id)
+    );
+    insert into public.vg_scan_enrolled (market, vg_event_id, since, user_id)
+    select market, vg_event_id, min(at), null
+      from (select market, vg_event_id, scanned_at as at from public.vg_scans
+            union all
+            select market, vg_event_id, (day::timestamp at time zone 'UTC') from public.vg_scan_days) x
+     group by market, vg_event_id;
+  end if;
+end $$;
+
 -- the platform's lock and lease name of an event: viagogo's 'vgscan:<id>'
 -- (as before), StubHub's 'shscan:<id>'
 create or replace function public.scan_lock(p_market text, p_id text) returns text
@@ -766,28 +872,67 @@ language sql immutable as $$
   select case when p_market = 'stubhub' then 'shscan:' else 'vgscan:' end || coalesce(p_id, '') $$;
 
 -- The only way a scan is stored. p_scan is SK.market.scanToRow(...), with
--- rows, summary, currency and market (none: viagogo, as older PCs send it);
+-- rows, summary, currency and market (none: viagogo, as older PCs send it),
+-- and since 7.17.0 scope and labels (docs/plans/listing-scans.md T7, D34);
 -- who stored it is the caller (auth.uid()). "The event's newest" is its
 -- platform's: a viagogo and a StubHub event with the same number stay apart.
 -- p_replace: the event's newest scan, deleted in the same step (a save by
--- hand that replaces it). p_auto: stored by itself, once an hour at most.
--- -> { stored: true, id, replaced }
+-- hand that replaces it; 7.17.0 no longer sends it, kept for older PCs).
+-- p_auto: stored by itself (a scheduled scan since 7.17.0), once in 50
+-- minutes at most, counted from the event's newest scan that restarted its
+-- timer (resets); a scan by hand is never refused as recent.
+-- p_scan.resets: a scan by hand that covered the event's whole scope (the PC
+-- decides, SK.listScan.covers); a scheduled scan and a scan of Everything
+-- always reset the timer, whatever it says.
+-- A scoped scan may have 0 listings: nobody selling in those sectors is real
+-- data. An unscoped one needs 1-5000.
+-- A scan by hand enrols its page in the schedule (vg_scan_enrolled, D35);
+-- enrolled: true when this one did.
+-- -> { stored: true, id, replaced, enrolled }
 --  | { stored: false, reason, at, by }   (at / by: the event's newest scan)
---    recent     automatic, and the newest is less than 50 minutes older
+--    recent     automatic, and the newest that reset the timer is less
+--               than 50 minutes older (at / by: that one)
 --    stale      p_replace is not the event's newest scan (any more)
 --    older      not newer than the newest: storing it would break the chain
 --    duplicate  the same event and time is already there
 -- Refused (raised): not_member, bad_scan (event id, a time unreadable, more
--- than 10 minutes ahead or a day back, not complete, not 1-5000 rows, no
--- summary). A day back at most, so nothing lands in a day already rolled up.
+-- than 10 minutes ahead or a day back, not complete, not 1-5000 rows (0-5000
+-- with a scope), no summary, a summary.outside that is not an object of at
+-- most 3000, a scope that is not { kind, codes, ids } with at most 3000 of
+-- each, labels that are not an object of at most 3000 names of 120 at most).
+-- A day back at most, so nothing lands in a day already rolled up.
 create or replace function public.save_vg_scan(p_scan jsonb, p_replace bigint default null, p_auto boolean default false)
 returns jsonb language plpgsql security definer set search_path = public as $$
 declare v_ev text; v_at timestamptz; v_rows jsonb := p_scan->'rows';
-        v_nid bigint; v_nat timestamptz; v_nby text; v_id bigint;
+        v_nid bigint; v_nat timestamptz; v_nby text; v_id bigint; v_new int := 0;
         v_mk text := coalesce(nullif(p_scan->>'market', ''), 'viagogo');
+        v_scope jsonb := nullif(p_scan->'scope', 'null'::jsonb);
+        v_labels jsonb := nullif(p_scan->'labels', 'null'::jsonb);
+        v_resets boolean; v_rat timestamptz; v_rby text;
 begin
   if not public.is_member() then raise exception 'not_member: not on the team'; end if;
   if v_mk not in ('viagogo', 'stubhub') then raise exception 'bad_scan: market is viagogo or stubhub'; end if;
+  v_resets := v_scope is null or coalesce(p_auto, false)
+              or coalesce(jsonb_typeof(p_scan->'resets') = 'boolean' and (p_scan->>'resets')::boolean, false);
+  -- each shape first, then what is inside it (jsonb's functions raise on the wrong shape)
+  if v_scope is not null then
+    if jsonb_typeof(v_scope) is distinct from 'object' or coalesce(v_scope->>'kind', '') not in ('listed', 'stands', 'picked')
+       or jsonb_typeof(v_scope->'codes') is distinct from 'array' or jsonb_typeof(v_scope->'ids') is distinct from 'array' then
+      raise exception 'bad_scan: scope is { kind: listed, stands or picked, codes, ids }';
+    end if;
+    if jsonb_array_length(v_scope->'codes') > 3000 or jsonb_array_length(v_scope->'ids') > 3000
+       or exists (select 1 from jsonb_array_elements(v_scope->'codes') c where jsonb_typeof(c) <> 'string' or char_length(c #>> '{}') > 40)
+       or exists (select 1 from jsonb_array_elements(v_scope->'ids') i where jsonb_typeof(i) not in ('string', 'number') or (i #>> '{}') !~ '^\d{1,20}$') then
+      raise exception 'bad_scan: a scope holds at most 3000 sector codes (40 characters each) and 3000 section IDs (digits)';
+    end if;
+  end if;
+  if v_labels is not null then
+    if jsonb_typeof(v_labels) is distinct from 'object' then raise exception 'bad_scan: labels are an object of section names'; end if;
+    if (select count(*) from jsonb_each(v_labels)) > 3000
+       or exists (select 1 from jsonb_each(v_labels) l where jsonb_typeof(l.value) <> 'string' or char_length(l.value #>> '{}') > 120) then
+      raise exception 'bad_scan: labels hold at most 3000 section names, 120 characters each';
+    end if;
+  end if;
   v_ev := p_scan->>'vg_event_id';
   begin v_at := (p_scan->>'scanned_at')::timestamptz;
   exception when others then raise exception 'bad_scan: scan time unreadable'; end;
@@ -796,16 +941,29 @@ begin
     raise exception 'bad_scan: event id or scan time missing or wrong';
   end if;
   if not coalesce((p_scan->>'complete')::boolean, false) then raise exception 'bad_scan: only a complete scan is stored'; end if;
-  if jsonb_typeof(v_rows) is distinct from 'array' or jsonb_array_length(v_rows) not between 1 and 5000 then
-    raise exception 'bad_scan: 1 to 5000 listings';
+  if jsonb_typeof(v_rows) is distinct from 'array'
+     or jsonb_array_length(v_rows) not between (case when v_scope is null then 1 else 0 end) and 5000 then
+    raise exception 'bad_scan: 1 to 5000 listings (0 with a scope)';
   end if;
   if jsonb_typeof(p_scan->'summary') is distinct from 'object' then raise exception 'bad_scan: no summary'; end if;
+  if p_scan->'summary' ? 'outside' then
+    if jsonb_typeof(p_scan->'summary'->'outside') is distinct from 'object' then
+      raise exception 'bad_scan: summary.outside is an object';
+    end if;
+    if (select count(*) from jsonb_each(p_scan->'summary'->'outside')) > 3000 then
+      raise exception 'bad_scan: summary.outside holds 3000 sections at most';
+    end if;
+  end if;
   -- two PCs storing the same event at once: one waits for the other
   perform pg_advisory_xact_lock(hashtext(public.scan_lock(v_mk, v_ev)));
   select id, scanned_at, saved_by into v_nid, v_nat, v_nby from public.vg_scans
    where market = v_mk and vg_event_id = v_ev order by scanned_at desc limit 1;
-  if v_nid is not null and p_auto and v_nat > v_at - interval '50 minutes' then
-    return jsonb_build_object('stored', false, 'reason', 'recent', 'at', v_nat, 'by', v_nby);
+  if p_auto then
+    select scanned_at, saved_by into v_rat, v_rby from public.vg_scans
+     where market = v_mk and vg_event_id = v_ev and resets order by scanned_at desc limit 1;
+    if v_rat is not null and v_rat > v_at - interval '50 minutes' then
+      return jsonb_build_object('stored', false, 'reason', 'recent', 'at', v_rat, 'by', v_rby);
+    end if;
   end if;
   if p_replace is not null and v_nid is distinct from p_replace then
     return jsonb_build_object('stored', false, 'reason', 'stale', 'at', v_nat, 'by', v_nby);
@@ -816,31 +974,58 @@ begin
   end if;
   if p_replace is not null then delete from public.vg_scans where id = p_replace; end if;
   insert into public.vg_scans (user_id, market, vg_event_id, event_key, name, start_text, scanned_at, signed_in, complete,
-      shown, total, listings, currency, rows, summary, saved_by)
+      shown, total, listings, currency, rows, summary, saved_by, scope, labels, resets)
   -- the event that links this platform's event decides (phase 2); else the one the PC said
   select auth.uid(), v_mk, v_ev, coalesce(public.event_of_market(v_mk, v_ev), (select e.key from public.events e where e.key = nullif(s.event_key, ''))),
          coalesce(s.name, ''), coalesce(s.start_text, ''), v_at, coalesce(s.signed_in, false), true,
          s.shown, s.total, coalesce(s.listings, 0), coalesce(s.currency, ''), v_rows, p_scan->'summary',
-         coalesce(s.saved_by, '')
+         coalesce(s.saved_by, ''), v_scope, v_labels, v_resets
   from jsonb_populate_record(null::public.vg_scans, p_scan) s
   returning id into v_id;
-  return jsonb_build_object('stored', true, 'id', v_id, 'replaced', p_replace);
+  if not p_auto then
+    insert into public.vg_scan_enrolled (market, vg_event_id, since, user_id)
+    values (v_mk, v_ev, v_at, auth.uid()) on conflict do nothing;
+    get diagnostics v_new = row_count;
+  end if;
+  return jsonb_build_object('stored', true, 'id', v_id, 'replaced', p_replace, 'enrolled', v_new > 0);
 end $$;
 
--- Only an event's newest stored scan can be deleted (an undo), by anyone on
--- the team. -> { deleted: true } | { deleted: false, reason: gone | not_newest }
-create or replace function public.delete_vg_scan(p_id bigint) returns jsonb
-language plpgsql security definer set search_path = public as $$
-declare v_ev text; v_mk text; v_newest bigint;
+-- Any stored scan can be deleted, by anyone on the team (docs/plans/
+-- listing-scans.md D36, T14; only the newest before 7.17.0). The scan whose
+-- changes were measured against it (its summary.delta.fromId) gets
+-- p_next_delta in the same step: its changes against the scan before the
+-- deleted one (SK.market.redelta), or null when that one isn't stored any
+-- more. p_next: that scan's id as the caller saw it (null: it saw none, as a
+-- 7.16.0 PC deleting the newest).
+-- -> { deleted: true, next } | { deleted: false, reason, next }
+--    gone        the scan is not there
+--    not_newest  p_next is null but a scan depends on it (a newer one came)
+--    changed     p_next is not the scan that depends on it: read again
+-- Refused (raised): not_member, bad_delta (p_next_delta not an object).
+drop function if exists public.delete_vg_scan(bigint);
+create or replace function public.delete_vg_scan(p_id bigint, p_next bigint default null, p_next_delta jsonb default null)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare v_ev text; v_mk text; v_next bigint; v_delta jsonb := nullif(p_next_delta, 'null'::jsonb);
 begin
   if not public.is_member() then raise exception 'not_member: not on the team'; end if;
+  if v_delta is not null and jsonb_typeof(v_delta) <> 'object' then raise exception 'bad_delta: the changes are an object or null'; end if;
   select vg_event_id, market into v_ev, v_mk from public.vg_scans where id = p_id;
   if not found then return jsonb_build_object('deleted', false, 'reason', 'gone'); end if;
   perform pg_advisory_xact_lock(hashtext(public.scan_lock(v_mk, v_ev)));
-  select id into v_newest from public.vg_scans where market = v_mk and vg_event_id = v_ev order by scanned_at desc limit 1;
-  if v_newest is distinct from p_id then return jsonb_build_object('deleted', false, 'reason', 'not_newest'); end if;
+  if not exists (select 1 from public.vg_scans where id = p_id) then
+    return jsonb_build_object('deleted', false, 'reason', 'gone');
+  end if;
+  select id into v_next from public.vg_scans
+   where market = v_mk and vg_event_id = v_ev and id <> p_id and summary->'delta'->>'fromId' = p_id::text
+   order by scanned_at limit 1;
+  if v_next is distinct from p_next then
+    return jsonb_build_object('deleted', false, 'reason', case when p_next is null then 'not_newest' else 'changed' end, 'next', v_next);
+  end if;
+  if v_next is not null then
+    update public.vg_scans set summary = jsonb_set(summary, '{delta}', coalesce(v_delta, 'null'::jsonb)) where id = v_next;
+  end if;
   delete from public.vg_scans where id = p_id;
-  return jsonb_build_object('deleted', true);
+  return jsonb_build_object('deleted', true, 'next', v_next);
 end $$;
 
 -- One event's UTC day becomes its daily record, made by a PC (the one holding
@@ -888,6 +1073,142 @@ drop function if exists public.save_market_scan(jsonb, jsonb);
 drop function if exists public.cleanup_market_scans();
 drop table if exists public.vg_market_listings;
 drop table if exists public.vg_market_scans;
+
+-- ------------------------------------------------------ platform layouts
+-- docs/plans/listing-scans.md D30, T1-T3 (2026-12-08). A layout is the set of
+-- sections a marketplace draws for an event: StubHub's venue configuration,
+-- viagogo's map. Section IDs belong to the layout, not to the event or the
+-- venue: StubHub gives every section new IDs in another configuration of the
+-- same hall, viagogo mostly keeps them (plan section 2.5). The team's: any PC
+-- that opens an event page sends what it saw through put_layout, the only
+-- writer, which writes only what is new or changed.
+--   layout_id  StubHub's venueConfig.id; viagogo's map number, or 'h:' and a
+--              hash of the sorted section IDs when the page shows none
+--   venue_id   the venue it draws: set once, never moved
+--   label      StubHub's description of the configuration; '' on viagogo
+--   sections   [[id, name, zone, short]], sorted by id; zone: StubHub's zone
+--              name, '' on viagogo; short: the name's short name
+--              (section_short, docs/plans/sector-short-names.md T2), worked
+--              out here, never taken from a PC
+--   sig        md5 of label and sections: an unchanged page writes nothing
+create table if not exists public.platform_layouts (
+  market     text not null check (market in ('viagogo', 'stubhub')),
+  layout_id  text not null,
+  venue_id   text references public.venues (id) on delete set null,
+  label      text not null default '',
+  sections   jsonb not null,
+  sig        text not null,
+  updated_at timestamptz not null default now(),
+  primary key (market, layout_id)
+);
+
+-- which layout a platform's event is drawn with (T2): a table of its own, so
+-- a form save of events.links never drops it, two PCs never overwrite each
+-- other's edit of an event, and untracked events have one too. About 80 bytes
+-- an event: no cleanup.
+create table if not exists public.platform_event_layouts (
+  market     text not null,
+  event_id   text not null,
+  layout_id  text not null,
+  updated_at timestamptz not null default now(),
+  primary key (market, event_id),
+  foreign key (market, layout_id) references public.platform_layouts (market, layout_id) on delete cascade
+);
+
+-- The only way layouts are written. p_layout: { id, label, sections:
+-- [[id, name, zone]] } as SK.layouts.toArg gives it (a 4th value, the short
+-- name, is ignored: it is worked out here); the sections are trimmed and
+-- sorted here and the sig taken here. p_venue_id: the venue of
+-- the event the page shows, when the PC knows it (an unknown one is ignored).
+-- -> { layout: new | changed | same, event: new | changed | same,
+--      venue: set | kept | none, venue_id, sig }
+--    venue  set: this call gave the layout its venue; kept: it had one
+--           already (never moved); none: it has none
+-- Refused (raised): not_member, bad_layout (market, event id, a layout id
+-- not 1-40 letters, digits, ':' '_' '-', a label over 120, not 1-3000
+-- sections, a section that is not [id, name, zone] or [id, name, zone,
+-- short], an id not 1-20 digits or there twice, a name over 120, a zone
+-- over 60).
+create or replace function public.put_layout(p_market text, p_event_id text, p_layout jsonb, p_venue_id text default null)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare
+  v_mk text := coalesce(p_market, '');
+  v_lid text := btrim(coalesce(p_layout ->> 'id', ''));
+  v_label text := btrim(coalesce(p_layout ->> 'label', ''));
+  v_in jsonb := p_layout -> 'sections';
+  v_shape int; v_badid int; v_long int; v_twice int;
+  v_secs jsonb; v_sig text; v_venue text; v_old record; v_cur text;
+  v_layout text; v_event text; v_vset text;
+begin
+  if not public.is_member() then raise exception 'not_member: not on the team'; end if;
+  if v_mk not in ('viagogo', 'stubhub') then raise exception 'bad_layout: market is viagogo or stubhub'; end if;
+  if coalesce(p_event_id, '') !~ '^\d{5,}$' then raise exception 'bad_layout: event id missing or wrong'; end if;
+  if v_lid !~ '^[A-Za-z0-9:_-]{1,40}$' then raise exception 'bad_layout: the layout id is 1-40 letters, digits, : _ or -'; end if;
+  if char_length(v_label) > 120 then raise exception 'bad_layout: the label is too long (120 at most)'; end if;
+  if jsonb_typeof(v_in) is distinct from 'array' then raise exception 'bad_layout: sections are a list'; end if;
+  if jsonb_array_length(v_in) not between 1 and 3000 then raise exception 'bad_layout: 1 to 3000 sections'; end if;
+  select count(*) filter (where jsonb_typeof(e) is distinct from 'array' or jsonb_array_length(e) > 4),
+         count(*) filter (where btrim(coalesce(e ->> 0, '')) !~ '^\d{1,20}$'),
+         count(*) filter (where char_length(btrim(coalesce(e ->> 1, ''))) > 120 or char_length(btrim(coalesce(e ->> 2, ''))) > 60),
+         count(*) - count(distinct btrim(coalesce(e ->> 0, '')))
+    into v_shape, v_badid, v_long, v_twice
+    from jsonb_array_elements(v_in) e;
+  if v_shape > 0 then raise exception 'bad_layout: a section is [id, name, zone] or [id, name, zone, short]'; end if;
+  if v_badid > 0 then raise exception 'bad_layout: a section id is 1-20 digits'; end if;
+  if v_long > 0 then raise exception 'bad_layout: a section name is 120 at most, a zone 60'; end if;
+  if v_twice > 0 then raise exception 'bad_layout: a section id is there twice'; end if;
+  select jsonb_agg(jsonb_build_array(x.id, x.name, x.zone, public.section_short(x.name)) order by length(x.id), x.id) into v_secs
+    from (select btrim(e ->> 0) id, btrim(coalesce(e ->> 1, '')) as name, btrim(coalesce(e ->> 2, '')) zone
+            from jsonb_array_elements(v_in) e) x;
+  v_sig := md5(v_label || '|' || v_secs::text);
+  select id into v_venue from public.venues where id = nullif(btrim(coalesce(p_venue_id, '')), '');
+  -- two PCs on the same layout or event at once: one waits for the other
+  perform pg_advisory_xact_lock(hashtext('layout:' || v_mk || ':' || v_lid));
+  perform pg_advisory_xact_lock(hashtext('layoutev:' || v_mk || ':' || p_event_id));
+  select venue_id, sig into v_old from public.platform_layouts where market = v_mk and layout_id = v_lid;
+  if not found then
+    insert into public.platform_layouts (market, layout_id, venue_id, label, sections, sig)
+    values (v_mk, v_lid, v_venue, v_label, v_secs, v_sig);
+    v_layout := 'new';
+    v_vset := case when v_venue is null then 'none' else 'set' end;
+  else
+    v_layout := case when v_old.sig = v_sig then 'same' else 'changed' end;
+    v_vset := case when v_old.venue_id is not null then 'kept' when v_venue is null then 'none' else 'set' end;
+    if v_layout = 'changed' then
+      update public.platform_layouts set label = v_label, sections = v_secs, sig = v_sig, updated_at = now(),
+             venue_id = coalesce(venue_id, v_venue)
+       where market = v_mk and layout_id = v_lid;
+    elsif v_vset = 'set' then
+      update public.platform_layouts set venue_id = v_venue where market = v_mk and layout_id = v_lid;
+    end if;
+  end if;
+  select layout_id into v_cur from public.platform_event_layouts where market = v_mk and event_id = p_event_id;
+  if not found then
+    insert into public.platform_event_layouts (market, event_id, layout_id) values (v_mk, p_event_id, v_lid);
+    v_event := 'new';
+  elsif v_cur is distinct from v_lid then
+    update public.platform_event_layouts set layout_id = v_lid, updated_at = now() where market = v_mk and event_id = p_event_id;
+    v_event := 'changed';
+  else
+    v_event := 'same';
+  end if;
+  return jsonb_build_object('layout', v_layout, 'event', v_event, 'venue', v_vset,
+    'venue_id', coalesce(v_old.venue_id, v_venue), 'sig', v_sig);
+end $$;
+
+-- Every stored layout gets its short names (docs/plans/sector-short-names.md
+-- T4, S12), and its sig as put_layout takes it now: rerunning this file after
+-- the rule changes (a new rename) brings every layout up to date. Its time is
+-- left alone: nothing a PC sees changed.
+update public.platform_layouts p
+   set sections = x.secs, sig = md5(p.label || '|' || x.secs::text)
+  from (select l.market, l.layout_id,
+               (select jsonb_agg(jsonb_build_array(e ->> 0, coalesce(e ->> 1, ''), coalesce(e ->> 2, ''), public.section_short(e ->> 1)) order by o)
+                  from jsonb_array_elements(l.sections) with ordinality s(e, o)) as secs
+          from public.platform_layouts l
+         where jsonb_typeof(l.sections) = 'array') x
+ where p.market = x.market and p.layout_id = x.layout_id and x.secs is not null
+   and (p.sections is distinct from x.secs or p.sig is distinct from md5(p.label || '|' || x.secs::text));
 
 -- ------------------------------------------------------------- tickets
 -- A ticket is one page of a ticket PDF, with its own file: listings link to
@@ -1744,7 +2065,7 @@ end $$;
 create or replace function public.check_venue() returns trigger
 language plpgsql security definer set search_path = public as $$
 declare
-  v_s jsonb; v_code text; v_name text; v_keys text[] := '{}'; v_out jsonb := '[]'::jsonb;
+  v_s jsonb; v_code text; v_name text; v_stand text; v_keys text[] := '{}'; v_out jsonb := '[]'::jsonb;
   v_alias text; v_aliases text[] := '{}'; v_akeys text[] := '{}'; v_other record;
 begin
   new.name := btrim(coalesce(new.name, ''));
@@ -1775,7 +2096,9 @@ begin
   end loop;
   new.aliases := v_aliases;
   new.map_id := btrim(coalesce(new.map_id, ''));
-  -- sections: [{ code, name }], codes unique once folded
+  -- sections: [{ code, name, stand? }], codes unique once folded. stand: the
+  -- tribune a sector belongs to (docs/plans/listing-scans.md D6, D26), free text;
+  -- '' is the same as none and is left out
   if jsonb_typeof(new.sections) is distinct from 'array' then raise exception 'bad_venue: sections must be a list'; end if;
   if jsonb_array_length(new.sections) > 2000 then raise exception 'bad_venue: too many sections (2000 at most)'; end if;
   for v_s in select value from jsonb_array_elements(new.sections) loop
@@ -1783,11 +2106,14 @@ begin
     if jsonb_typeof(v_s) is distinct from 'object' then raise exception 'bad_venue: a section is { code, name }'; end if;
     v_code := btrim(coalesce(v_s ->> 'code', ''));
     v_name := btrim(coalesce(v_s ->> 'name', ''));
+    v_stand := btrim(coalesce(v_s ->> 'stand', ''));
     if v_code = '' or public.norm_key(v_code) = '' then raise exception 'bad_venue: every section needs a code'; end if;
     if char_length(v_code) > 40 or char_length(v_name) > 80 then raise exception 'bad_venue: section % is too long', v_code; end if;
+    if char_length(v_stand) > 40 then raise exception 'bad_venue: the stand of section % is too long (40 at most)', v_code; end if;
     if public.norm_key(v_code) = any(v_keys) then raise exception 'bad_venue: section % is there twice', v_code; end if;
     v_keys := v_keys || public.norm_key(v_code);
-    v_out := v_out || jsonb_build_array(jsonb_build_object('code', v_code, 'name', v_name));
+    v_out := v_out || jsonb_build_array(jsonb_build_object('code', v_code, 'name', v_name)
+      || case when v_stand = '' then '{}'::jsonb else jsonb_build_object('stand', v_stand) end);
   end loop;
   new.sections := v_out;
   new.notes := btrim(coalesce(new.notes, ''));
@@ -2134,19 +2460,27 @@ create trigger listings_drop_pin after insert or update of status, market, event
 
 -- The sector of an event a section's text names, folded ("e 106" = E106):
 -- a ticket site's sectors, or a hand-made event's venue sections (the code is
--- the id). null when none does.
+-- the id); else, when none is, the one its short name is ("Floor General
+-- Admission" = GA, "Section 101" = 101: section_short,
+-- docs/plans/sector-short-names.md T5). null when none does.
 create or replace function public.sector_of_text(p_key text, p_text text) returns text
 language sql stable security definer set search_path = public as $$
-  select s.id from (
-    select coalesce(x ->> 'id', x ->> 'code') as id, x ->> 'code' as code
+  with s as (
+    select coalesce(x ->> 'id', x ->> 'code') as id, public.norm_key(x ->> 'code') as k
       from public.events e, jsonb_array_elements(case when jsonb_typeof(e.sectors) = 'array' then e.sectors else '[]'::jsonb end) x
      where e.key = p_key and e.site is not null
     union all
-    select x ->> 'code', x ->> 'code'
+    select x ->> 'code', public.norm_key(x ->> 'code')
       from public.events e join public.venues v on v.id = e.venue_id, jsonb_array_elements(v.sections) x
      where e.key = p_key and e.site is null
-  ) s
-  where public.norm_key(p_text) <> '' and public.norm_key(s.code) = public.norm_key(p_text)
+  ),
+  t as (select public.norm_key(p_text) as k, public.norm_key(public.section_short(p_text)) as short)
+  select id from (
+    select s.id, 1 as pass from s, t where t.k <> '' and s.k = t.k
+    union all
+    select s.id, 2 from s, t where t.short <> '' and t.short <> t.k and s.k = t.short
+  ) hit
+  order by pass
   limit 1
 $$;
 
@@ -2439,7 +2773,8 @@ end $$;
 --    deleted or renamed afterwards is never brought back. (CCH Hamburg joined
 --    on 2026-12-05; a table filled before then gets it from Settings → Venues
 --    in the app, Drawn map. Its map shows either way: the app knows the hall
---    by its sector codes.)
+--    by its sector codes. Wembley, drawn on 2026-12-11, is not seeded here:
+--    the team made that venue, and "Wembley Stadium, London" below fills it.)
 do $$ begin
   if not exists (select 1 from public.venues) then
     insert into public.venues (id, name, city, country, tz, kind, aliases, map_id, sections) values
@@ -2470,6 +2805,21 @@ select 'v' || substr(md5(public.norm_key(t.txt)), 1, 12), left(t.txt, 120), arra
          order by public.norm_key(x.txt), x.txt) t
  where public.match_venue(t.txt) is null
 on conflict do nothing;
+
+-- 2b. Air Albania's stands (docs/plans/listing-scans.md D6): each section the
+--     stand of its letter (N, E, S, V, W) and the corners their own
+--     ('Corners'), as SK.ebileta.standOf groups them. Only while none of its
+--     sections has a stand yet: stands the team sets or changes later stay.
+update public.venues v set sections = (
+    select jsonb_agg(case
+        when x.s ? 'stand' then x.s
+        when upper(x.s ->> 'code') = any (array['N106', 'N206', 'N207', 'E101', 'E201', 'E202', 'E210', 'E109', 'E211', 'S201', 'S101', 'S202'])
+          then x.s || '{"stand": "Corners"}'::jsonb
+        when upper(x.s ->> 'code') ~ '^[NESVW][0-9]{3}$' then x.s || jsonb_build_object('stand', upper(left(x.s ->> 'code', 1)))
+        else x.s end order by x.n)
+      from jsonb_array_elements(v.sections) with ordinality x(s, n))
+ where v.id = 'air-albania' and jsonb_typeof(v.sections) = 'array' and jsonb_array_length(v.sections) > 0
+   and not exists (select 1 from jsonb_array_elements(v.sections) e where e ? 'stand');
 
 -- 3. Ticket-site events get their venue, and their local day and time from
 --    the split of their title (extra.info), while that slot is free. A day or
@@ -3224,6 +3574,19 @@ language sql stable as $$
      and s.vg_event_id = any(coalesce((p_ids)[1:200], '{}'::text[]))
    order by s.vg_event_id, s.scanned_at desc $$;
 
+-- the newest scan of each of these events that restarted its scheduled-scan
+-- timer (resets, docs/plans/listing-scans.md D23), for the PC running the
+-- schedule (bg/listscan.js): at most 500 ids, one platform. Asked as the
+-- caller: the team-read rule of vg_scans applies.
+create or replace function public.vg_scan_resets(p_ids text[], p_market text default 'viagogo')
+returns table (vg_event_id text, scanned_at timestamptz, saved_by text)
+language sql stable as $$
+  select distinct on (s.vg_event_id) s.vg_event_id, s.scanned_at, s.saved_by
+    from public.vg_scans s
+   where s.market = coalesce(nullif(p_market, ''), 'viagogo') and s.resets
+     and s.vg_event_id = any(coalesce((p_ids)[1:500], '{}'::text[]))
+   order by s.vg_event_id, s.scanned_at desc $$;
+
 -- ---------------------------------------------------------- section names
 -- docs/plans/stubhub.md, phase 1 (2026-12-05). The names the marketplaces give
 -- a venue's sections (viagogo now, StubHub from phase 2) and what each one is
@@ -3235,7 +3598,7 @@ language sql stable as $$
 -- the names it saw (add_section_names); anyone maps one (map_section_name)
 -- or deletes it (drop_section_name), and the listings, sales and last sales
 -- with that name are read again in the same step, everyone's (rematch_by).
---   name_key    the name folded (name_key below, SK.names.keyOf)
+--   name_key    the name folded (name_key, SK.names.keyOf)
 --   label       the name as the platform first wrote it
 --   platform_id the platform's own id of the section (viagogo's map sprite)
 --   codes       the sectors it covers, as the event's sectors or the venue's
@@ -3243,17 +3606,7 @@ language sql stable as $$
 --   how         auto (today's rules matched it, or it is not mapped yet) |
 --               picked (by a person) | off (Not a section)
 --   first_seen, last_seen  the stored scans it was in (last_seen moves once a day at most)
-
--- Accents off, letters and digits only, upper case: "Parkétt-links" =
--- "PARKETTLINKS". SK.names.keyOf is the same rule with the same two strings
--- (tests/names.test.js checks they match).
-create or replace function public.name_key(p text) returns text
-language sql immutable as $$
-  select upper(regexp_replace(translate(replace(replace(coalesce(p, ''), 'ß', 'ss'), 'ẞ', 'SS'),
-    'ÀÁÂÃÄÅÇÈÉÊËÌÍÎÏÑÒÓÔÕÖØÙÚÛÜÝàáâãäåçèéêëìíîïñòóôõöøùúûüýÿĀāĂăĄąĆćĈĉĊċČčĎďĐđĒēĔĕĖėĘęĚěĜĝĞğĠġĢģĤĥĦħĨĩĪīĬĭĮįİıĴĵĶķĹĺĻļĽľĿŀŁłŃńŅņŇňŌōŎŏŐőŔŕŖŗŘřŚśŜŝŞşŠšŢţŤťŦŧŨũŪūŬŭŮůŰűŲųŴŵŶŷŸŹźŻżŽžƀƚƠơƯưǍǎǏǐǑǒǓǔǕǖǗǘǙǚǛǜǞǟǠǡǦǧǨǩǪǫǬǭǰǴǵǸǹǺǻȀȁȂȃȄȅȆȇȈȉȊȋȌȍȎȏȐȑȒȓȔȕȖȗȘșȚțȞȟȦȧȨȩȪȫȬȭȮȯȰȱȲȳ',
-    'AAAAAACEEEEIIIINOOOOOOUUUUYaaaaaaceeeeiiiinoooooouuuuyyAaAaAaCcCcCcCcDdDdEeEeEeEeEeGgGgGgGgHhHhIiIiIiIiIiJjKkLlLlLlLlLlNnNnNnOoOoOoRrRrRrSsSsSsSsTtTtTtUuUuUuUuUuUuWwYyYZzZzZzblOoUuAaIiOoUuUuUuUuUuAaAaGgKkOoOojGgNnAaAaAaEeEeIiIiOoOoRrRrUuUuSsTtHhAaEeOoOoOoOoYy'),
-    '[^A-Za-z0-9]', '', 'g'))
-$$;
+-- (name_key, the key of a name, is defined next to norm_key, at the top)
 
 -- The run that creates the table copies viagogo's old per-event picks in
 -- (events.extra.viagogo.sectors, the drawer's "remembered" sectors: D10) as
@@ -3338,7 +3691,10 @@ begin
   end loop;
   if cardinality(v_out) > 60 then raise exception 'bad_name: a name covers 60 sectors at most'; end if;
   new.codes := case when new.how = 'off' then '{}'::text[] else v_out end;
-  if tg_op = 'INSERT' or new.codes is distinct from old.codes or new.how is distinct from old.how then
+  -- a venue's codes shortened (rename_venue_sections) maps nothing anew: the
+  -- name keeps who mapped it
+  if (tg_op = 'INSERT' or new.codes is distinct from old.codes or new.how is distinct from old.how)
+     and coalesce(current_setting('sk.renaming', true), '') <> 'on' then
     new.updated_by := coalesce(auth.uid(), new.updated_by);
   end if;
   return new;
@@ -3510,6 +3866,432 @@ begin
   end loop;
   return jsonb_build_object('added', v_added, 'seen', v_seen, 'filled', v_filled);
 end $$;
+
+-- ------------------------------------------ short sector names: a venue's codes
+-- docs/plans/sector-short-names.md T8, S8-S11 (2026-12-11). Shorten a venue's
+-- section codes (section_short: "Section 101" -> "101", "Floor General
+-- Admission" -> "GA") and move everything that holds one of them, everyone's:
+--   the venue's sections; on its hand-made events (no site: their sector id
+--   is the code) lots, tickets, listings, sales, last sales, sector scans,
+--   prices and requests, the picked sectors of their scheduled scans
+--   (extra.listScan.codes) and of their stored scans (vg_scans.scope.codes),
+--   the drawer's remembered sectors (extra.viagogo.sectors); and the codes of
+--   the venue's section names and of its hand-made events' own names (they
+--   keep who mapped them). Alerts are history: kept as they are.
+-- Codes whose short names are the same (folded) become one: the code the
+-- rule leaves as it is wins, else one equal to it once folded, else the first.
+-- The others merge into it (merge: true): its description and stand win
+-- (filled from theirs only where it has none), and so does its price. A code
+-- that a rename made (GA, FS, US) with no description gets the old code as
+-- its description (owner 2026-12-11, Q2).
+--   p_dry  true: nothing changes; false: done in one step, only with the sig
+--          of the preview (p_sig): a venue that changed since is not touched
+--          and the answer is a new preview, with stale: true
+-- -> { dry, stale, sig (md5 of the venue's sections), pairs: [{ from, to,
+--      merge }], counts: { events, lots, tickets, listings, sales, lastSales,
+--      prices, scans, requests, scopes, remembered, names } }
+-- Any member may (a venue is the team's to edit); refused: not_member,
+-- bad_venue (no such venue).
+create or replace function public.rename_venue_sections(p_venue_id text, p_dry boolean, p_sig text default null)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare
+  v_venue public.venues;
+  v_sig text;
+  v_pairs jsonb;
+  v_map jsonb;       -- { "<old code, folded>": "<new code>" }
+  v_rank jsonb;      -- { "<old code, folded>": 1 for the code that stays, 2+ for one merged into it }
+  v_secs jsonb;      -- the venue's sections after
+  v_events text[];   -- its hand-made events
+  v_counts jsonb;
+  v_stale boolean;
+begin
+  if not public.is_member() then raise exception 'not_member: not on the team'; end if;
+  -- two people on one venue at once: the second waits, then finds it changed
+  perform pg_advisory_xact_lock(hashtext('venue:' || coalesce(p_venue_id, '')));
+  select * into v_venue from public.venues where id = p_venue_id;
+  if not found then raise exception 'bad_venue: that venue no longer exists'; end if;
+  v_sig := md5(v_venue.sections::text);
+  v_stale := not coalesce(p_dry, true) and p_sig is distinct from v_sig;
+
+  with s as (
+    select x.o, btrim(coalesce(x.v ->> 'code', '')) as code, btrim(coalesce(x.v ->> 'name', '')) as name,
+           btrim(coalesce(x.v ->> 'stand', '')) as stand, public.section_short(x.v ->> 'code') as short,
+           public.section_rename(public.name_key(public.section_strip(x.v ->> 'code'))) is distinct from null
+             and public.section_rename(public.name_key(public.section_strip(x.v ->> 'code'))) <> public.name_key(public.section_strip(x.v ->> 'code')) as renamed
+      from jsonb_array_elements(case when jsonb_typeof(v_venue.sections) = 'array' then v_venue.sections else '[]'::jsonb end) with ordinality x(v, o)
+  ),
+  g as (
+    select s.*, case when public.norm_key(s.short) = '' then public.norm_key(s.code) else public.norm_key(s.short) end as gk
+      from s
+  ),
+  k as (
+    select g.*, first_value(g.o) over w as keeper from g
+    window w as (partition by g.gk order by (g.code = g.short) desc, (public.norm_key(g.code) = g.gk) desc, g.o)
+  ),
+  f as (
+    select k.*, (select case when public.norm_key(k2.short) = '' then k2.code else k2.short end from k k2 where k2.o = k.keeper) as final
+      from k
+  ),
+  kept as (
+    select f.o, f.final as code,
+           left(coalesce((select m.name from f m where m.gk = f.gk and m.name <> '' order by (m.o = f.keeper) desc, m.o limit 1),
+                         (select m.code from f m where m.gk = f.gk and m.renamed order by m.o limit 1), ''), 80) as name,
+           coalesce((select m.stand from f m where m.gk = f.gk and m.stand <> '' order by (m.o = f.keeper) desc, m.o limit 1), '') as stand
+      from f where f.o = f.keeper
+  )
+  select (select coalesce(jsonb_agg(jsonb_build_object('from', f.code, 'to', f.final, 'merge', f.o <> f.keeper) order by f.o), '[]'::jsonb)
+            from f where f.code <> f.final),
+         (select coalesce(jsonb_object_agg(public.norm_key(f.code), f.final), '{}'::jsonb) from f where f.code <> f.final),
+         (select coalesce(jsonb_object_agg(public.norm_key(f.code), case when f.o = f.keeper then 1 else 1 + f.o end), '{}'::jsonb)
+            from f where f.code <> f.final),
+         (select coalesce(jsonb_agg(jsonb_build_object('code', kept.code, 'name', kept.name)
+                   || case when kept.stand = '' then '{}'::jsonb else jsonb_build_object('stand', kept.stand) end order by kept.o), '[]'::jsonb)
+            from kept)
+    into v_pairs, v_map, v_rank, v_secs;
+
+  v_events := coalesce((select array_agg(e.key) from public.events e where e.venue_id = p_venue_id and e.site is null), '{}'::text[]);
+  v_counts := jsonb_build_object(
+    'events', cardinality(v_events),
+    'lots', (select count(*) from public.purchases x where x.event_key = any(v_events) and v_map ? public.norm_key(x.sector_id)),
+    'tickets', (select count(*) from public.tickets t join public.purchases p on p.id = t.purchase_id
+                 where p.event_key = any(v_events) and v_map ? public.norm_key(t.sector_id)),
+    'listings', (select count(*) from public.listings x where x.event_key = any(v_events) and v_map ? public.norm_key(x.sector_id)),
+    'sales', (select count(*) from public.sales x where x.event_key = any(v_events) and v_map ? public.norm_key(x.sector_id)),
+    'lastSales', (select count(*) from public.vg_last_sales x where x.event_key = any(v_events) and v_map ? public.norm_key(x.sector_id)),
+    'prices', (select count(*) from public.sector_prices x where x.event_key = any(v_events) and v_map ? public.norm_key(x.sector_id)),
+    'scans', (select count(*) from public.scans x where x.event_key = any(v_events) and v_map ? public.norm_key(x.sector_id)),
+    'requests', (select count(*) from public.requests x where x.event_key = any(v_events) and v_map ? public.norm_key(x.sec)),
+    'scopes', (select count(*) from public.events e where e.key = any(v_events) and jsonb_typeof(e.extra -> 'listScan' -> 'codes') = 'array'
+                  and exists (select 1 from jsonb_array_elements_text(e.extra -> 'listScan' -> 'codes') c where v_map ? public.norm_key(c)))
+            + (select count(*) from public.vg_scans x where x.event_key = any(v_events) and jsonb_typeof(x.scope -> 'codes') = 'array'
+                  and exists (select 1 from jsonb_array_elements_text(x.scope -> 'codes') c where v_map ? public.norm_key(c))),
+    'remembered', (select count(*) from public.events e where e.key = any(v_events) and jsonb_typeof(e.extra -> 'viagogo' -> 'sectors') = 'object'
+                  and exists (select 1 from jsonb_each_text(e.extra -> 'viagogo' -> 'sectors') x where v_map ? public.norm_key(x.value))),
+    'names', (select count(*) from public.section_names n where (n.venue_id = p_venue_id or n.event_key = any(v_events))
+                  and exists (select 1 from unnest(n.codes) c where v_map ? public.norm_key(c))));
+
+  if coalesce(p_dry, true) or v_stale or jsonb_array_length(v_pairs) = 0 then
+    return jsonb_build_object('dry', coalesce(p_dry, true) or v_stale, 'stale', v_stale, 'sig', v_sig, 'pairs', v_pairs, 'counts', v_counts);
+  end if;
+
+  update public.venues set sections = v_secs where id = p_venue_id;
+  perform set_config('sk.renaming', 'on', true);
+
+  update public.purchases x set sector_id = v_map ->> public.norm_key(x.sector_id)
+   where x.event_key = any(v_events) and v_map ? public.norm_key(x.sector_id);
+  update public.tickets t set sector_id = v_map ->> public.norm_key(t.sector_id)
+    from public.purchases p
+   where p.id = t.purchase_id and p.event_key = any(v_events) and v_map ? public.norm_key(t.sector_id);
+  update public.listings x set sector_id = v_map ->> public.norm_key(x.sector_id)
+   where x.event_key = any(v_events) and v_map ? public.norm_key(x.sector_id);
+  update public.sales x set sector_id = v_map ->> public.norm_key(x.sector_id)
+   where x.event_key = any(v_events) and v_map ? public.norm_key(x.sector_id);
+  update public.vg_last_sales x set sector_id = v_map ->> public.norm_key(x.sector_id)
+   where x.event_key = any(v_events) and v_map ? public.norm_key(x.sector_id);
+  update public.requests x set sec = v_map ->> public.norm_key(x.sec)
+   where x.event_key = any(v_events) and v_map ? public.norm_key(x.sec);
+
+  -- one price (and one sector scan) per event and sector: where two land on
+  -- one sector, the code that stays keeps its own, else the first one merged
+  delete from public.sector_prices x
+   where x.event_key = any(v_events) and v_map ? public.norm_key(x.sector_id)
+     and exists (select 1 from public.sector_prices o
+                  where o.event_key = x.event_key and o.sector_id <> x.sector_id
+                    and public.norm_key(coalesce(v_map ->> public.norm_key(o.sector_id), o.sector_id)) = public.norm_key(v_map ->> public.norm_key(x.sector_id))
+                    and coalesce((v_rank ->> public.norm_key(o.sector_id))::int, 0) < (v_rank ->> public.norm_key(x.sector_id))::int);
+  update public.sector_prices x set sector_id = v_map ->> public.norm_key(x.sector_id)
+   where x.event_key = any(v_events) and v_map ? public.norm_key(x.sector_id);
+  delete from public.scans x
+   where x.event_key = any(v_events) and v_map ? public.norm_key(x.sector_id)
+     and exists (select 1 from public.scans o
+                  where o.event_key = x.event_key and o.sector_id <> x.sector_id
+                    and public.norm_key(coalesce(v_map ->> public.norm_key(o.sector_id), o.sector_id)) = public.norm_key(v_map ->> public.norm_key(x.sector_id))
+                    and coalesce((v_rank ->> public.norm_key(o.sector_id))::int, 0) < (v_rank ->> public.norm_key(x.sector_id))::int);
+  update public.scans x set sector_id = v_map ->> public.norm_key(x.sector_id)
+   where x.event_key = any(v_events) and v_map ? public.norm_key(x.sector_id);
+
+  update public.events e
+     set extra = jsonb_set(e.extra, '{listScan,codes}',
+           to_jsonb(public.map_codes(array(select jsonb_array_elements_text(e.extra -> 'listScan' -> 'codes')), v_map)))
+   where e.key = any(v_events) and jsonb_typeof(e.extra -> 'listScan' -> 'codes') = 'array'
+     and exists (select 1 from jsonb_array_elements_text(e.extra -> 'listScan' -> 'codes') c where v_map ? public.norm_key(c));
+  update public.events e
+     set extra = jsonb_set(e.extra, '{viagogo,sectors}',
+           (select jsonb_object_agg(x.key, coalesce(v_map ->> public.norm_key(x.value), x.value))
+              from jsonb_each_text(e.extra -> 'viagogo' -> 'sectors') x))
+   where e.key = any(v_events) and jsonb_typeof(e.extra -> 'viagogo' -> 'sectors') = 'object'
+     and exists (select 1 from jsonb_each_text(e.extra -> 'viagogo' -> 'sectors') x where v_map ? public.norm_key(x.value));
+  update public.vg_scans x
+     set scope = jsonb_set(x.scope, '{codes}', to_jsonb(public.map_codes(array(select jsonb_array_elements_text(x.scope -> 'codes')), v_map)))
+   where x.event_key = any(v_events) and jsonb_typeof(x.scope -> 'codes') = 'array'
+     and exists (select 1 from jsonb_array_elements_text(x.scope -> 'codes') c where v_map ? public.norm_key(c));
+  update public.section_names n set codes = public.map_codes(n.codes, v_map)
+   where (n.venue_id = p_venue_id or n.event_key = any(v_events))
+     and exists (select 1 from unnest(n.codes) c where v_map ? public.norm_key(c));
+
+  perform set_config('sk.renaming', '', true);
+  return jsonb_build_object('dry', false, 'stale', false, 'sig', (select md5(v.sections::text) from public.venues v where v.id = p_venue_id),
+    'pairs', v_pairs, 'counts', v_counts);
+end $$;
+
+-- ------------------------------------------------ Wembley Stadium, London
+-- (2026-12-11) The venue the team added by hand for England vs Norway (Nations
+-- League, 30 March 2027, StubHub event 107683069), filled from StubHub's own
+-- venue configuration 1815837 of it: 154 sections, each with its StubHub ID,
+-- in six zones. A block's code is its number (101-144, 201-252, 501-552:
+-- Ticketmaster and viagogo write "Block 101"), its stand StubHub's zone
+-- (docs/plans/listing-scans.md D31). Only what is still empty is filled, so
+-- running this again changes nothing, and nothing the team set is changed:
+--   the venue    found by its name (or another spelling) Wembley Stadium,
+--                never made or brought back here; the app's drawing ('wembley',
+--                src/lib/venues.js), London, GB and stadium where not set, and
+--                Europe/London while the time zone is still the default
+--                Europe/Tirane (owner 2026-12-11)
+--   sections     the 148 blocks with their stands, while none of the venue's
+--                sections has a stand yet; a code already there (also
+--                "Block 101") keeps its place and takes its block's stand
+--   names        the venue's StubHub names (section_names): a block's name is
+--                that block ("Longside Lower 101" -> 101), a zone's own name its
+--                stand's blocks ("Club Level" -> 201-252); "Away Fan Section"
+--                is left to the team (StubHub does not say which blocks it is).
+--                A name a PC added unmapped is filled; a mapped one stays
+--   layout       StubHub's layout with its 154 IDs (platform_layouts, sorted
+--                and signed as put_layout does it), the venue set when it has
+--                none, and event 107683069 drawn with it. A PC on the page
+--                writes it again as the page has it then.
+do $$
+declare
+  v_id text;
+  v_lid constant text := '1815837';
+  v_label constant text := 'Football - Lower, Upper, 6x Checkboxes, AWAY fan';
+  -- [[id, name, zone]] as StubHub gives them
+  v_raw constant jsonb := '[["3338124","Away Fan Section","Away Fan Section"],
+     ["3338228","Club Level","Club Level"], ["3338352","Club Level 201","Club Level"], ["3338262","Club Level 202","Club Level"],
+     ["3338225","Club Level 203","Club Level"], ["3338263","Club Level 204","Club Level"], ["3338359","Club Level 205","Club Level"],
+     ["3338261","Club Level 206","Club Level"], ["3338277","Club Level 207","Club Level"], ["3338308","Club Level 208","Club Level"],
+     ["3338230","Club Level 209","Club Level"], ["3338250","Club Level 210","Club Level"], ["3338283","Club Level 211","Club Level"],
+     ["3338235","Club Level 212","Club Level"], ["3338223","Club Level 213","Club Level"], ["3338330","Club Level 214","Club Level"],
+     ["3338307","Club Level 215","Club Level"], ["3338284","Club Level 216","Club Level"], ["3338271","Club Level 217","Club Level"],
+     ["3338335","Club Level 218","Club Level"], ["3338265","Club Level 219","Club Level"], ["3338375","Club Level 220","Club Level"],
+     ["3338243","Club Level 221","Club Level"], ["3338259","Club Level 222","Club Level"], ["3338303","Club Level 223","Club Level"],
+     ["3338247","Club Level 224","Club Level"], ["3338270","Club Level 225","Club Level"], ["3338312","Club Level 226","Club Level"],
+     ["3338342","Club Level 227","Club Level"], ["3338364","Club Level 228","Club Level"], ["3338305","Club Level 229","Club Level"],
+     ["3338257","Club Level 230","Club Level"], ["3338326","Club Level 231","Club Level"], ["3338320","Club Level 232","Club Level"],
+     ["3338356","Club Level 233","Club Level"], ["3338336","Club Level 234","Club Level"], ["3338234","Club Level 235","Club Level"],
+     ["3338370","Club Level 236","Club Level"], ["3338338","Club Level 237","Club Level"], ["3338278","Club Level 238","Club Level"],
+     ["3338321","Club Level 239","Club Level"], ["3338306","Club Level 240","Club Level"], ["3338244","Club Level 241","Club Level"],
+     ["3338275","Club Level 242","Club Level"], ["3338272","Club Level 243","Club Level"], ["3338301","Club Level 244","Club Level"],
+     ["3338324","Club Level 245","Club Level"], ["3338296","Club Level 246","Club Level"], ["3338349","Club Level 247","Club Level"],
+     ["3338372","Club Level 248","Club Level"], ["3338353","Club Level 249","Club Level"], ["3338256","Club Level 250","Club Level"],
+     ["3338295","Club Level 251","Club Level"], ["3338316","Club Level 252","Club Level"],
+     ["3338346","Longside Lower","Longside Lower"], ["3338279","Longside Lower 101","Longside Lower"], ["3338340","Longside Lower 102","Longside Lower"],
+     ["3338236","Longside Lower 103","Longside Lower"], ["3338238","Longside Lower 104","Longside Lower"], ["3338268","Longside Lower 105","Longside Lower"],
+     ["3338311","Longside Lower 118","Longside Lower"], ["3338309","Longside Lower 119","Longside Lower"], ["3338287","Longside Lower 120","Longside Lower"],
+     ["3338323","Longside Lower 121","Longside Lower"], ["3338302","Longside Lower 122","Longside Lower"], ["3338344","Longside Lower 123","Longside Lower"],
+     ["3338274","Longside Lower 124","Longside Lower"], ["3338310","Longside Lower 125","Longside Lower"], ["3338374","Longside Lower 126","Longside Lower"],
+     ["3338249","Longside Lower 127","Longside Lower"], ["3338371","Longside Lower 140","Longside Lower"], ["3338373","Longside Lower 141","Longside Lower"],
+     ["3338325","Longside Lower 142","Longside Lower"], ["3338313","Longside Lower 143","Longside Lower"], ["3338351","Longside Lower 144","Longside Lower"],
+     ["3338314","Longside Upper","Longside Upper"], ["3338260","Longside Upper 501","Longside Upper"], ["3338355","Longside Upper 502","Longside Upper"],
+     ["3338315","Longside Upper 503","Longside Upper"], ["3338360","Longside Upper 504","Longside Upper"], ["3338366","Longside Upper 505","Longside Upper"],
+     ["3338362","Longside Upper 522","Longside Upper"], ["3338285","Longside Upper 523","Longside Upper"], ["3338245","Longside Upper 524","Longside Upper"],
+     ["3338293","Longside Upper 525","Longside Upper"], ["3338300","Longside Upper 526","Longside Upper"], ["3338343","Longside Upper 527","Longside Upper"],
+     ["3338345","Longside Upper 528","Longside Upper"], ["3338246","Longside Upper 529","Longside Upper"], ["3338266","Longside Upper 530","Longside Upper"],
+     ["3338242","Longside Upper 531","Longside Upper"], ["3338350","Longside Upper 548","Longside Upper"], ["3338333","Longside Upper 549","Longside Upper"],
+     ["3338348","Longside Upper 550","Longside Upper"], ["3338231","Longside Upper 551","Longside Upper"], ["3338237","Longside Upper 552","Longside Upper"],
+     ["3338239","Shortside Lower","Shortside Lower"], ["3338332","Shortside Lower 106","Shortside Lower"],
+     ["3338322","Shortside Lower 107","Shortside Lower"], ["3338328","Shortside Lower 108","Shortside Lower"],
+     ["3338240","Shortside Lower 109","Shortside Lower"], ["3338248","Shortside Lower 110","Shortside Lower"],
+     ["3338290","Shortside Lower 111","Shortside Lower"], ["3338341","Shortside Lower 112","Shortside Lower"],
+     ["3338233","Shortside Lower 113","Shortside Lower"], ["3338232","Shortside Lower 114","Shortside Lower"],
+     ["3338226","Shortside Lower 115","Shortside Lower"], ["3338329","Shortside Lower 116","Shortside Lower"],
+     ["3338251","Shortside Lower 117","Shortside Lower"], ["3338339","Shortside Lower 128","Shortside Lower"],
+     ["3338291","Shortside Lower 129","Shortside Lower"], ["3338331","Shortside Lower 130","Shortside Lower"],
+     ["3338281","Shortside Lower 131","Shortside Lower"], ["3338292","Shortside Lower 132","Shortside Lower"],
+     ["3338255","Shortside Lower 133","Shortside Lower"], ["3338298","Shortside Lower 134","Shortside Lower"],
+     ["3338282","Shortside Lower 135","Shortside Lower"], ["3338267","Shortside Lower 136","Shortside Lower"],
+     ["3338365","Shortside Lower 137","Shortside Lower"], ["3338317","Shortside Lower 138","Shortside Lower"],
+     ["3338286","Shortside Lower 139","Shortside Lower"],
+     ["3338327","Shortside Upper","Shortside Upper"], ["3338361","Shortside Upper 506","Shortside Upper"],
+     ["3338241","Shortside Upper 507","Shortside Upper"], ["3338227","Shortside Upper 508","Shortside Upper"],
+     ["3338258","Shortside Upper 509","Shortside Upper"], ["3338264","Shortside Upper 510","Shortside Upper"],
+     ["3338304","Shortside Upper 511","Shortside Upper"], ["3338297","Shortside Upper 512","Shortside Upper"],
+     ["3338347","Shortside Upper 513","Shortside Upper"], ["3338354","Shortside Upper 514","Shortside Upper"],
+     ["3338334","Shortside Upper 515","Shortside Upper"], ["3338363","Shortside Upper 516","Shortside Upper"],
+     ["3338289","Shortside Upper 517","Shortside Upper"], ["3338224","Shortside Upper 518","Shortside Upper"],
+     ["3338319","Shortside Upper 519","Shortside Upper"], ["3338358","Shortside Upper 520","Shortside Upper"],
+     ["3338254","Shortside Upper 521","Shortside Upper"], ["3338318","Shortside Upper 532","Shortside Upper"],
+     ["3338299","Shortside Upper 533","Shortside Upper"], ["3338229","Shortside Upper 534","Shortside Upper"],
+     ["3338269","Shortside Upper 535","Shortside Upper"], ["3338357","Shortside Upper 536","Shortside Upper"],
+     ["3338294","Shortside Upper 537","Shortside Upper"], ["3338368","Shortside Upper 538","Shortside Upper"],
+     ["3338273","Shortside Upper 539","Shortside Upper"], ["3338253","Shortside Upper 540","Shortside Upper"],
+     ["3338280","Shortside Upper 541","Shortside Upper"], ["3338276","Shortside Upper 542","Shortside Upper"],
+     ["3338367","Shortside Upper 543","Shortside Upper"], ["3338288","Shortside Upper 544","Shortside Upper"],
+     ["3338252","Shortside Upper 545","Shortside Upper"], ["3338337","Shortside Upper 546","Shortside Upper"],
+     ["3338369","Shortside Upper 547","Shortside Upper"]]'::jsonb;
+  v_blocks jsonb; v_secs jsonb; v_codes text[]; v_hit bigint; r record;
+begin
+  select v.id into v_id from public.venues v
+   where public.norm_key(v.name) = 'WEMBLEYSTADIUM'
+      or 'WEMBLEYSTADIUM' = any (select public.norm_key(a) from unnest(v.aliases) a)
+   order by (lower(v.city) = 'london') desc, v.created_at, v.id
+   limit 1;
+  if v_id is null then return; end if;
+
+  update public.venues v set map_id = n.map_id, city = n.city, country = n.country, kind = n.kind, tz = n.tz
+    from (select case when o.map_id = '' then 'wembley' else o.map_id end map_id,
+                 case when o.city = '' and not exists (select 1 from public.venues t where t.id <> o.id
+                        and lower(btrim(t.name)) = lower(btrim(o.name)) and lower(btrim(t.city)) = 'london')
+                      then 'London' else o.city end city,
+                 case when o.country = '' then 'GB' else o.country end country,
+                 case when o.kind = 'other' then 'stadium' else o.kind end kind,
+                 case when o.tz = 'Europe/Tirane' then 'Europe/London' else o.tz end tz
+            from public.venues o where o.id = v_id) n
+   where v.id = v_id and (v.map_id, v.city, v.country, v.kind, v.tz) is distinct from (n.map_id, n.city, n.country, n.kind, n.tz);
+
+  -- the blocks in their order, each with its stand
+  select jsonb_agg(jsonb_build_object('code', b.code, 'name', '', 'stand', b.zone) order by b.code::int) into v_blocks
+    from (select substring(e ->> 1 from '(\d{3})$') code, btrim(e ->> 2) zone
+            from jsonb_array_elements(v_raw) e where e ->> 1 ~ ' \d{3}$') b;
+  update public.venues v set sections = (
+      select jsonb_agg(x.s order by x.n) from (
+        select case when b.s is null then o.s else o.s || jsonb_build_object('stand', b.s ->> 'stand') end s, o.n
+          from jsonb_array_elements(v.sections) with ordinality o(s, n)
+          left join jsonb_array_elements(v_blocks) b(s)
+            on public.norm_key(public.section_short(o.s ->> 'code')) = public.norm_key(b.s ->> 'code')
+        union all
+        select b.s, 100000 + (b.s ->> 'code')::int from jsonb_array_elements(v_blocks) b(s)
+         where not exists (select 1 from jsonb_array_elements(v.sections) o(s)
+                            where public.norm_key(public.section_short(o.s ->> 'code')) = public.norm_key(b.s ->> 'code'))) x)
+   where v.id = v_id and jsonb_typeof(v.sections) = 'array'
+     and not exists (select 1 from jsonb_array_elements(v.sections) e where btrim(coalesce(e ->> 'stand', '')) <> '');
+
+  -- the StubHub names: each one mapped by the venue's codes as they are now
+  for r in select btrim(e ->> 0) sid, btrim(e ->> 1) label, btrim(e ->> 2) zone from jsonb_array_elements(v_raw) e loop
+    if r.label ~ ' \d{3}$' then
+      v_codes := array(select s ->> 'code' from public.venues v, jsonb_array_elements(v.sections) s
+                        where v.id = v_id and public.norm_key(public.section_short(s ->> 'code')) = substring(r.label from '(\d{3})$')
+                        order by (s ->> 'code') = substring(r.label from '(\d{3})$') desc limit 1);
+    elsif r.label = r.zone and r.label <> 'Away Fan Section' then
+      v_codes := array(select s ->> 'code' from public.venues v, jsonb_array_elements(v.sections) with ordinality x(s, n)
+                        where v.id = v_id and btrim(coalesce(s ->> 'stand', '')) = r.zone order by n);
+    else
+      continue;
+    end if;
+    continue when cardinality(v_codes) = 0;
+    v_hit := null;
+    insert into public.section_names as s (venue_id, market, name_key, label, platform_id, codes, how)
+    values (v_id, 'stubhub', public.name_key(r.label), r.label, r.sid, v_codes, 'auto')
+    on conflict (coalesce(venue_id, ''), coalesce(event_key, ''), market, name_key) do update
+       set codes = excluded.codes,
+           platform_id = case when s.platform_id = '' then excluded.platform_id else s.platform_id end
+     where s.how = 'auto' and cardinality(s.codes) = 0
+    returning s.id into v_hit;
+    -- a name mapped now: what it covers is read again
+    if v_hit is not null then perform public.rematch_by(public.name_events(v_id, null), 'stubhub', public.name_key(r.label)); end if;
+  end loop;
+
+  select jsonb_agg(jsonb_build_array(x.id, x.name, x.zone, public.section_short(x.name)) order by length(x.id), x.id) into v_secs
+    from (select btrim(e ->> 0) id, btrim(coalesce(e ->> 1, '')) as name, btrim(coalesce(e ->> 2, '')) zone
+            from jsonb_array_elements(v_raw) e) x;
+  insert into public.platform_layouts as p (market, layout_id, venue_id, label, sections, sig)
+  values ('stubhub', v_lid, v_id, v_label, v_secs, md5(v_label || '|' || v_secs::text))
+  on conflict (market, layout_id) do update set venue_id = excluded.venue_id where p.venue_id is null;
+  insert into public.platform_event_layouts (market, event_id, layout_id) values ('stubhub', '107683069', v_lid)
+  on conflict do nothing;
+end $$;
+
+-- ------------------------------------------------------- the 24-hour clock
+-- The team reads every time on the 24-hour clock (2026-12-11), so a time a
+-- site writes in 12 ("8:45 PM" in eBileta and Posttick titles, "Sat, 26 Sep
+-- • 8:45 PM" on viagogo) is stored as "20:45". The extension and the app
+-- turn it before saving (SK.util.to24h, the same rule: tests/db/schema.test.mjs
+-- checks they agree); the trigger below does it again for every write, so a
+-- PC on an older version cannot put a 12-hour time back.
+--   "8:45 PM" -> "20:45", "9 pm" -> "21:00", "12:30 a.m." -> "00:30",
+--   "20:45 PM" -> "20:45" (an hour past 12: the AM/PM goes); anything else is kept.
+create or replace function public.to_24h(p text) returns text
+language plpgsql immutable as $$
+declare
+  v  text := p;
+  h  int;
+  lead text;
+  ap constant text := '\s*%s(?:[Mm]\y|\.\s?[Mm]\.)';
+begin
+  if v is null or v !~ '[0-9]\s*[AaPp](?:[Mm]\y|\.\s?[Mm]\.)' then return v; end if;
+  for h in 1..12 loop
+    lead := '(^|[^0-9.:])' || case when h < 10 then '0?' else '' end || h;
+    v := regexp_replace(v, lead || ':([0-5][0-9])' || format(ap, '[Pp]'), '\1' || lpad((h % 12 + 12)::text, 2, '0') || ':\2', 'g');
+    v := regexp_replace(v, lead || format(ap, '[Pp]'), '\1' || lpad((h % 12 + 12)::text, 2, '0') || ':00', 'g');
+    v := regexp_replace(v, lead || ':([0-5][0-9])' || format(ap, '[Aa]'), '\1' || lpad((h % 12)::text, 2, '0') || ':\2', 'g');
+    v := regexp_replace(v, lead || format(ap, '[Aa]'), '\1' || lpad((h % 12)::text, 2, '0') || ':00', 'g');
+  end loop;
+  v := regexp_replace(v, '(^|[^0-9.:])(1[3-9]|2[0-3]):([0-5][0-9])' || format(ap, '[AaPp]'), '\1\2:\3', 'g');
+  v := regexp_replace(v, '(^|[^0-9.:])0?0:([0-5][0-9])' || format(ap, '[AaPp]'), '\100:\2', 'g');
+  return v;
+end $$;
+
+-- the scanned text of each table that holds one, on the 24-hour clock
+create or replace function public.clock_24h() returns trigger
+language plpgsql as $$
+begin
+  case tg_table_name
+    when 'events' then
+      new.title := public.to_24h(new.title);
+      new.date := public.to_24h(new.date);
+    when 'catalog' then
+      if jsonb_typeof(new.data -> 'title') = 'string' then
+        new.data := jsonb_set(new.data, '{title}', to_jsonb(public.to_24h(new.data ->> 'title')));
+      end if;
+      if jsonb_typeof(new.data -> 'date') = 'string' then
+        new.data := jsonb_set(new.data, '{date}', to_jsonb(public.to_24h(new.data ->> 'date')));
+      end if;
+    when 'listings', 'sales', 'vg_last_sales' then
+      new.title := public.to_24h(new.title);
+      new.event_when := public.to_24h(new.event_when);
+    when 'purchases' then
+      new.event_title := public.to_24h(new.event_title);
+    when 'alerts' then
+      new.title := public.to_24h(new.title);
+      new.message := public.to_24h(new.message);
+  end case;
+  return new;
+end $$;
+
+do $$
+declare t text;
+begin
+  foreach t in array array['events', 'catalog', 'listings', 'sales', 'vg_last_sales', 'purchases', 'alerts'] loop
+    execute format('drop trigger if exists clock_24h on public.%I', t);
+    execute format('create trigger clock_24h before insert or update on public.%I for each row execute function public.clock_24h()', t);
+  end loop;
+end $$;
+
+-- once: what was stored before, on the 24-hour clock (running it again finds
+-- nothing). An event is done one by one: one that its own check now refuses
+-- keeps its text instead of stopping this file.
+do $$
+declare r record;
+begin
+  for r in select key from public.events where title is distinct from public.to_24h(title) or date is distinct from public.to_24h(date) loop
+    begin
+      update public.events set title = public.to_24h(title), date = public.to_24h(date) where key = r.key;
+    exception when others then
+      raise notice 'event % keeps its 12-hour time: %', r.key, sqlerrm;
+    end;
+  end loop;
+end $$;
+update public.catalog set data = data
+ where data ->> 'title' is distinct from public.to_24h(data ->> 'title') or data ->> 'date' is distinct from public.to_24h(data ->> 'date');
+update public.listings set title = public.to_24h(title), event_when = public.to_24h(event_when)
+ where title is distinct from public.to_24h(title) or event_when is distinct from public.to_24h(event_when);
+update public.sales set title = public.to_24h(title), event_when = public.to_24h(event_when)
+ where title is distinct from public.to_24h(title) or event_when is distinct from public.to_24h(event_when);
+update public.vg_last_sales set title = public.to_24h(title), event_when = public.to_24h(event_when)
+ where title is distinct from public.to_24h(title) or event_when is distinct from public.to_24h(event_when);
+update public.purchases set event_title = public.to_24h(event_title)
+ where event_title is distinct from public.to_24h(event_title);
+update public.alerts set title = public.to_24h(title), message = public.to_24h(message)
+ where title is distinct from public.to_24h(title) or message is distinct from public.to_24h(message);
 
 -- --------------------------------------------------------------- triggers
 drop trigger if exists tickets_check on public.tickets;
@@ -3768,12 +4550,25 @@ create policy own_rows on public.event_features for all to authenticated
 -- viagogo stored scans (each person's own before 2026-12-01) and their daily
 -- records: the whole team reads them; nobody writes them straight (no policy
 -- for it, and the grants below take the right away): only save_vg_scan,
--- delete_vg_scan and compact_vg_day change them
+-- delete_vg_scan and compact_vg_day change them (and vg_scan_enrolled: only
+-- save_vg_scan)
 drop policy if exists own_rows on public.vg_scans;
 do $$
 declare t text;
 begin
-  foreach t in array array['vg_scans', 'vg_scan_days'] loop
+  foreach t in array array['vg_scans', 'vg_scan_days', 'vg_scan_enrolled'] loop
+    execute format('alter table public.%I enable row level security', t);
+    execute format('drop policy if exists team_read on public.%I', t);
+    execute format('create policy team_read on public.%I for select to authenticated using (public.is_member())', t);
+  end loop;
+end $$;
+
+-- platform layouts (docs/plans/listing-scans.md D30): the whole team reads
+-- them; only put_layout writes them (the grants below take the right away)
+do $$
+declare t text;
+begin
+  foreach t in array array['platform_layouts', 'platform_event_layouts'] loop
     execute format('alter table public.%I enable row level security', t);
     execute format('drop policy if exists team_read on public.%I', t);
     execute format('create policy team_read on public.%I for select to authenticated using (public.is_member())', t);
@@ -3792,7 +4587,9 @@ revoke insert, update, delete on public.team_prices from authenticated;
 revoke insert, update, delete on public.shared_lots, public.shared_tickets, public.shared_links,
   public.shared_listings, public.shared_sales, public.shared_reservations from authenticated;
 -- viagogo stored scans and daily records change only through their functions (the app included)
-revoke insert, update, delete on public.vg_scans, public.vg_scan_days from authenticated;
+revoke insert, update, delete on public.vg_scans, public.vg_scan_days, public.vg_scan_enrolled from authenticated;
+-- and the platforms' layouts only through put_layout
+revoke insert, update, delete on public.platform_layouts, public.platform_event_layouts from authenticated;
 -- what a teammate holds for you is read only, and handovers change only through their functions
 revoke insert, update, delete on public.held_lots, public.held_tickets, public.held_links,
   public.held_listings, public.held_sales, public.handovers, public.handover_items from authenticated;
@@ -3811,8 +4608,9 @@ grant execute on function public.is_member(), public.claim_lease(text, text, int
   public.drop_share(text), public.share_check(text[]), public.share_sell(text[], text), public.share_reserve(text[], text),
   public.share_unlink(text, text[]), public.share_sold_elsewhere(text, jsonb), public.share_drop_elsewhere(text, text),
   public.sees_sale(text), public.banked(text), public.shared_file(text),
-  public.save_vg_scan(jsonb, bigint, boolean), public.delete_vg_scan(bigint),
-  public.compact_vg_day(text, date, bigint[], jsonb, text), public.scan_lock(text, text) to authenticated;
+  public.save_vg_scan(jsonb, bigint, boolean), public.delete_vg_scan(bigint, bigint, jsonb),
+  public.compact_vg_day(text, date, bigint[], jsonb, text), public.scan_lock(text, text),
+  public.put_layout(text, text, jsonb, text) to authenticated;
 grant execute on function public.norm_key(text), public.match_venue(text), public.check_venue(), public.check_event(),
   public.check_request_event(), public.delete_event(text), public.vg_ids_of(jsonb), public.event_of_vg(text),
   public.sh_ids_of(jsonb), public.event_of_market(text, text),
@@ -3833,7 +4631,7 @@ grant execute on function public.offer_transfer(text, text, uuid, text[], int), 
   public.file_in_use(text[]) to authenticated;
 revoke execute on function public.transfer_check(text, text[], int) from authenticated, anon, public;
 -- features per event: the check of a row, and the newest stored scan per viagogo event
-grant execute on function public.check_event_features(), public.vg_scan_latest(text[], text) to authenticated;
+grant execute on function public.check_event_features(), public.vg_scan_latest(text[], text), public.vg_scan_resets(text[], text) to authenticated;
 -- section names: the key, the check, the lookup, and mapping, deleting and
 -- adding names (each reads again what the name covers); the step that does
 -- that reading is theirs alone
@@ -3842,6 +4640,12 @@ grant execute on function public.name_key(text), public.check_section_name(), pu
   public.map_section_name(text, text, text, text, text[], text, text), public.drop_section_name(bigint),
   public.add_section_names(text, text, text, jsonb) to authenticated;
 revoke execute on function public.rematch_by(text[], text, text) from authenticated, anon, public;
+-- short sector names (docs/plans/sector-short-names.md): the rule, for the
+-- app too, and the venue's Shorten names (members only, checked inside)
+grant execute on function public.section_strip(text), public.section_rename(text), public.section_short(text),
+  public.map_codes(text[], jsonb), public.rename_venue_sections(text, boolean, text) to authenticated;
+-- the 24-hour clock: the rule (the app may read it too) and the trigger that keeps every write on it
+grant execute on function public.to_24h(text), public.clock_24h() to authenticated;
 
 -- ------------------------------------------------------------ the team
 -- Who is on the team lives in supabase/team.sql, kept off GitHub because it

@@ -1,9 +1,9 @@
 /* Run with:  node --test tests/
  *
  * The team's stored viagogo scans (bg/scandays.js), against a stand-in for
- * Supabase (Remote): the gate that lets a PC scan an event by itself at most
- * once an hour for the whole team (signed out, a scan stored in the last
- * hour, a PC holding the event, a claim lost), the hold a PC keeps after an
+ * Supabase (Remote): the gate that lets a PC scan an event by hand (signed
+ * out, a PC holding the event, a claim lost; since 7.17.0 a scan stored in
+ * the last hour no longer holds it), the hold a PC keeps after an
  * almost identical scan, and the roll-up of every day older than 168 hours
  * into one daily record (the cutoff, the grouping, a full page, scans from
  * before summaries, the answers it skips, 30 days a run).
@@ -63,15 +63,13 @@ test('gate: signed out of Seat Tracker, no scan by itself, and nothing asked of 
   assert.equal(w.calls.length, 0);
 });
 
-test('gate: a scan of this event stored in the last 60 minutes holds the hour', async () => {
-  const w = load({ listVgScans: () => [listed(NOW - 3 * HOUR), listed(NOW - 59 * 60e3, 'Ana\'s PC')] });
+test('gate (7.17.0): a scan stored a minute ago no longer holds a scan by hand; the lease is still taken', async () => {
+  const w = load({ listVgScans: () => [listed(NOW - 3 * HOUR), listed(NOW - 60e3, 'Ana\'s PC')] });
   const g = await w.D.gate(ME, EV, NOW);
-  assert.equal(g.go, false);
-  assert.equal(g.why, 'recent');
-  assert.equal(g.at, NOW - 59 * 60e3);
-  assert.equal(g.by, 'Ana\'s PC');
+  assert.equal(g.go, true);
+  assert.equal(g.why, undefined);
   assert.equal(g.list.length, 2, 'the stored list comes back for the drawer');
-  assert.equal(w.named('claimLease').length, 0);
+  assert.deepEqual(w.named('claimLease')[0], ['claimLease', 'vgscan:' + EV, 25 * 60, 'pc1']);
 });
 
 test('gate: a PC holding the event (this one too) holds it; a claim lost holds it; otherwise go, with the lease taken', async () => {
@@ -222,7 +220,8 @@ test('StubHub: its own stored list, its own lease (shscan:), its own hold; viago
   await w.D.hold(ME, EV, null, NOW, 'stubhub');
   assert.deepEqual(w.named('releaseLease')[0], ['releaseLease', 'shscan:' + EV, 'pc1']);
   assert.equal(w.D.leaseOf(EV), 'vgscan:' + EV);
-  assert.equal((await w.D.gate(ME, EV, NOW)).why, 'recent', 'no market: viagogo');
+  await w.D.gate(ME, EV, NOW);
+  assert.deepEqual(w.named('readLease')[1], ['readLease', 'vgscan:' + EV], 'no market: viagogo');
 });
 
 test('compact: one daily record per platform, event and day; StubHub\'s says so', async () => {

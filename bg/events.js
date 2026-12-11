@@ -294,6 +294,8 @@ async function registerEvent(siteId, id, hint) {
   if (!SK.site(siteId)) throw new Error('unknown site ' + siteId);
   const key = SK.eventKey(siteId, id);
   hint = hint || {};
+  /* the site's title and date with any time on the 24-hour clock ("8:45 PM" -> "20:45") */
+  hint = Object.assign({}, hint, { title: hint.title && SK.util.to24h(hint.title), date: hint.date && SK.util.to24h(hint.date) });
   const m = await model();
   const me = m.meId;
   let ev = m.events[key];
@@ -421,6 +423,8 @@ async function ensureEvent(key, opts) {
       throw e;
     }
     loadedAt.set(key, Date.now());
+    if (got.title) got.title = SK.util.to24h(got.title);    // 24-hour clock before it is saved
+    if (got.date) got.date = SK.util.to24h(got.date);
     const changes = {};
     if (got.title && got.title !== ev.title) changes.title = got.title;
     if (got.date && got.date !== ev.date) changes.date = got.date;
@@ -465,6 +469,38 @@ async function setEventSweepMin(key, minutes) {
   if (minutes === null) delete extra.sweepMin; else extra.sweepMin = minutes;
   await Remote.patchEvent(key, { extra });
   return minutes;
+}
+
+/* An event's scheduled listing scans (docs/plans/listing-scans.md D4, D5,
+ * D27): what they read (scope: all | listed | stands | picked, with the
+ * picked codes) and how often (every: minutes, 0 off, null the team's).
+ * change: the parts to change, the rest kept. Like sweepMin it lives in the
+ * event's `extra`; a pick keeps only codes the event has (its sectors, when
+ * it has any). -> the setting as stored (SK.listScan.settingOf) */
+async function setEventListScan(key, change) {
+  const m = await model();
+  const ev = m.events[key];
+  if (!ev) throw new Error('unknown event');
+  const LS = SK.listScan;
+  const had = LS.settingOf(ev);
+  const c = change || {};
+  const next = {
+    scope: c.scope !== undefined ? c.scope : had.scope,
+    codes: c.codes !== undefined ? c.codes : had.codes,
+    every: c.every !== undefined ? c.every : had.every
+  };
+  if (c.every !== undefined && c.every !== null && !LS.EVERY_CHOICES.includes(Number(c.every))) throw new Error('That interval is not one of the choices.');
+  if (!LS.SCOPES.includes(next.scope)) throw new Error('unknown scope');
+  const sectors = ev.sectors || [];
+  if (sectors.length && Array.isArray(next.codes)) {
+    const fold = SK.util.normKey;
+    next.codes = next.codes.map(x => (sectors.find(s => fold(s.code) === fold(x)) || {}).code).filter(Boolean);
+  }
+  const value = LS.settingValue(next);
+  const extra = Object.assign({}, ev.extra || {});
+  if (value === null) delete extra.listScan; else extra.listScan = value;
+  await Remote.patchEvent(key, { extra });
+  return LS.settingOf({ extra });
 }
 
 /* Delete an event nobody on the team has an open request, a lot, a listing or
@@ -695,6 +731,22 @@ async function saveVenue(fields, userId) {
   }));
   const venue = was ? await Remote.patchVenue(was.id, row) : await Remote.insertVenue(Object.assign({ id: SK.util.newId('v') }, row));
   return { venue, warnings: res.warnings };
+}
+
+/* Shorten names (docs/plans/sector-short-names.md T8, S9): a venue's section
+ * codes by the short-name rule, and everything on them with them, on the
+ * database in one step. dry: the preview; else done with the preview's sig
+ * (a venue changed since comes back stale, with a new preview), then a full
+ * pull brings what moved: venues, events, names, lots, listings, sales,
+ * prices. -> { dry, stale, sig, pairs: [{ from, to, merge }], counts } */
+async function shortenVenue(venueId, dry, sig) {
+  const m = await model();
+  if (!m.venues[venueId]) throw new Error('That venue no longer exists.');
+  const answer = await Remote.renameVenueSections(venueId, dry, sig);
+  if (!dry && answer && !answer.stale && (answer.pairs || []).length) {
+    try { await Remote.pull({ full: true }); } catch (e) { /* the next sync brings it */ }
+  }
+  return answer;
 }
 
 /* only while no event is at it (the database refuses too) */
@@ -1298,6 +1350,7 @@ async function checkNewEvents(onlySite) {
     if (!site.can.listEvents || (onlySite && site.id !== onlySite)) continue;
     let list;
     try { list = await site.listEvents({ net: Net }); } catch (e) { found.push({ site: site.id, error: e.message }); continue; }
+    list = list.map(e => Object.assign({}, e, { title: SK.util.to24h(e.title), date: SK.util.to24h(e.date) }));   // as saved: 24-hour clock
 
     const m = await model();
     const baseline = !m.catalogSites[site.id];                  // the very first check only records
@@ -1577,7 +1630,7 @@ function cleanListing(x) {
   const num = v => (v === null || v === undefined || v === '' || !(Number(v) >= 0) ? null : Math.round(Number(v) * 100) / 100);
   return {
     id,
-    status: str(x.status, 30), title: str(x.title, 200), when: str(x.when, 60),
+    status: str(x.status, 30), title: SK.util.to24h(str(x.title, 200)), when: SK.util.to24h(str(x.when, 60)),
     section: str(x.section, 40), row: str(x.row, 20),
     /* an unknown currency is kept empty: no rate, so no profit is guessed */
     currency: /^[A-Z]{3}$/.test(String(x.currency || '')) ? String(x.currency) : '',

@@ -1,18 +1,17 @@
 /* ------------------------------------------------------------------
  * Seat Tracker - the team's stored viagogo scans (service worker)
  *
- * docs/plans/team-scans.md. An event page is scanned and stored by itself at
- * most once an hour for the whole team, whoever and whatever PC: the drawer
- * asks gate() first. The answer is no when a scan of the event was stored in
- * the last 60 minutes, or a PC holds the event (the team lease
- * "vgscan:<vgEventId>": one is scanning it now, or one found nothing new in
- * the last hour). Yes takes that lease for 25 minutes (a scan stops at 20).
- * StubHub's event pages (docs/plans/stubhub.md phase 2) the same, by their
- * own scans and lease "shscan:<id>": market 'stubhub' everywhere here.
+ * docs/plans/team-scans.md, as changed by docs/plans/listing-scans.md
+ * (7.17.0: no scan by itself on an open page, no hourly rule, no skip).
+ * A scan by hand asks gate() first, only to hold the event for the team
+ * while it runs (the lease "vgscan:<vgEventId>", 25 minutes; a scan stops at
+ * 20), so no scheduled scan (bg/listscan.js) runs on top of it. The answer
+ * never stops the scan by hand. StubHub's event pages (docs/plans/stubhub.md
+ * phase 2) the same, by their own scans and lease "shscan:<id>": market
+ * 'stubhub' everywhere here.
  *
  * After the scan the drawer stores it (save_vg_scan) and lets go of the lease
- * (hold(…, null)), or, when the scan adds almost nothing, keeps the lease
- * until an hour after the scan (hold(…, until)) so nobody rescans this hour.
+ * (hold(…, null)).
  *
  * compact(): a PC holding the "vgdays" lease (background.js, on the clean-up
  * timer) turns every event's UTC day that ended more than 168 hours ago into
@@ -38,10 +37,12 @@ const ScanDays = (() => {
   const deviceName = (m, id) => (id === (m.device && m.device.id) ? 'this PC'
     : (((m.devices || []).find(d => d.id === id) || {}).name || 'another PC'));
 
-  /* May this PC scan (and store) the event by itself now?
+  /* May this PC scan the event by hand now? Since 7.17.0 a scan by hand is
+   * never refused as recent (docs/plans/listing-scans.md §5.3): only a PC
+   * scanning the event right now (its lease: a scan by hand, or a scheduled
+   * one, bg/listscan.js) holds it.
    * -> { go: true, list }
    *  | { go: false, why: 'signed-out' }
-   *  | { go: false, why: 'recent', at, by, list }       (a scan stored < 60 min ago)
    *  | { go: false, why: 'held', until, device, list }  (a PC holds the event)
    * list: the event's stored scans, newest first (without rows) */
   async function gate(m, vgEventId, now, market) {
@@ -49,8 +50,6 @@ const ScanDays = (() => {
     const id = String(vgEventId || '');
     if (!m || !m.meId) return { go: false, why: 'signed-out' };
     const list = (await Remote.listVgScans(id, mk(market))) || [];
-    const newest = list.reduce((a, b) => (!a || b.at > a.at ? b : a), null);
-    if (newest && now - newest.at < HOUR) return { go: false, why: 'recent', at: newest.at, by: newest.by || '', list };
     const lease = await Remote.readLease(leaseOf(id, market));
     if (lease && lease.expiresAt > now) {
       return { go: false, why: 'held', until: lease.expiresAt, device: deviceName(m, lease.deviceId), list };

@@ -444,8 +444,37 @@
       /* the prices' currency: what most rows say ('' when none) */
       currency: currencyOf(rows),
       shown: scan.shown === undefined ? null : scan.shown, total: scan.total === undefined ? null : scan.total,
+      /* what the scan covered (docs/plans/listing-scans.md T7): { kind,
+       * codes, ids }, null for Everything; and on StubHub its own figures
+       * per section (SK.stubhub.sectionStatsOf), for summary.outside (D33) */
+      scope: (info && info.scope) || scan.scope || null,
+      ...(info && info.sectionStats ? { sectionStats: info.sectionStats } : {}),
       rows
     };
+  }
+
+  /* ---------------- scopes: what two scans both covered (D14) -------- *
+   * A scoped scan covered its scope's section IDs (and its rows' sections
+   * without an ID); one of Everything covered every section. Two scans are
+   * compared on what both covered: a listing outside that is neither "gone"
+   * nor "new". */
+  const isScoped = scan => !!(scan && scan.scope && scan.scope.kind && scan.scope.kind !== 'all');
+  function keysOf(scan) {
+    if (!isScoped(scan)) return null;
+    const keys = new Set((scan.scope.ids || []).map(String));
+    for (const r of scan.rows || []) if (r && !/^\d+$/.test(String(r.k))) keys.add(String(r.k));
+    return keys;
+  }
+  /* -> the section keys every scan covered, or null when every one is of
+   * Everything (all of them, as before) */
+  function overlapOf(scans) {
+    let out = null;
+    for (const s of scans || []) {
+      const k = keysOf(s);
+      if (!k) continue;
+      out = out ? new Set([...out].filter(x => k.has(x))) : k;
+    }
+    return out;
   }
 
   const forSale = r => !r.sold && r.price > 0;
@@ -511,8 +540,10 @@
    *            delta (price, b - a), qty: { from, to } | null }
    * Only listings for sale count; a sold row is as good as gone. */
   function diffScans(a, b) {
-    const A = ((a && a.rows) || []).filter(forSale);
-    const B = ((b && b.rows) || []).filter(forSale);
+    const shared = overlapOf([a, b]);
+    const inside = r => !shared || shared.has(String(r.k));
+    const A = ((a && a.rows) || []).filter(forSale).filter(inside);
+    const B = ((b && b.rows) || []).filter(forSale).filter(inside);
     const { pairs, onlyA, onlyB } = pairRows(A, B);
     const changes = [];
     const labelOf = r => r.label || '';
@@ -566,7 +597,9 @@
     if (a && b && marketOf(a) !== 'stubhub' && a.signedIn !== b.signedIn) warnings.push('signed');
     if (a && !a.complete) warnings.push('fromPartial');
     if (b && !b.complete) warnings.push('toPartial');
-    return { comparable: !warnings.includes('signed'), warnings, from: a, to: b, totals, sections, changes };
+    /* overlap: the section keys both covered when either was scoped
+     * ("compared 3 shared sections"), null when both were of Everything */
+    return { comparable: !warnings.includes('signed'), warnings, from: a, to: b, totals, sections, changes, overlap: shared ? [...shared] : null };
   }
 
   /* ---------------- a saved scan, anywhere ---------------------------- *
@@ -576,8 +609,68 @@
 
   const isoOf = ms => new Date(Number(ms) || 0).toISOString();
 
+  /* Compact rows (docs/plans/listing-scans.md D34): a stored row leaves out
+   * what the scan already says or what is empty. Its section name goes to
+   * labels, once per section key; its currency when it is the scan's;
+   * anon, mine and sold when false; features and tags when empty; qtyMin
+   * and qtyMax when null; row when ''. Keys keep their names (Postgres
+   * compresses them, and the rows stay readable).
+   * -> { rows, labels: { "<k>": "<section name>" } } */
+  const LABEL_MAX = 120;
+  function compactRows(rows, currency) {
+    const labels = {};
+    const out = [];
+    const cur = currency || '';
+    for (const r of rows || []) {
+      if (!r) continue;
+      const c = {};
+      for (const [key, v] of Object.entries(r)) {
+        if (key === 'label') continue;
+        if (key === 'currency' && (v || '') === cur) continue;
+        if ((key === 'anon' || key === 'mine' || key === 'sold') && !v) continue;
+        if ((key === 'features' || key === 'tags') && !(Array.isArray(v) && v.length)) continue;
+        if ((key === 'qtyMin' || key === 'qtyMax') && (v === null || v === undefined)) continue;
+        if (key === 'row' && !v) continue;
+        c[key] = v;
+      }
+      const k = String(r.k === undefined || r.k === null ? '' : r.k);
+      const label = String(r.label || '');
+      if (!Object.prototype.hasOwnProperty.call(labels, k)) labels[k] = label.slice(0, LABEL_MAX);
+      if (labels[k] !== label) c.label = label;
+      out.push(c);
+    }
+    return { rows: out, labels };
+  }
+
+  /* Stored rows back in the shape every reader takes (snapshotOf's).
+   * scan: { labels, currency } as stored; a scan from before 7.17.0 has no
+   * labels and its rows pass through as they are. */
+  function expandRows(rows, scan) {
+    const labels = scan && scan.labels;
+    if (!Array.isArray(rows) || !labels || typeof labels !== 'object') return rows;
+    const cur = (scan && scan.currency) || '';
+    const has = (r, k) => r[k] !== undefined && r[k] !== null;
+    return rows.map(r => {
+      const out = Object.assign({}, r, {
+        id: String(r.id), anon: !!r.anon, k: r.k,
+        label: r.label !== undefined ? String(r.label) : String(labels[String(r.k)] || ''),
+        row: r.row || '', price: r.price,
+        currency: r.currency !== undefined ? r.currency : cur,
+        qtyMin: has(r, 'qtyMin') ? r.qtyMin : null, qtyMax: has(r, 'qtyMax') ? r.qtyMax : null,
+        features: Array.isArray(r.features) ? r.features.slice() : [],
+        mine: !!r.mine, sold: !!r.sold
+      });
+      if (Array.isArray(r.tags) && r.tags.length) out.tags = r.tags.slice();
+      return out;
+    });
+  }
+
+  /* a saved scan -> the vg_scans row save_vg_scan takes: compact rows, their
+   * labels and the scope (7.17.0) */
   function scanToRow(saved, extra) {
     extra = extra || {};
+    const currency = saved.currency !== undefined && saved.currency !== null ? saved.currency : currencyOf(saved.rows);
+    const compact = compactRows(saved.rows || [], currency);
     return {
       market: marketOf(saved), vg_event_id: String(saved.eventId || ''), event_key: extra.eventKey || null,
       name: saved.name || '', start_text: saved.start || '',
@@ -585,14 +678,22 @@
       shown: saved.shown === null || saved.shown === undefined ? null : saved.shown,
       total: saved.total === null || saved.total === undefined ? null : saved.total,
       listings: (saved.rows || []).filter(forSale).length,
-      currency: saved.currency !== undefined && saved.currency !== null ? saved.currency : currencyOf(saved.rows),
-      rows: saved.rows || [], summary: saved.summary || null, saved_by: extra.by || ''
+      currency, rows: compact.rows, labels: compact.labels, scope: isScoped(saved) ? saved.scope : null,
+      /* restarts the event's scheduled-scan timer (D23): a scan of
+       * Everything or a scheduled one always does (the database sees to it);
+       * one by hand when it covered the event's whole scope */
+      resets: !isScoped(saved) || !!saved.resets,
+      summary: saved.summary || null, saved_by: extra.by || ''
     };
   }
 
-  /* a row, with or without its rows (the app's list leaves them out) */
+  /* a row, with or without its rows (the app's list leaves them out). Its
+   * rows come back whole (expandRows); labels stay on the scan, so rows
+   * fetched later can be made whole too. */
   function scanFromRow(r) {
     const at = Date.parse(r.scanned_at) || 0;
+    const labels = r.labels && typeof r.labels === 'object' ? r.labels : null;
+    const rows = Array.isArray(r.rows) ? expandRows(r.rows, { labels, currency: r.currency || '' }) : null;
     return {
       v: SAVED_V, id: String(at), dbId: r.id === undefined ? null : String(r.id), market: marketOf(r), eventId: String(r.vg_event_id || ''), eventKey: r.event_key || null,
       name: r.name || '', start: r.start_text || '', at, savedAt: Date.parse(r.created_at) || at,
@@ -600,8 +701,9 @@
       shown: r.shown === null || r.shown === undefined ? null : Number(r.shown),
       total: r.total === null || r.total === undefined ? null : Number(r.total),
       listings: Number(r.listings) || 0, by: r.saved_by || '', userId: r.user_id || null,
-      currency: r.currency || (Array.isArray(r.rows) ? currencyOf(r.rows) : ''),
-      rows: Array.isArray(r.rows) ? r.rows : null,
+      currency: r.currency || (rows ? currencyOf(rows) : ''),
+      scope: r.scope && typeof r.scope === 'object' ? r.scope : null, labels, resets: r.resets !== false,
+      rows,
       ...(r.summary ? { summary: r.summary } : {})
     };
   }
@@ -636,12 +738,15 @@
    *      sections: [{ key, label, cols: [side], status: 'new' | 'gone' | '', changed }],
    *      tracks: [{ key, label, cells: [row | null], how: 'id' | 'look' | '', changed }],
    *      steps: [diffScans(scan before, scan).totals] (one fewer than scans),
-   *      warnings: ['signed'] (signed in and out mixed), ['partial'] (one stopped early) }
+   *      warnings: ['signed'] (signed in and out mixed), ['partial'] (one stopped early),
+   *      overlap: the section keys every scan covered when one was scoped, else null }
+   * Scans with scopes are compared on what all of them covered (D14).
    * side = { listings, tickets, cheapest } */
   function compareScans(list) {
     const scans = (list || []).filter(x => x && Array.isArray(x.rows)).slice().sort((a, b) => a.at - b.at);
     const n = scans.length;
-    const live = scans.map(s => s.rows.filter(forSale));
+    const shared = overlapOf(scans);
+    const live = scans.map(s => s.rows.filter(forSale).filter(r => !shared || shared.has(String(r.k))));
     const tracks = [];
     const byId = new Map();
     const trackOf = new Map();
@@ -690,7 +795,7 @@
     const warnings = [];
     if (scans.every(s => marketOf(s) !== 'stubhub') && new Set(scans.map(s => !!s.signedIn)).size > 1) warnings.push('signed');
     if (scans.some(s => !s.complete)) warnings.push('partial');
-    return { scans, cols: live.map(sideOf), sections, tracks, steps, warnings };
+    return { scans, cols: live.map(sideOf), sections, tracks, steps, warnings, overlap: shared ? [...shared] : null };
   }
 
   /* a saved scan as a store: sections by their key, your listings in own */
@@ -738,7 +843,13 @@
    * gone / less: { listings, tickets, value } (value at the old price);
    * estimated sold = gone + less (a listing taken down looks the same).
    * delta.sections[k]: { gone, less, added, min? }; min = [cheapest before,
-   * cheapest now], only for a section with listings in both (since 7.15.0). */
+   * cheapest now], only for a section with listings in both (since 7.15.0).
+   * Since 7.17.0 (docs/plans/listing-scans.md D14, D33): with a scope on
+   * either scan, the delta counts only the sections both covered, and
+   * says how many (delta.shared); a scoped StubHub scan keeps StubHub's own
+   * figures for the sections outside its scope, numbers only:
+   * outside: { [id]: [listings, tickets, min, med, max, name] }. */
+  const OUTSIDE_MAX = 3000;
   function scanSummary(scan, prev) {
     const live = ((scan && scan.rows) || []).filter(forSale);
     const sections = {};
@@ -775,9 +886,11 @@
       }
       /* each section's cheapest in the scan before and in this one, when it
        * has listings in both (features per event: Cheapest moved) */
+      const shared = d.overlap ? new Set(d.overlap) : null;
       const before = {};
       for (const r of prev.rows.filter(forSale)) (before[r.k] = before[r.k] || []).push(r);
       for (const k of Object.keys(sections)) {
+        if (shared && !shared.has(String(k))) continue;
         const a = before[k] ? statsOf(before[k]).min : null, b = sections[k].min;
         if (a !== null && b !== null) sec(k).min = [a, b];
       }
@@ -786,10 +899,53 @@
       for (const x of Object.values(secs)) { x.gone[2] = r2(x.gone[2]); x.less[2] = r2(x.less[2]); }
       delta = {
         from: prev.at, fromId: prev.dbId || null, gone, less, added, more,
-        up: d.totals.up, down: d.totals.down, sections: secs
+        up: d.totals.up, down: d.totals.down, sections: secs,
+        ...(shared ? { shared: shared.size } : {})
       };
     }
-    return { v: 1, kind, at: scan.at, listings: live.length, tickets: ticketsIn(live), price: statsOf(live), sections, delta };
+    const out = { v: 1, kind, at: scan.at, listings: live.length, tickets: ticketsIn(live), price: statsOf(live), sections, delta };
+    if (isScoped(scan) && scan.sectionStats && typeof scan.sectionStats === 'object') {
+      const inside = new Set((scan.scope.ids || []).map(String));
+      const outside = {};
+      let n = 0;
+      for (const [id, x] of Object.entries(scan.sectionStats)) {
+        if (inside.has(String(id)) || !Array.isArray(x) || n >= OUTSIDE_MAX) continue;
+        outside[id] = x.slice(0, 6);
+        n++;
+      }
+      if (n) out.outside = outside;
+    }
+    return out;
+  }
+
+  /* Deleting a stored scan (docs/plans/listing-scans.md D36, T14): the scan
+   * whose changes were measured against it gets them measured again, against
+   * the scan before it. From the event's stored list (no rows needed):
+   * -> { next, before }
+   *   next    the scan whose summary.delta.fromId is that scan's database id,
+   *           or null (none depends on it)
+   *   before  the newest scan of next's kind older than the deleted one, or
+   *           null (next's changes are cleared) */
+  const kindSaid = x => (x && x.summary && x.summary.kind) || kindOf(x);
+  function afterDelete(list, dbId) {
+    const id = String(dbId);
+    const all = (list || []).filter(Boolean);
+    const gone = all.find(x => String(x.dbId) === id) || null;
+    const next = all.filter(x => String(x.dbId) !== id && x.summary && x.summary.delta && String(x.summary.delta.fromId) === id)
+      .sort((a, b) => a.at - b.at)[0] || null;
+    if (!next) return { next: null, before: null };
+    const kind = kindSaid(next);
+    const until = gone ? gone.at : next.at;
+    const before = all.filter(x => String(x.dbId) !== id && x !== next && x.at < until && kindSaid(x) === kind)
+      .sort((a, b) => b.at - a.at)[0] || null;
+    return { next, before };
+  }
+  /* the changes `next` has against `before` (both with their rows), as
+   * scanSummary measures them; null with no `before`, or one of another kind */
+  function redelta(next, before) {
+    if (!next || !Array.isArray(next.rows) || !before || !Array.isArray(before.rows)) return null;
+    if (kindOf(next) !== kindOf(before)) return null;
+    return scanSummary(next, before).delta;
   }
 
   /* "40 min ago", "3 h ago", "2 days ago" */
@@ -833,6 +989,10 @@
     return out(false, (changed ? many(changed) : 'nothing changed') + since);
   }
 
+  /* a scoped scan's section keys: its scope's ids, and the keys of its
+   * summary's sections (rows without an ID); [] for Everything */
+  const keysOfScope = s => (isScoped(s) ? [...new Set((s.scope.ids || []).map(String).concat(Object.keys((s.summary && s.summary.sections) || {})))] : []);
+
   /* the UTC day of a time: '2026-11-24' */
   const dayKey = at => new Date(Number(at) || 0).toISOString().slice(0, 10);
 
@@ -842,8 +1002,15 @@
    *      scans, first, last ({ at, listings, tickets, price }), low, high,
    *      sold: { listings, tickets, value, partial }, added, up, down, gaps,
    *      sections: { [k]: { label, last: [listings, tickets, min, med], low,
-   *                         sold: [listings, tickets, value], added: [listings, tickets] } },
-   *      points: [[at, listings, tickets, min, med]] } } }
+   *                         sold: [listings, tickets, value], added: [listings, tickets],
+   *                         covered, seen } },
+   *      points: [[at, listings, tickets, min, med, scoped?]] } } }
+   * Since 7.17.0 (docs/plans/listing-scans.md D21, D33): covered counts the
+   * scans that read a section's rows (a scan of Everything reads every
+   * section; a scoped one its scope's), seen the scoped StubHub scans that
+   * only had StubHub's figures for it (summary.outside). Sales come from
+   * the rows alone. A section's last is the last scan that saw it; a
+   * point of a scoped scan ends in 1 (its totals are its scope's).
    * sold sums the day's deltas (gone + less; partial = the less listings);
    * gaps counts scans with no delta (what changed before them is unknown).
    * Average price per sold ticket = sold.value / sold.tickets. */
@@ -866,13 +1033,20 @@
       k.last = point;
       if (price.min !== null && price.min !== undefined) k.low = k.low === null ? price.min : Math.min(k.low, price.min);
       if (price.max !== null && price.max !== undefined) k.high = k.high === null ? price.max : Math.max(k.high, price.max);
-      k.points.push([at, point.listings, point.tickets, price.min === undefined ? null : price.min, price.med === undefined ? null : price.med]);
-      const sec = (key, label) => (k.sections[key] = k.sections[key] || { label: label || '', last: [0, 0, null, null], low: null, sold: [0, 0, 0], added: [0, 0] });
+      k.points.push([at, point.listings, point.tickets, price.min === undefined ? null : price.min, price.med === undefined ? null : price.med].concat(isScoped(s) ? [1] : []));
+      const sec = (key, label) => (k.sections[key] = k.sections[key] || { label: label || '', last: [0, 0, null, null], low: null, sold: [0, 0, 0], added: [0, 0], covered: 0, seen: 0 });
       for (const [key, x] of Object.entries(sum.sections || {})) {
         const t = sec(key, x.label);
         if (x.label) t.label = x.label;
         if (x.min !== null && x.min !== undefined) t.low = t.low === null ? x.min : Math.min(t.low, x.min);
       }
+      for (const [key, x] of Object.entries(sum.outside || {})) {
+        if (!Array.isArray(x)) continue;
+        const t = sec(key, x[5]);
+        if (!t.label && x[5]) t.label = String(x[5]);
+        if (x[2] !== null && x[2] !== undefined) t.low = t.low === null ? x[2] : Math.min(t.low, x[2]);
+      }
+      for (const key of keysOfScope(s)) sec(key);
       const d = sum.delta;
       if (!d) { k.gaps++; continue; }
       k.sold.listings += d.gone.listings + d.less.listings;
@@ -896,11 +1070,23 @@
       k.sold.value = r2(k.sold.value);
       for (const t of Object.values(k.sections)) t.sold[2] = r2(t.sold[2]);
     }
-    /* each section as the kind's last scan of the day had it */
+    /* each section as the kind's last scan that read it had it, and how
+     * many scans read it (covered) or only had StubHub's figures (seen) */
     for (const s of list) {
       const kind = s.summary.kind || kindOf(s);
-      for (const t of Object.values(kinds[kind].sections)) t.last = [0, 0, null, null];
-      for (const [key, x] of Object.entries(s.summary.sections || {})) kinds[kind].sections[key].last = [x.listings, x.tickets, x.min, x.med];
+      const secs = kinds[kind].sections;
+      const scope = isScoped(s) ? new Set(keysOfScope(s)) : null;
+      for (const [key, t] of Object.entries(secs)) {
+        if (scope && !scope.has(key) && !(s.summary.sections || {})[key]) continue;
+        t.last = [0, 0, null, null];
+        t.covered++;
+      }
+      for (const [key, x] of Object.entries(s.summary.sections || {})) secs[key].last = [x.listings, x.tickets, x.min, x.med];
+      for (const [key, x] of Object.entries(s.summary.outside || {})) {
+        if (!Array.isArray(x) || !secs[key] || (scope && scope.has(key))) continue;
+        secs[key].last = [Number(x[0]) || 0, Number(x[1]) || 0, x[2] === undefined ? null : x[2], x[3] === undefined ? null : x[3]];
+        secs[key].seen++;
+      }
     }
     let main = '';
     for (const [kind, k] of Object.entries(kinds)) {
@@ -1069,8 +1255,8 @@
 
   SK.market = {
     marketOf, goneWord, marketLabel, marketChip, mergeScans, MERGE_STALE, PAIR_GAP,
-    scanToRow, scanFromRow, mergeSaved, storeOf,
-    kindOf, scanSummary, worthSaving, WORTH, agoText, dayKey, dayOf, dayFromRow,
+    scanToRow, scanFromRow, mergeSaved, storeOf, compactRows, expandRows, isScoped, overlapOf,
+    kindOf, scanSummary, afterDelete, redelta, worthSaving, WORTH, agoText, dayKey, dayOf, dayFromRow,
     keyOf, emptyStore, rowsOfSection, putSection, putAll, rememberOwn, rankOf, summarize, sectionsView, totals, axis, isInstant, onlyInstant, fitsQty, qtyWords, byPrice,
     COMPARE_TTL, fingerprintOf, compareFrom, compareLive, packCompare, unpackCompare, compareMine, compareStanding, confirmKey, matchSignedOut, placeOf,
     snapshotOf, diffScans, compareScans

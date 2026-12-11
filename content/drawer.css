@@ -1064,3 +1064,19 @@
 .dr-stage-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 0 0 6px; font-size: 12px; }
 .dr-stage-line .m { color: var(--muted); }
 .dr-stage-line .lane-passed, .dr-stage-line .lane-review { color: var(--muted); }
+
+/* listing scans (docs/plans/listing-scans.md 5.4): the scope next to Scan,
+ * Pick sectors…, Automatic scans, a stored scan's scope, the scope line */
+.dr-bar .dr-scope { max-width: 210px; font-size: 12px; padding: 3px 4px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: inherit; }
+.dr-bar .dr-stored { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.dr-scope-pick { flex: none; margin: 0 14px 6px; font-size: 12px; }
+.dr-scope-pick .dr-pick-list-stand { grid-column: 1 / -1; margin-top: 4px; }
+.dr-auto { flex: none; display: grid; gap: 3px; margin: 0 14px 6px; padding: 6px 9px; border-radius: 6px; font-size: 12px; background: var(--soft, #f3f4f6); }
+.dr-auto-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.dr-auto-head .m { flex: 1 1 160px; color: var(--muted); }
+.dr-auto select { font-size: 12px; padding: 2px 4px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: inherit; }
+.dr-auto-state.m { color: var(--muted); }
+.dr-auto-state.warn { color: var(--low); }
+.dr-auto-state.err { color: var(--bad, #b91c1c); }
+.dr-scope-chip { padding: 0 6px; border-radius: 999px; font-size: 10.5px; background: var(--accent-soft); color: var(--accent); white-space: nowrap; }
+.dr-scope-line { margin: 0 0 6px; font-size: 12px; color: var(--muted); }

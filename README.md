@@ -47,8 +47,8 @@ Chrome sees the Store copy as a **new extension**, so on each PC that ran Seat T
 1. Install it from the Store and sign in, as above. Everything the team shares, and your requests,
    alerts, topics and settings, come back from Supabase by themselves.
 2. Set this PC's own settings again: the PC name, theme, sidebar and panels, list order, **Let Seat
-   Tracker select seats**, its desktop notifications, the last-sales scan switch and **Scan and store
-   by themselves** (Settings → On-site panels).
+   Tracker select seats**, its desktop notifications, the last-sales scan switch and **Take part in
+   scheduled listing scans** (Settings → On-site panels).
 3. Remove the old copy at `chrome://extensions` (**Remove**). Keeping both means every alert twice.
 4. Settings → Account: take the old copy's PC off the list (×) once it is gone.
 
@@ -154,7 +154,7 @@ An event no longer needs a ticket site (2026-12-04, [the plan](docs/plans/events
 
 | | |
 |---|---|
-| `venues` | the team's venues: name, city, country, time zone (default Europe/Tirane), type (stadium, arena, theatre, club, other), capacity, other spellings (how sites write the name), the app's drawn map, its sections (`[{ code, name }]`) and notes. The same name in the same city is refused (`venue_taken:`). Filled on the first run with the app's 6 drawn venues and every venue an event already named. A venue an event is at cannot be deleted |
+| `venues` | the team's venues: name, city, country, time zone (default Europe/Tirane), type (stadium, arena, theatre, club, other), capacity, other spellings (how sites write the name), the app's drawn map, its sections (`[{ code, name }]`) and notes. The same name in the same city is refused (`venue_taken:`). Filled on the first run with the app's 6 drawn venues and every venue an event already named. The team's **Wembley Stadium** is filled from StubHub's own map of it whenever schema.sql runs, only where still empty: the app's drawing, London time (while the zone is still the default), the 148 blocks (101–144, 201–252, 501–552) each with its stand (StubHub's zone: Longside or Shortside Lower or Upper, Club Level), StubHub's names mapped to the blocks ("Longside Lower 101" is 101, "Club Level" the whole stand; "Away Fan Section" is left to the team) and StubHub's layout with its 154 section IDs A venue an event is at cannot be deleted |
 | `events.site`, `site_id` | `null` for an event made with **New event** (key `ev:<id>`); both set for a ticket-site event, as before |
 | `events.venue_id`, `starts_on`, `starts_time` | the venue, and the local day and time there (no time: TBA). A ticket-site event gets them by itself, from the site's venue and date text, while that slot is free |
 | `events.kind`, `details`, `title_auto` | the type (football, basketball, other sport, concert, festival, theatre / comedy, other), its own fields (home and away team, competition; artist, tour; lineup), and whether the title is built from them |
@@ -236,12 +236,13 @@ Everyone signs in with their own account. What that changes:
 | events (both kinds), their sectors, titles, venues, links | your requests and their numbers (`#1` starts again per person) | theme (light / dark) |
 | every scan and its seats | your alerts, mute and quiet hours | sidebar push / overlay |
 | event numbers `[1]`, `[2]` | your ntfy and shortcuts topics | on-site panels and badges |
-| auto-check intervals | your defaults for new requests | the PC's name |
+| auto-check intervals, listing scan intervals and scopes (the team's and each event's) | your defaults for new requests | the PC's name |
 | viagogo sell prices per section, exchange rates | your viagogo listings, payouts and profits | |
 | viagogo's "just sold" sales (last sales) | your viagogo sales and their profit | |
 | the price list per sector, buy limits per site and event | your buying accounts, purchases, their tickets and PDFs, your deposits | |
-| the required version (Updates) | | scanning and storing viagogo event pages by themselves (on/off) |
-| stored viagogo and StubHub event scans (`vg_scans`, `market` says whose) and their daily records (`vg_scan_days`) | | StubHub turned on, and scanning StubHub event pages by themselves (on/off) |
+| the required version (Updates) | | taking part in scheduled viagogo listing scans (on/off) |
+| stored viagogo and StubHub event scans (`vg_scans`, `market` says whose), their daily records (`vg_scan_days`) and which pages are on the schedule (`vg_scan_enrolled`) | | StubHub turned on, and taking part in scheduled StubHub listing scans (on/off) |
+| the platforms' section layouts (`platform_layouts`, `platform_event_layouts`) | | |
 | who ticked which Features on each event (read by the team) | your own Features ticks and their numbers | |
 
 **Requests are judged one by one, never added up.** If you want 5 seats in E105 and someone else
@@ -458,7 +459,53 @@ list, and an event can have its own name over the venue's (**Only for this event
   database, every saved listing, sale and last sale with that name on the venue's events, everyone's.
 - **"3 viagogo names not mapped"** shows on the drawer's bar and the event's page until they are.
 - **No sectors anywhere** (a hand-made event at a venue with no sections, so no drawing): **Use these
-  as the venue's sections** turns the names into the venue's sections, after asking.
+  as the venue's sections** turns the names into the venue's sections, after asking, by their
+  [short names](#short-sector-names).
+
+### Short sector names
+
+The marketplaces write a section with words that only say "this is a sector": "Section 101", "Block
+A", "Floor General Admission". Every platform section name also has a **short name**, only the part
+that tells it apart:
+
+| The platform's name | Short name |
+|---|---|
+| Section 101, Sector 101, Sec 101, Sect. 101 | 101 |
+| Block A, Blok A, Blk A · Block E106 | A · E106 |
+| Sector VIP A | VIP A |
+| General Admission, Floor General Admission, GA Floor, Floor GA … | GA |
+| Floor Standing, Standing, Pitch Standing … | FS |
+| Unreserved Seating, General Admission Seated | US |
+| N101, TRIBUNA E206 (eBileta's own sectors) | never touched |
+
+- **The rule.** The words in front are taken off, as many as there are: section, sector, sektor,
+  sektori, block, blok, tribune, tribuna, tribina, stand, zone, zona, area, and sec, sect, blk, sez.
+  Only whole words count ("Sectional", "Standing" stay), only at the start ("Lower Section 101"
+  stays), and a name that is only the word stays. Then a fixed list renames to GA, FS and US. The
+  rule is `SK.names.shortOf` (`core/names.js`, also `SK.layouts.shortOf`) and `section_short()` in
+  `schema.sql`, held together by one list of cases (`tests/fixtures/short-names.json`). A new rename
+  needs a release and a `schema.sql` run.
+- **Both are kept.** A layout keeps the platform's name (matching reads it) and its short name next
+  to it, worked out by the database. `schema.sql` gives every stored layout its short names.
+- **Shown short everywhere**, with the platform's name as the tooltip: the drawer's lists by section
+  (Compare, Timeline, the market table and chart, the price list, the Sections tab) and the app.
+  Where one list has two names with the same short name, each says which: "GA (Floor General
+  Admission)".
+- **Matching knows them.** A name whose short name is one sector's code is that sector ("Floor
+  General Admission" is GA), in the drawer and in the database (`sector_of_text`). Two platform
+  sections with the same short name are one sector: a scan of GA loads both.
+- **New venue codes are short**: the app's **Fill from viagogo / StubHub** and the drawer's **Use
+  these as the venue's sections** make "101", not "Section 101". A code made by a rename (GA, FS,
+  US) gets the platform's name as its description. Stands (StubHub's zones, "Level 100") stay as
+  they are.
+- **Shorten names** shortens a venue's existing codes: in the popup's event form next to the venue,
+  and in the app's venue form, only when a code would change. It shows what changes first ("Section
+  101 → 101", which codes merge, and what moves); nothing changes until **Apply**. Applying is one
+  step in the database (`rename_venue_sections`): on the venue's hand-made events, everyone's lots,
+  tickets, listings, sales, last sales, prices, scan scopes and remembered picks move with their
+  sector, and so do the venue's section names. A code whose short name the venue already has merges
+  into it: the code that stays keeps its description, stand and price. Ticket-site events at the
+  venue keep their own sectors. If the venue changed since the preview, a new preview comes back.
 
 ### Features per event
 
@@ -525,8 +572,11 @@ ticket-site event of that day; new events start unticked.
 - **Events** — on top, **Not scanned lately**: your Scan reminders whose viagogo or StubHub event has
   no stored scan in 3 hours, each with **Open on viagogo** / **Open on StubHub**. Then one group per event with requests of yours or a
   Features box of yours ticked: number, title, site, worst-status dot, last scan, its `Features: …`
-  line, a red line if its scans are failing. **↻** scans it, **⋯** has Features…, Scan all, Open event
-  page, Edit event info and Archive. Below them, **Events with no ticket site**: each with its type,
+  line, a red line if its scans are failing, and, with a viagogo or StubHub link, its listing scans
+  (`listings every hour · sectors with listings`, `listings: scan once by hand to start`, `listings off`;
+  click it to change them). **↻** scans it, **⋯** has Features…, Scan all, how often its listings are
+  scanned and what (**Pick sectors…** opens a checklist under the event), Open event page, Edit event
+  info and Archive. Below them, **Events with no ticket site**: each with its type,
   venue, local day and time (or time TBA), a status badge when postponed or cancelled, and its viagogo
   and StubHub link chips (a missing one in orange). No scan or auto-check; **⋯** has Features…, Edit
   event, Open ticket link, Archive and Delete event. See [Features per event](#features-per-event).
@@ -543,6 +593,10 @@ ticket-site event of that day; new events start unticked.
 - **viagogo last sales** — the scan that reads viagogo's latest sale per event: its interval, this
   PC's switch, the last and next request, the bot-check log, and every event with its last and next
   turn and **Get now**. See [viagogo last sales](#viagogo-last-sales).
+- **Listing scans** — the team's scheduled listing scans: how often, then per site which PC scans
+  (this one, another by name, or paused by the site's bot check, with **Start again now**), how many
+  pages are due, how late the oldest is and when the next comes; the scan running now; and this PC's
+  last 8 tries in words. See [Scheduled listing scans](#scheduled-listing-scans).
 - **Team** — every section the team is listed in, your price next to theirs, and **Tell the team**.
 - **Updates** — this PC's version, **Update now**, the version every PC must run (**Require**), and
   which PCs have it. See [Updating to a new version](#updating-to-a-new-version).
@@ -698,51 +752,56 @@ names marked **Not a section** (**Undo**), and the sectors no platform sells. Th
 the scan on screen, else the newest stored one. The tab says **Sections · 2 to map**, and the bar
 **2 viagogo names not mapped** (which opens it). A store of a scan sends viagogo's map list with it.
 
-**Before scanning**, remove viagogo's filters (quantity, price, features) and leave **no section
-picked on the map** — with a section picked, the same list shows only that section, so **Scan** stays
-off.
+**Before scanning**, remove viagogo's filters (quantity, price, features) so the list shows every
+listing: a scan with one on is read but not stored. Sections picked on viagogo's map are not a
+filter (see **This page's sections** below).
+
+**What Scan reads** is the select next to it:
+
+- **Event default** — the event's own scope (below); on an event no one tracks, Everything.
+- **Everything** — the whole list.
+- **Sectors with listings** — the sectors where anyone on the team has a live listing.
+- **Tribunes with listings** — every sector of each stand that holds a team listing (the venue's
+  stands, set in the app's venue form).
+- **Pick sectors…** — a checklist grouped by stand, starting from the event's own picks or else the
+  sectors the team lists in: **Scan these**, or **Use for automatic scans** to make it the event's.
+- **This page's N sections** — when you picked sections on viagogo's map (the address filters on
+  them and nothing else): scanned where they are, and stored as a scan of those sectors.
+
+A scope of some sectors **opens the page filtered on them** (viagogo's own `?sections=` address, with
+the sections' IDs from the event's [layout](#sector-ids-and-layouts)) and scans there, so only their
+listings load; **Everything** on a filtered page opens it whole first. A sector whose name is not
+mapped yet cannot be filtered: the scan then loads the whole list and keeps only the scope. A
+filtered page that shows no list in 20 seconds opens the whole page and keeps the scope. viagogo pins
+your own listings from other sections into a filtered list; they are left out. Signed out of Seat
+Tracker, or on a page no event links, Scan reads Everything.
 
 | Button | What it does |
 |---|---|
-| **Scan** | presses **Show more** until it is gone, then reads every listing in the list and sorts each into its own section (from the listing's section id) |
-| **Stop** | ends a scan; what was loaded so far is still read |
+| **Scan** | reads what the select says: presses **Show more** until it is gone, then reads every listing and sorts each into its own section (from the listing's section id) |
+| **Stop** | ends a scan; what was loaded so far is still read (and not stored) |
 | **Clear** | forgets this event's scanned sections |
+| **Auto scans** | the event's [scheduled listing scans](#scheduled-listing-scans), for the whole team |
 
-It waits about 0.6–0.9 s between clicks and gives up after 20 minutes. The only thing it ever does on
-viagogo is pressing **Show more** — no page reloads, no section changes.
+It waits about 0.6–0.9 s between clicks and gives up after 20 minutes. The only things it ever does on
+viagogo are pressing **Show more** and, for a scope of some sectors, opening the same event page
+with viagogo's section filter in the address.
 
-**By itself, once an hour for the team.** With **Settings → On-site panels → Scan and store viagogo
-event pages by themselves (once an hour for the team)** on (per PC, on by default) and the PC signed in
-to Seat Tracker, nobody has to press anything — and an event is scanned by itself **at most once an hour
-for the whole team**, whoever and whatever PC opens it:
+**Every complete scan is stored for the team** — by hand or scheduled. The bar says **Stored ✓**, or
+the note under it says why not: a stopped or cut-off scan, viagogo's filters on, signed out of Seat
+Tracker, or no listing read. A PC scanning the event holds it for the team (the lease
+`vgscan:<event>`, 25 minutes), so no scheduled scan runs on top of it; a Scan pressed by hand always
+runs. The first scan stored by hand on a page says *Stored for the
+team. Automatic scans start from now.*: that is what puts the page [on the
+schedule](#scheduled-listing-scans). Opening an event page no longer scans it by itself; it only sends
+the page's section [layout](#sector-ids-and-layouts) for the team.
 
-- **The gate.** When the event is opened, the drawer asks the service worker (`bg/scandays.js`)
-  whether it may scan. No, when a scan of the event was **stored in the last 60 minutes**, or a PC
-  **holds** the event: one is scanning it now, or one found nothing new there in the last hour (the
-  team lease `vgscan:<event>`). Then one quiet note says why (*Not scanned by itself: Ana's PC stored a
-  scan 23 min ago.*, *…another PC checked this event in the last hour.*, *…sign in to Seat Tracker.*).
-  Yes: this PC takes the lease for 25 minutes (a scan stops at 20) and scans. Offline, no scan.
-- **Scan** starts as soon as **no viagogo filter is on** (quantity, a section, rows, estimated fees,
-  instant delivery, features), the list is on the page, the tab is in view and the address has stayed
-  the same for a moment. Land on an event with a filter on and clear it: it starts then. The bar says
-  *it scans by itself once viagogo's filters are off* until it can.
-- **Checked before it is stored.** A complete scan is compared with the latest stored scan **of its
-  kind** (signed in or out of viagogo, and the currency: viagogo shows every viewer its own prices).
-  It is **stored** for the team (*Stored for the team.*) and the event is let go, unless **almost
-  nothing changed**: then nothing is stored, and this PC holds the event until an hour after the scan
-  so nobody rescans it (*Not stored: almost nothing changed (1 listing) since the scan stored 40 min
-  ago.*). Almost nothing means all of: 2 listings or fewer changed in any way, tickets for sale moved
-  less than 2%, no section's cheapest moved 3% or more, no section came or went. A scan is always
-  stored when the latest of its kind is a day old, so every day has a point. Nothing is lost by
-  skipping: the next stored scan's changes are taken against the latest stored one.
-- **Once per page load and event.** A tab left open does not scan again; a refresh or another event
-  starts over; an event whose whole list this tab read in the last 30 minutes is not read again.
-  **Stop**, a partial scan or an error lets the event go.
-- **A Scan pressed by hand** while the gate is open counts as the hourly scan, and is checked and
-  stored the same way; otherwise it stays on screen, for **Save scan**.
-- **Not while viagogo's bot check has paused this PC** (see [viagogo last sales](#viagogo-last-sales)).
-
-Off, **Scan** is a button you press and **Save scan** is how a scan is stored.
+**Auto scans** opens a box under the bar: what each scheduled scan of the event reads (its scope) and
+how often (the team's interval, Off, or every 1 to 24 hours), saved for the team, and each of its pages'
+place in the schedule: *Scan it once by hand to start*, next at a time, due, or the last try's failure
+or skip and why. The **Listings** tab has a line saying what the scan on screen covered (filtered on N
+sections, or loaded everything and kept N, and why), and the **Sections** tab warns about picked
+sectors with no section on this page.
 
 **What it shows**
 
@@ -771,8 +830,7 @@ Your listings are the rows viagogo marks **Your listing - <id>**; each counts in
 
 **Kept in the tab.** What was read lives in the tab's session storage. **Scan again** replaces
 everything; after 30 minutes the sections turn grey. **Refreshing the page clears the scan on
-screen**, but not the scans you saved, nor what a complete scan stored for the team's analysis (both
-below).
+screen**, but not the stored scans (below).
 
 **By section and By price.** The Listings tab has two layouts:
 
@@ -794,18 +852,9 @@ by stand: N, E, S, V and W by the code's first letter, and **Corners** (N106, N2
 E202, E210, E109, E211, S201, S101, S202), which belong to no other stand. Several can be on at once.
 They filter By section, By price and Changes.
 
-**Save scan and Changes.** Stored scans are **the team's** (`vg_scans`): every PC and the app see
-them, with which PC stored each. **Save scan** stores the scan on screen by hand: only a complete scan
-(not stopped, no viagogo filter on, something in it), signed in to Seat Tracker; otherwise it is off
-and says why. It is checked against the latest stored scan of its kind first:
-
-- **Almost the same** (as above): *Almost nothing changed since the scan stored 40 min ago: 1 listing
-  changed. Store it anyway?* — **Store anyway** / **Cancel**, then *Sure? It adds almost nothing.* —
-  **Yes, store it** / **Cancel**.
-- **With a scan stored:** *Replace the latest stored scan (Tue 14:05, Ana's PC) or add this one as a
-  new scan?* — **Replace latest** / **Add as new** / **Cancel**. With none, it is just added.
-- *A newer scan was stored meanwhile (…). Scan again to store a newer one.* when another PC stored one
-  first; *Already stored.* when it is there.
+**Stored scans and Changes.** Stored scans are **the team's** (`vg_scans`): every PC and the app see
+them, with which PC stored each, and a scan of some sectors shows its scope as a chip. A scheduled scan
+and a scan by hand are stored alike.
 
 Each stored scan carries a small summary: listings, tickets and prices for sale, per section, and what
 changed since the stored scan of its kind before it (listings gone, tickets fewer, new ones, prices
@@ -829,11 +878,15 @@ Signed in, listings are paired by their ID (in the timeline, a listing that come
 without it is still the same one). Signed out they have none, so a listing is paired with one that
 looks the same (section, row, features) in the scan just before, and marked "matched by look". A
 signed-in scan and a signed-out one cannot be compared on price, because viagogo shows every viewer
-its own prices; the tab warns when that is the case.
+its own prices; the tab warns when that is the case. When a scan read some sectors only, the scans are
+compared on the sections every one of them read (the tab says so): a listing elsewhere is neither new
+nor removed, and estimated sales count the same way.
 
 This PC keeps the list and the listings of the newest 2 stored scans; the listings of an older scan
-are fetched when you tick it. **×** is on the **newest** stored scan only and deletes it for the whole
-team, after asking (an undo); there is no Reset. A scan deleted or rolled up elsewhere disappears from
+are fetched when you tick it. **×** is on **every** stored scan and deletes it for the whole team,
+after asking; the scan after it then has its changes worked out again against the one before, so the
+daily estimated sales stay right. Deleting scans does not stop an event's scheduled scans: set its
+interval to Off for that. A scan deleted or rolled up elsewhere disappears from
 this PC the next time its drawer opens the event.
 
 **Daily records.** Once a UTC day is more than 7 days (168 hours) old, a PC holding the `vgdays` lease
@@ -843,8 +896,8 @@ prices (cheapest, quartiles, median, dearest), the cheapest and dearest price se
 tickets added, per-section figures, a point per scan, and **estimated sales**: listings gone and
 tickets fewer between stored scans, with what they were listed at, so an average price per sold
 ticket. *Estimated*: viagogo does not say why a listing went, so one taken down counts too, and a
-small listing that came and went between two stored scans is never seen. A day nobody opened the
-event has no record. The app shows them per event; charts of the last 30 days come later.
+small listing that came and went between two stored scans is never seen. A day with no stored scan
+has no record. The app shows them per event; charts of the last 30 days come later.
 
 **Your listings as a buyer sees them.** Signed in, **Copy for compare** copies your listings from the
 scan. Open the same event signed out (an incognito window) and **Paste from clipboard**, then **Scan**:
@@ -952,18 +1005,20 @@ list.
   sorted by StubHub's own section, and its section list feeds the [section names](#section-names).
 - **Prices without fees, only.** Every stored StubHub scan is StubHub's price **without estimated
   fees**, in the event's currency (StubHub shows every viewer the same price). With *Show prices with
-  estimated fees* on, Scan still reads, but nothing is stored; the bar's **Prices without fees** opens
-  the page with `?priceWithFees=false` (StubHub then remembers it in that browser). Scanning by
-  itself does this on its own, once per event in the tab.
+  estimated fees* on, Scan opens the page with `?priceWithFees=false` and scans there (the bar's
+  **Prices without fees** does it by hand; StubHub then remembers it in that browser). With another
+  filter on too, Scan reads the page as it is and stores nothing.
 - **Your listings** are the ones StubHub marks **My Listing** — signed in to StubHub. StubHub signs you
   out now and then; the drawer's subtitle says *signed out of StubHub* then, and your rows are not
   marked until you sign in again.
-- **By itself, once an hour for the team**, as on viagogo: **Settings → On-site panels → Scan and store
-  StubHub event pages by themselves** (per PC, on by default), its own gate and lease
-  (`shscan:<event>`), the same almost-nothing rule. A filter in the address (a section `sid`, a
-  quantity, prices…) stops it, as viagogo's filters do.
-- **StubHub's robot check** (never seen so far): if a page shows it, this PC's StubHub scans by
-  themselves pause for **6 hours**; viagogo's go on. Seat Tracker never answers it.
+- **Scopes and the schedule** work as on viagogo, with StubHub's `?sid=` filter, its own lease
+  (`shscan:<event>`) and its own place in the [schedule](#scheduled-listing-scans): a StubHub page
+  joins it after its own first scan by hand. Scan scrolls the list and tells it so, the way a
+  person's scrolling does. A scan of some sectors also keeps StubHub's own figures for **every other
+  section** (listings, tickets, cheapest, median, dearest), so the app's Market map still shows the
+  whole venue without storing those listings.
+- **StubHub's robot check** (never seen so far): if a page shows it, this PC's scheduled StubHub scans
+  pause for **6 hours**; viagogo's go on. Seat Tracker never answers it.
 - **Stored scans** are the team's, kept apart from viagogo's (`vg_scans.market = 'stubhub'`), and
   rolled up into daily records the same way. In Changes and the daily records a listing gone or fewer
   tickets is **removed**, never sold: StubHub does not say which sold.
@@ -978,6 +1033,80 @@ list.
   section and row, same quantities, within 2%) counts once. The other scan is greyed when older than
   24 hours. **Changes** gets the same switch: the other platform's two newest stored scans.
 - Not on StubHub: Last sales, the signed-out compare and the calculator.
+
+## Scheduled listing scans
+
+Every upcoming event with a viagogo or StubHub page is scanned on a schedule, by one PC of the team,
+and every scan is stored for the team, so the app's charts and Changes fill up without anyone opening
+the pages ([docs/plans/listing-scans.md](docs/plans/listing-scans.md)).
+
+- **How often.** **Settings → Scanning → Listing scans**, for the team: Off, or every 1, 2, 3, 6, 12
+  or 24 hours (every hour by default). An event can have its own interval, or be Off: its **⋯** in
+  the popup, **Auto scans** in the drawer, or its page in the app.
+- **What.** Each event has a **scope**, set in the same places: **Everything** (the default),
+  **Sectors with listings** (where anyone on the team has a live listing), **Tribunes with listings**
+  (every sector of each stand that holds one, from the venue's stands), or **Picked sectors**. Say the
+  team lists in 101 and 102, tribune A is 101–105 and tribune B 201–205: Everything reads all ten with
+  no filter, Sectors with listings opens the page filtered on 101 and 102, Tribunes with listings on
+  101–105. A scope with nothing in it (no team listing yet, a venue with no stands) skips that turn and
+  says why.
+- **A page joins after its first scan by hand.** Until someone opens it, presses **Scan** in the drawer
+  and the scan is stored, the schedule leaves it alone; the popup, the drawer and the app say *scan it
+  once by hand to start*. Per platform page: scanning the viagogo page does not start the StubHub
+  one. Pages that had stored scans or daily records before 7.17.0 are already in.
+- **Who scans.** A PC with **Settings → On-site panels → Take part in scheduled viagogo listing scans**
+  on (on by default; StubHub's has its own, once StubHub is on), signed in and with a Chrome window
+  open, can take a turn. One PC per site at a time holds the site (the team leases `listscan:viagogo`
+  and `listscan:stubhub`), so each site sees one page at a time from the team; one PC may do StubHub
+  while another does viagogo.
+- **How.** Every 30 seconds the PC holding a site takes its most overdue page (never scanned first)
+  and opens it in a background tab of the last window used: filtered on the scope's section IDs when
+  the event's [layout](#sector-ids-and-layouts) knows them, otherwise whole (only the scope is kept).
+  The service worker paces the loading, one step every 0.6–0.9 s (viagogo's Show more, StubHub's
+  scrolling), so a background tab scans as fast as one in view. The tab stores the scan and is closed;
+  the next scan on that site waits 1 to 2 minutes. One taking over 25 minutes has failed. The event's
+  own lease (`vgscan:<id>`, `shscan:<id>`) is held meanwhile; an event another PC is scanning is tried
+  again 10 minutes later.
+- **When a page is due.** Its interval after its newest stored scan that restarted its timer: every
+  scheduled scan, a scan of Everything, and a scan by hand that covers the page's whole scope; a scan
+  of a few sectors by hand does not. A page skipped or failed on this PC waits a turn too. The team's
+  timers are read every 5 minutes.
+- **Left out:** cancelled events, events that are over, and events everyone on the team archived.
+- **Bot checks.** viagogo's bot check stops this PC's viagogo scans for 6 hours, StubHub's robot check
+  its StubHub scans; the other site goes on. Pass the check in a tab, then **Start again now** in the
+  popup's **Listing scans** to start sooner.
+- **Where to see it.** The popup's **Listing scans** section (who scans each site, what is due, this
+  PC's last tries), each event's `listings every hour · …` line, the drawer's **Auto scans**, and the
+  app's Event page (**Automatic scans**) and Scans page. **Scan reminder** still pushes when an event
+  has no stored scan in 3 hours.
+- **Stored alike.** A scheduled scan is stored like one by hand: the same summary, Changes, daily
+  records and estimated sales. Scans of some sectors are compared on the sections both read.
+
+### Sector IDs and layouts
+
+viagogo and StubHub give every section of an event an ID, and both filter an event page on several at
+once (viagogo `?sections=`, StubHub `?sid=`): one page load then reads only those sections. That is
+what makes a scan of a few sectors light.
+
+- **The IDs belong to the layout**, not to the event or the venue. A layout is the set of sections the
+  site draws for an event: StubHub's venue configuration, viagogo's map. Two days of one tour share a
+  layout and its IDs; another stage set-up in the same hall is another layout, where StubHub changes
+  every ID and viagogo keeps most. The two sites never share an ID: only the section's name links
+  them ("Section 104" on StubHub, "104" on viagogo).
+- **The team keeps them.** Every PC that opens an event page, signed in, tracked event or not, sends
+  the page's layout: `platform_layouts` holds each layout's sections (ID, name, StubHub's zone, and the
+  name's [short name](#short-sector-names)),
+  `platform_event_layouts` which layout each platform event uses. `put_layout` is the only writer and
+  writes only what is new or changed. A layout seen at a venue for the first time adds its names to
+  the venue's [section names](#section-names).
+- **From a sector to its IDs:** our sector → the venue's section names → those names in the event's
+  layout → their IDs. A sector with no mapped name has no ID, so its scan loads the whole page and
+  keeps only the scope; the drawer's Listings line says which.
+- **Fill.** In the app, a venue's form has **Fill from viagogo / StubHub**: the sections a layout shows
+  for the venue, by their [short names](#short-sector-names), with StubHub's zones as stands, editable
+  before Save.
+- **Smaller rows.** Since 7.17.0 a stored scan keeps each section's name once (`labels`), not on every
+  row.
 
 ## StubHub My listings and My sales
 
@@ -1130,9 +1259,8 @@ collapse it to a tab on the edge; it remembers open/closed per site.
 | viagogo | my listings | one Seat Tracker line in every listing card (request, status, profit in lek, win rate, what teammates ask for the same sector, **Delete request**) and the sidebar list with totals; **Add as request** for cards that are not requests yet. See [viagogo, prices and profit](#viagogo-prices-and-profit). |
 
 **Settings → On-site panels** switches the sidebar per site and page, and the badges per site, with a
-master switch for everything. All on by default. It also holds this PC's **Scan and store viagogo
-event pages by themselves (once an hour for the team)** (on by default; see [The viagogo event
-drawer](#the-viagogo-event-drawer))
+master switch for everything. All on by default. It also holds this PC's **Take part in scheduled
+viagogo listing scans** (on by default; see [Scheduled listing scans](#scheduled-listing-scans))
 and **Let Seat Tracker select seats on eBileta** (off by default; see [Holding seats](#holding-seats)).
 
 ---
@@ -1180,7 +1308,8 @@ and action buttons. **[NOTIFICATIONS.md](NOTIFICATIONS.md)** explains every case
 Four come from the boxes you tick per event ([Features per event](#features-per-event)), each with
 its own switches too: **Last sale on viagogo**, **Estimated sales** (tickets gone between two stored
 scans; on StubHub "removed"), **Cheapest moved** (a section's cheapest listing, against the scan
-before) and **Not scanned lately** (a Scan reminder turned stale), on viagogo and StubHub alike. **Sectors on sale** goes only to the people who
+before) and **Not scanned lately** (a Scan reminder turned stale: no stored scan, scheduled or by hand, in 3
+hours), on viagogo and StubHub alike. **Sectors on sale** goes only to the people who
 ticked it on the event, and **Scan failing** to the request holders and the people who ticked it.
 
 Three more are about the tickets you bought: **No tickets yet** (a ticket with no PDF, or a mobile
@@ -1229,6 +1358,14 @@ Phone setup: install the **ntfy** app, subscribe to a long, hard-to-guess topic,
 
 ## Things worth knowing
 
+- **Every time is on the 24-hour clock** (2026-12-11), in the extension and the app, whatever language
+  Chrome or the phone is set to: "20:45", never "8:45 PM". A site that writes 12 hours (eBileta and
+  Posttick titles, viagogo's "Sat, 26 Sep • 8:45 PM") is turned before saving (`SK.util.to24h` in
+  `core/util.js`, at each place scanned text is saved), and the database turns it again on every write
+  (`public.to_24h` and the `clock_24h` trigger in `supabase/schema.sql`), so a PC on an older version
+  cannot store a 12-hour time. Running schema.sql turns what was stored before, once. Shown times use
+  `SK.util.fmtClock` / `fmtTime` / `CLOCK`, never a bare `toLocaleString`. Time boxes (quiet hours) are
+  typed `HH:MM`, not the browser's picker, which shows AM/PM in some languages; `2045` and `20.45` work too.
 - **Chrome has to be running and the computer awake** — on at least one PC of the team. The others
   reuse that PC's scans. With all of them closed, nothing is scanned and nothing answers.
 - **Connection problems.** If syncing keeps failing, an orange box says whether this PC is offline or
@@ -1291,14 +1428,15 @@ the popup and the sidebar all work unchanged. The contract is documented at the 
 
 | Command | What it checks |
 |---|---|
-| `node --test tests/*.test.js` | also: StubHub in Features (`features.test.js`, `features-worker.test.js`, phase 5): the Marketplace boxes on a StubHub link alone (Last sale not), Not scanned lately keyed apart from viagogo's same number, "removed" and Cheapest moved against any StubHub scan in the same currency, clicks opening StubHub, the summary's market line · both platforms in one list (`market.test.js`, `mergeScans`): sections by map sector through the names, pairs counted once and what never pairs (no sector, another row or quantity, over 2%), ranks per platform, the cheapest anywhere, dollars, no rate last, the platform filter · section names (`names.test.js`): a name's key the same in JS and SQL, matching by the usual rules (certain, a suggestion, a tribune, none), the event's own name over the venue's, `sectorFor` answering matched / zone / off from the list, the names a stored scan adds, the Sections check · the listing score (`score.test.js`, `events.test.js`, `market.test.js`, `handmade.test.js`): every point of the curve and 100+, sell price through margin and cut, the margin measured, from a stored scan or the default, the 25th percentile per ticket, each adjustment at its points and caps, the event score, best sections, Under review, priced of, low data, no rate, a split section at its dearest, learned prices left out, a listing's own score, the snapshot a stored scan keeps (and not making a scan worth saving), the price list pasted, currencies by country, the stage of every kind and Passed held and dropped, Save for team (a new event with its venue sections, a hand-made event given only the missing ones, a ticket-site event's unmatched sections reported, amounts of 0 skipped, a guessed event asked about first), a score setting saved alone keeping the others · Features per event (`features.test.js`, `features-worker.test.js`): the 8 boxes, their states in order, whose box runs, Watch seats in the sweep timers, the load line, stale viagogo events, the market moves and their texts, the pushes claimed once per person, the summary's features lines, Save refusing a box that can't run · a ticket site on a hand-made event (phase 3): the hand-made events a site event looks like (a shared viagogo event first, then the same venue and day; Keep apart; never another site event), the question and the answers in words, Add ticket-site link loading the site event and asking with the dry run, Back taking a loaded one away, Merge with a full pull after, Keep apart written once · viagogo links pairing exactly (phase 2): a listing, sale or last sale to the event that links its viagogo event before any guess (a request still first), linked events left out of the guess, the last-sales scan list from links (cancelled, over and left out not scanned), the question before Save in words, New event filled from a viagogo event, Save asking first and Link and save moving, a link taken away moving nothing · events with no ticket site (`events.test.js`, `handmade.test.js`): titles built per type, viagogo and StubHub links, the form's checks (required fields, warnings, a taken link, a taken slot, TBA against TBA, cancelled ignored), local times in Tirana, Istanbul and Düsseldorf across a clock change, venue sections and ranges, matching a site's venue text; never scanned, swept or timed, no requests, lots with Bought on, Delete refused with what is on it, a ticket-site event given its venue and time while the slot is free; a viagogo listing paired with a hand-made event and its venue section (`listings.test.js`) · ticket statuses (each stage from its fact, when an event is over, badges, a status set by hand holding until the facts move, a reservation reserved and then sold once confirmed, a ticket come, when an event is from its title or your listings), the alerts about your tickets (none 7 days and 2 days before, worse when listed or sold, counted and frozen lots, a reservation unconfirmed after 48 hours, a sold ticket still on another listing, never from a guess, and what each says), the checkout drawer's tickets (one per seat, waiting for its PDF), sales, last sales and their scan, face values, the required version (from a Store copy only, its own version, Update now, the restart into a downloaded version), removed eBileta sectors, stored-scan rows, stored scans listed without their rows and merged with the copy that has them, three or more stored scans as a timeline (each listing followed by ID, or by look signed out) · viagogo market: your pinned listings kept out of other sections, ranks with ties, verdicts, sold listings, sections without a map id, event page addresses, viagogo's filters in the address · the team's stored scans (`tests/scandays.test.js` and `market.test.js`): a scan's kind and currency, its summary (stats, gone / fewer / new / more and their value, per section), the skip rule on both sides of each line (2 vs 3 listings, 1.9% vs 2% tickets, 2.9% vs 3% cheapest, a section come or gone, a day old, another kind), a day's record (first and last, low and high, sold from the deltas, gaps, two kinds), the UTC day; the gate (signed out, recent, a lease held, this PC's too, a claim lost, go), holds, and the roll-up (the 168-hour cutoff, grouping, a full page, summaries worked out for old scans, changed and exists skipped, 30 days a run) · seat rules: the status table from the original spec (both row-ordering modes), aisles, backwards seat numbers, rotated rows, price filters · viagogo: dates as each site writes them, matching a listing to its event and sector, remembered pairings · money: prices as the sites write them, eBileta's price block, rates per day, buy price per site, the profit example above · eBileta Kosovo: its own site next to eBileta, its sector list (from real markup), seat pages with euro prices |
+| `node --test tests/*.test.js` | also: StubHub in Features (`features.test.js`, `features-worker.test.js`, phase 5): the Marketplace boxes on a StubHub link alone (Last sale not), Not scanned lately keyed apart from viagogo's same number, "removed" and Cheapest moved against any StubHub scan in the same currency, clicks opening StubHub, the summary's market line · both platforms in one list (`market.test.js`, `mergeScans`): sections by map sector through the names, pairs counted once and what never pairs (no sector, another row or quantity, over 2%), ranks per platform, the cheapest anywhere, dollars, no rate last, the platform filter · section names (`names.test.js`): a name's key the same in JS and SQL, matching by the usual rules (certain, a suggestion, a tribune, none), the event's own name over the venue's, `sectorFor` answering matched / zone / off from the list, the names a stored scan adds, the Sections check · the listing score (`score.test.js`, `events.test.js`, `market.test.js`, `handmade.test.js`): every point of the curve and 100+, sell price through margin and cut, the margin measured, from a stored scan or the default, the 25th percentile per ticket, each adjustment at its points and caps, the event score, best sections, Under review, priced of, low data, no rate, a split section at its dearest, learned prices left out, a listing's own score, the snapshot a stored scan keeps (and not making a scan worth saving), the price list pasted, currencies by country, the stage of every kind and Passed held and dropped, Save for team (a new event with its venue sections, a hand-made event given only the missing ones, a ticket-site event's unmatched sections reported, amounts of 0 skipped, a guessed event asked about first), a score setting saved alone keeping the others · Features per event (`features.test.js`, `features-worker.test.js`): the 8 boxes, their states in order, whose box runs, Watch seats in the sweep timers, the load line, stale viagogo events, the market moves and their texts, the pushes claimed once per person, the summary's features lines, Save refusing a box that can't run · a ticket site on a hand-made event (phase 3): the hand-made events a site event looks like (a shared viagogo event first, then the same venue and day; Keep apart; never another site event), the question and the answers in words, Add ticket-site link loading the site event and asking with the dry run, Back taking a loaded one away, Merge with a full pull after, Keep apart written once · viagogo links pairing exactly (phase 2): a listing, sale or last sale to the event that links its viagogo event before any guess (a request still first), linked events left out of the guess, the last-sales scan list from links (cancelled, over and left out not scanned), the question before Save in words, New event filled from a viagogo event, Save asking first and Link and save moving, a link taken away moving nothing · events with no ticket site (`events.test.js`, `handmade.test.js`): titles built per type, viagogo and StubHub links, the form's checks (required fields, warnings, a taken link, a taken slot, TBA against TBA, cancelled ignored), local times in Tirana, Istanbul and Düsseldorf across a clock change, venue sections and ranges, matching a site's venue text; never scanned, swept or timed, no requests, lots with Bought on, Delete refused with what is on it, a ticket-site event given its venue and time while the slot is free; a viagogo listing paired with a hand-made event and its venue section (`listings.test.js`) · ticket statuses (each stage from its fact, when an event is over, badges, a status set by hand holding until the facts move, a reservation reserved and then sold once confirmed, a ticket come, when an event is from its title or your listings), the alerts about your tickets (none 7 days and 2 days before, worse when listed or sold, counted and frozen lots, a reservation unconfirmed after 48 hours, a sold ticket still on another listing, never from a guess, and what each says), the checkout drawer's tickets (one per seat, waiting for its PDF), sales, last sales and their scan, face values, the required version (from a Store copy only, its own version, Update now, the restart into a downloaded version), removed eBileta sectors, stored-scan rows, stored scans listed without their rows and merged with the copy that has them, three or more stored scans as a timeline (each listing followed by ID, or by look signed out) · viagogo market: your pinned listings kept out of other sections, ranks with ties, verdicts, sold listings, sections without a map id, event page addresses, viagogo's filters in the address · the team's stored scans (`tests/scandays.test.js` and `market.test.js`): a scan's kind and currency, its summary (stats, gone / fewer / new / more and their value, per section), the skip rule on both sides of each line (2 vs 3 listings, 1.9% vs 2% tickets, 2.9% vs 3% cheapest, a section come or gone, a day old, another kind), a day's record (first and last, low and high, sold from the deltas, gaps, two kinds), the UTC day; the gate (signed out, a recent scan no longer holding a scan by hand, a lease held, this PC's too, a claim lost, go), holds, and the roll-up (the 168-hour cutoff, grouping, a full page, summaries worked out for old scans, changed and exists skipped, 30 days a run) · seat rules: the status table from the original spec (both row-ordering modes), aisles, backwards seat numbers, rotated rows, price filters · viagogo: dates as each site writes them, matching a listing to its event and sector, remembered pairings · money: prices as the sites write them, eBileta's price block, rates per day, buy price per site, the profit example above · eBileta Kosovo: its own site next to eBileta, its sector list (from real markup), seat pages with euro prices |
+| `node --test tests/listscan.test.js tests/listscan-worker.test.js` | listing scans: scopes and their labels, the team's and an event's interval, what a scope resolves to (IDs from the layout, names when there are none, nothing in scope and why), filtered addresses on both sites, the schedule (most overdue first, left-out, cancelled and over events skipped, only pages scanned by hand once), a scan by hand covering its scope or not; the service worker: one lease per site, the background tab, the pace, a filtered page with no list loading everything next time, skips, failures and the bot-check pause |
 | `node --test tests/stubhub.test.js` | phase 4: My listings / My sales pages, the seller from `session_userGUID`, the three seller addresses and nothing else, your events and each one's listings (StubHub's words, the payout of what is left), your sales (order, listing, event, total payout, Delivered not paid, General Admission no seat, nothing of the buyer) · `listings.test.js`: a typed StubHub listing taken over by a read one (same ID, the lot's viagogo event kept, the event by StubHub link, the sector by StubHub's name, the unseen typed one reported), a read sale over a typed one (Paid kept), team prices by market · `ticketalerts.test.js`: H5, a lowered StubHub listing stops its alarm, viagogo's count never does · reading a StubHub event page (`core/stubhub.js`, scrubbed stand-ins of stubhub.ie): event addresses and numbers, `__INITIAL_STATE__` from its script (braces in strings), the event's name, start and venue, a listing as a row (section id, zone, row, "To Be Defined", price without fees, quantities, My Listing, face value), the pages the list loads read once each and how far they reach, StubHub's section list, filters vs the fees switch and advert keys, the fees switch (page, address, state), the address without fees, signed in or out, the robot page; a StubHub scan's market, kind `sh|<currency>` and "removed" · `scandays.test.js`: StubHub's own stored list, lease `shscan:` and hold, one daily record per platform |
-| `node tests/browser/stubhub-event.mjs` | a stand-in stubhub.ie event page in Chrome (its state, the fees switch, a list that loads 20 more when scrolled, Sign Out / Sign In, the robot page): the drawer opening, Scan scrolling the list to its end (also when the list scrolls inside its box) and reading the page's own answers, fees on = nothing stored and Prices without fees, My Listing, the subtitle signed out of StubHub, Save scan as a StubHub scan (market, kind, mine, section names), scanning by itself (gate by market, fees-off once per tab, filters), the robot check pausing for 6 hours, Create event from this page / Add to with StubHub's link, no Last sales tab; one list with the event's stored viagogo scan (platform switch, chips, dollars, ranks per platform, cheapest anywhere, the pair counted once, unmapped names, the Changes switch) |
+| `node tests/browser/stubhub-event.mjs` | a stand-in stubhub.ie event page in Chrome (its state, the fees switch, a list that loads 20 more when scrolled, Sign Out / Sign In, the robot page): the drawer opening, Scan scrolling the list to its end (also when the list scrolls inside its box) and reading the page's own answers, Scan with the fees on opening the page without them and scanning there, another filter on = scanned as it is and not stored, Prices without fees, My Listing, the subtitle signed out of StubHub, every complete scan stored as a StubHub scan (market, kind, mine, section names) with the event held while it scans, a scheduled scan's tab scrolled step by step by the worker and stored, nothing scanned in a tab with no job, the robot check pausing for 6 hours, Create event from this page / Add to with StubHub's link, no Last sales tab; one list with the event's stored viagogo scan (platform switch, chips, dollars, ranks per platform, cheapest anywhere, the pair counted once, unmapped names, the Changes switch) |
 | `node tests/db/schema.test.mjs` | section names: `name_key` equal to the JS key, the copy of old viagogo picks on the creating run only, the table's rules, the team reads and writes, `sync_status`, a name added, mapped, overridden, deleted and marked Not a section reading again everyone's listings, sales and last sales, a not-mapped name filled, a rerun changing nothing · the listing score: `sector_prices.source` (typed unless it says otherwise, typed or learned only, old prices that equal a purchase marked learned), `events.stage_pin` and `pinned_over` (Passed the only pin, set over listed or review only, always with what it was set over, never on a tracked event, Undo clearing it) · Features per event: the switch-over ticking Sectors on sale once (never again after an untick), the trigger's keys and number limits, read by the team and written by its owner only, `sync_status`, merged events putting two rows together, `delete_event` with ticks, `vg_scan_latest` · handing tickets to a teammate (Transfer): `offer_transfer`, taken back, declined, accepted; the whole lot and part of one (a new lot with its share of Spent, the rest left on yours), what never goes (a frozen or shared lot, sold, reserved, listed or sold-elsewhere tickets, more than are free), one offer per lot, the teammate's own account, a ticket number they have already, the moved PDFs the new owner may read and delete, `file_in_use` for the sweep, `sync_status` · a ticket site on a hand-made event (phase 3): `merge_into_site_event` refusing the wrong pair, a stranger and a gone event; its dry run; two people's lots, tickets, listings, sales, last sales, scans, days, alerts and prices moving, sector codes mapped (unknown ones none), the number kept or swapped, links put together, archived marks and buy limits following, a third event's slot left alone · viagogo links (phase 2): the links filled in once (one found on two events skipped, a second run changing nothing), link_event_items dry run against apply across two users (sector from the section text, a held listing staying, named lots only your own), a scan stored on the event that links it · `supabase/schema.sql` on a real Postgres: runs twice without losing data, members only, numbering, leases, "alert once", commands handled once (an alert about your tickets kept sent for 60 days, a command for 2), listings, sales, accounts and purchases private to their owner, the team's stored viagogo scans (the old per-person rule, index and newest-two trigger dropped, duplicates collapsed, the currency filled from the rows, the market tables gone; read by the team, written only through `save_vg_scan`: add, automatic `recent`, replace the newest, `stale`, `older`, `duplicate`, the `bad_scan` cases; `delete_vg_scan` the newest only; `compact_vg_day`: not due, empty, changed, done with the newest scan's name, exists; `sync_status` counting the team's), team prices without payouts, tickets (frozen lots set once, a ticket number once per person, a status set by hand only from the known ones and always with what it was set over, a ticket coming as a PDF or a mobile transfer and counting as come once its PDF is in, reservations (their owner's alone, joined to their sale when it is read and is the only one, left for you to pick otherwise, gone without a trace when cancelled), one active listing per market, no more unsold tickets than a listing lists, links and PDFs their owner's alone, a private bucket with a folder each), venues (the seed, one name per city, `check_venue`), events with no ticket site (`site` null only with `site_id` null, the hand-made required fields, the slot rule with TBA and cancelled, links bad, taken and tidied, `delete_event` counting other people's lots through their privacy, the purchases key that restricts, ticket-site events given their venue and day on a rerun), cascades |
 | `node tests/browser/stubhub-listings.mjs` | a stand-in stubhub.ie My listings page and StubHub's seller addresses (`tests/browser/fixtures/stubhub-my.mjs`): the sidebar reading by itself, your events then each one's listings page by page, plain GETs a moment apart, the whole list handed over as StubHub's, a typed listing taken over, one StubHub's list does not have reported and left alone, viagogo's not shown, Scan listings again, the page script refusing any other address and any page but My pages, signed out (says so, asks nothing), StubHub answering 401 |
 | `node tests/browser/stubhub-sales.mjs` | the same stand-in's My sales page, every sale carrying a buyer: every sale read 20 at a time, nothing of the buyer leaving the page script or reaching the extension or the screen, PAID Complete and DELIVERED not, a sale typed with Sold on StubHub… taken over, grouped by event, Scan sales again with nothing new |
 | `node tests/browser/ebileta-ks.mjs` | eBileta Kosovo's event page built from its real markup: the sidebar on `listaEventiPub.do`, Track this event as idSM 1215 with its 14 sectors, pills and map badges (`L2|2`), the sidebar's sector search, a sector opening on `eu.ebileta.al` |
-| `node tests/browser/viagogo-event.mjs` | the Sections tab: the count on the tab and the bar's warning, a name mapped as a tribune (what is sent, the note), Not a section, Undo, Delete, and Use these as the venue's sections (asked first) · the listing score: multipliers on every listing, section scores, the score and margin lines, how a score is made, the Score filter and Best score in both layouts, the prices panel (Add prices, paste, Use here scoring at once, Save for team and its questions), the Stage line with Passed and Undo passed · Features in the bar on a page that belongs to an event (the checklist, a tick saved and shown), none signed out · the bar on a page no event has (Create event from this page filled from the page, Cancel, Add to #n asking first, Link and save), the page address filled into an event linked by number · the event drawer on a stand-in event page built from real viagogo markup: Scan off while a section is picked, one scan pressing "Show more" to the end with no reloads, every listing sorted into its section, ranks, gaps, verdicts, eBileta seats, profit, graphs, the table's search box, By price and its filters, stands, scanning and storing by themselves (not with a filter on, the team gate asked once it is cleared, stored with its summary and the event let go, not scanned again on that page, a refresh with nothing new not stored and the event held for the hour, a gate closed by a recent scan or another PC with one quiet note, Stop letting the event go, a Scan pressed by hand stored only when the gate is open, nothing while the bot check has paused the PC or with the switch off), Save scan (stored at once when nothing is stored yet, with the tracked event and a summary; replace the latest or add; the warning and the second question when almost nothing changed, Cancel at each; a newer scan stored meanwhile; off for a partial or filtered scan and signed out; this PC keeping the listings of the newest 2), Changes (every stored scan with a box and its PC; two ticked listing by listing; three ticked as a timeline, the oldest's listings fetched once from Supabase; unticking back to two; no Reset), × on the newest only (asking first, refused when another PC stored a newer one), a scan gone from Supabase dropped here, the Last sales tab, Stop, and a refresh clearing the scan on screen |
+| `node tests/browser/viagogo-event.mjs` | the Sections tab: the count on the tab and the bar's warning, a name mapped as a tribune (what is sent, the note), Not a section, Undo, Delete, and Use these as the venue's sections (asked first) · the listing score: multipliers on every listing, section scores, the score and margin lines, how a score is made, the Score filter and Best score in both layouts, the prices panel (Add prices, paste, Use here scoring at once, Save for team and its questions), the Stage line with Passed and Undo passed · Features in the bar on a page that belongs to an event (the checklist, a tick saved and shown), none signed out · the bar on a page no event has (Create event from this page filled from the page, Cancel, Add to #n asking first, Link and save), the page address filled into an event linked by number · the event drawer on a stand-in event page built from real viagogo markup: the page's layout sent once, one scan pressing "Show more" to the end with no reloads, every listing sorted into its section, ranks, gaps, verdicts, eBileta seats, profit, graphs, the table's search box, By price and its filters, stands, the scope next to Scan (the event's default, Everything, Sectors with listings, Tribunes with listings, Pick sectors…), every complete scan stored (with the tracked event and a summary, no question when nothing changed, a newer one stored meanwhile, not when partial, filtered or signed out, the first one by hand starting automatic scans; this PC keeping the listings of the newest 2), Changes (every stored scan with a box and its PC; two ticked listing by listing; three ticked as a timeline, the oldest's listings fetched once from Supabase; unticking back to two; no Reset), × on every stored scan (asking first; the list changed meanwhile), the Auto scans box (what, how often, each page's state), Pick sectors… starting from the team's listings, Everything on a filtered page opening the whole list, a section picked on the map scanned where it is, a scheduled scan's tab paced by the worker (stored as scheduled; reloaded once on its section; kept to the scope; not stored after a recent one), a scan gone from Supabase dropped here, the Last sales tab, Stop, and a refresh clearing the scan on screen |
 | `node --test tests/fx.test.js` | the daily exchange rates from Iliria'98's page (a trimmed copy in `tests/fixtures`): the buy rate of USD, EUR, GBP and RSD, the time it last updated them on Tirana's clock in winter and summer, a page with no dollar rate or a rate over 25% from the last saved refused, read every 12 hours (not before, not again when another PC just read them, an hour between failed tries) and saved with its source and time, and the line under an amount in lek |
 | `node --test tests/preview.test.js` | reading a stadium before tracking it: it goes through the same adapter, refuses on an event that is already tracked, skips the sold-out sectors, writes nothing at all to Supabase, and the map's three badges say wanted / free-but-unasked / nothing, with silence for a sector nobody has read |
 | `node --test tests/pcnotify.test.js` | desktop alerts per PC: a fresh PC is silent for every kind and says why, "follow mine" reproduces the old behaviour exactly, "its own" overrides the account in both directions, per-PC quiet hours still let "tickets available now" through, and both places a notification can appear ask the same question |
@@ -1326,6 +1464,7 @@ PRIVACY.md                 the privacy policy the Store listing links to
 docs/
   webstore.md              the Store listing: texts, permission reasons, privacy answers, review notes
   plans/team-scans.md      the plan the team's stored scans were built from
+  plans/listing-scans.md   the plan for scheduled listing scans, scopes and layouts
   plans/events-venues.md   the plan for events with no ticket site and venues (phase 1 built)
 core/
   config.js                the Supabase project URL, the publishable key, the version
@@ -1355,6 +1494,10 @@ core/
   names.js                 the team's section names: keys (the same as the database's name_key),
                            matching a name, the list an event reads, the Sections check (also in the app)
   update.js                the required version, the Chrome Web Store page, version compare
+  layouts.js               the marketplaces' section layouts: reading, the IDs a page is filtered
+                           on, filtered addresses, Fill for a venue (also in the app)
+  listscan.js              listing scans: scopes, intervals, the schedule, what a scope resolves
+                           to, the texts (also in the app)
 sites/
   ebileta.js  efinity.js  posttick.js   (ebileta.js registers eBileta and eBileta Kosovo)
 bg/
@@ -1372,7 +1515,9 @@ bg/
   importer.js              export / import (new + the 3 old formats)
   fx.js                    the exchange rates to lek, every 12 hours (iliria98.com, buy rate)
   lastsalescan.js          the last-sales scan: one request at a time, leases, bot-check pauses
-  scandays.js              the team's stored scans: the once-an-hour gate, holds, daily records
+  scandays.js              the team's stored scans: an event's hold while it is scanned, daily records
+  listscan.js              the scheduled listing scans: the site leases, the background tab, the pace
+  layouts.js               the layouts sent through put_layout, this PC's copy, a venue's for Fill
   names.js                 section names: added after a stored scan, the one-time build, mapping,
                            Use as the venue's sections
 ui/
@@ -1397,6 +1542,7 @@ supabase/
   schema.sql               the shared database: tables, access rules, leases, numbering, listings,
                            sales, last sales, accounts, purchases, tickets and the listings they are
                            on, the tickets' PDF bucket, the price list, stored scans and their daily records,
+                           the pages on the scan schedule, the platforms' layouts,
                            venues and events with no ticket site
   team.example.sql         who is on the team; copy to team.sql (not in git) with the real emails
 tests/

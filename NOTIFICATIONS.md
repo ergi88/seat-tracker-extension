@@ -513,10 +513,11 @@ says so, with **Put it back**).
 
 ### Estimated sales / Removed
 
-**When:** a PC stores a new scan of the event's viagogo or StubHub page (Save scan, or scanning and
-storing by itself) and, against the stored scan before it, about **your number** of tickets or more
+**When:** a PC stores a new scan of the event's viagogo or StubHub page (a scheduled scan, or one
+pressed by hand) and, against the stored scan before it, about **your number** of tickets or more
 are gone (**from 4 tickets** by default, 1–999). Gone is listings that went or got smaller: an
-estimate, not sales viagogo confirmed. On StubHub it says **removed**: StubHub never says which sold.
+estimate, not sales viagogo confirmed. When either scan read some sectors only, only the sections both
+read count. On StubHub it says **removed**: StubHub never says which sold.
 
 ```
 ~7 tickets gone on viagogo
@@ -560,7 +561,11 @@ Not scanned lately
 [12] Albania vs Serbia · StubHub never scanned · open it to scan
 ```
 
-Opening it on a PC whose drawer scans by itself stores a scan if nobody stored one in the hour.
+Stored scans come from the team's [scheduled listing scans](README.md#scheduled-listing-scans) and
+from scans by hand, so this means the schedule has not stored one lately: the page was never scanned
+by hand (the schedule only takes pages someone scanned once), its listing scans are Off or 3 hours
+apart or more, a bot check paused the PCs, or no PC takes part. Opening it and pressing **Scan** in
+the drawer stores one (and, the first time, puts the page on the schedule).
 
 ### Summary
 

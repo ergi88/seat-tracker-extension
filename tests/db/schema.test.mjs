@@ -14,7 +14,11 @@
  * who reads and writes, Merge, Delete event, vg_scan_latest), section names
  * (docs/plans/stubhub.md phase 1: name_key, the copy of extra.viagogo.sectors,
  * check_section_name, map / drop / add_section_names reading again what a
- * name covers), and that the file is safe to run again.
+ * name covers), listing scans (docs/plans/listing-scans.md, 7.17.0: a stand per
+ * venue section and Air Albania's filled in, put_layout and the platforms'
+ * layouts, a scan's scope and labels, 0 listings with a scope), Wembley
+ * filled from StubHub (its blocks, stands, names and layout), and that the
+ * file is safe to run again.
  *
  *   npm install --prefix ~/.cache/seat-tracker-tests @electric-sql/pglite   (once)
  *   node tests/db/schema.test.mjs
@@ -100,6 +104,7 @@ async function as(uid, sql, params) {
 async function fails(uid, sql, params) {
   try { await as(uid, sql, params); return ''; } catch (e) { return e.message; }
 }
+const one1 = async sql => (await db.query(sql)).rows[0];
 
 console.log('== the schema runs, and runs again');
 await db.exec(SCHEMA);
@@ -561,6 +566,19 @@ const s2 = await saveV(B, vRow({ scanned_at: ago(70), saved_by: 'PC 2' }), null,
 ok(s2.stored === true, 'an automatic save 50 minutes after the newest is stored', s2);
 const t3 = ago(60);
 const s3 = await saveV(A, vRow({ scanned_at: t3 }), s2.id);
+/* 7.17.0 (docs/plans/listing-scans.md D35): a scan by hand enrols its page in the schedule */
+const enrolledRow = async (ev, market = 'viagogo') => one(`select * from public.vg_scan_enrolled where market = '${market}' and vg_event_id = '${ev}'`);
+{
+  const e = await enrolledRow('161613600');
+  ok(s1.enrolled === true && e && e.user_id === A && new Date(e.since).getTime() === new Date(r1.scanned_at).getTime(),
+    'the first scan stored by hand enrols its page: who and when', { s1, e });
+  ok(s2.enrolled === false && s3.enrolled === false, 'later stores answer enrolled: false (already in)', { s2, s3 });
+  const autoOnly = await saveV(B, vRow({ vg_event_id: '161613640', scanned_at: ago(30) }), null, true);
+  ok(autoOnly.stored === true && autoOnly.enrolled === false && !(await enrolledRow('161613640')),
+    'a scheduled store never enrols a page', autoOnly);
+  ok((await as(B, 'select count(*)::int n from public.vg_scan_enrolled')).rows[0].n >= 1 && (await as(X, 'select * from public.vg_scan_enrolled')).rows.length === 0,
+    'the team reads the enrolled pages, a stranger does not');
+}
 ok(s3.stored === true && Number(s3.replaced) === Number(s2.id) && (await idsOf('161613600')).join() === [s1.id, s3.id].join(),
   'a save that replaces the newest deletes it and adds itself, in one step', { s3, ids: await idsOf('161613600') });
 const staleV = await saveV(A, vRow({ scanned_at: ago(50) }), s1.id);
@@ -582,13 +600,91 @@ const unk = await saveV(A, vRow({ vg_event_id: '161613603', event_key: 'ebileta:
 ok(unk.stored === true && (await one(`select event_key from public.vg_scans where id = ${Number(unk.id)}`)).event_key === null,
   'an event key that is not tracked is stored as none, never a reason to refuse', unk);
 
-const delV = (who, id) => as(who, 'select public.delete_vg_scan($1::bigint) r', [id]).then(x => x.rows[0].r);
-const notNewest = await delV(B, s1.id);
-ok(notNewest.deleted === false && notNewest.reason === 'not_newest' && (await idsOf('161613600')).includes(Number(s1.id)), 'an older scan cannot be deleted: not_newest', notNewest);
-const delNewest = await delV(B, s3.id);
-ok(delNewest.deleted === true && (await idsOf('161613600')).join() === String(s1.id), 'the newest scan is deleted, by anyone on the team', delNewest);
+/* 7.17.0 (docs/plans/listing-scans.md T7, D34): a scan's scope and labels */
+{
+  const scope = { kind: 'picked', codes: ['E106'], ids: ['1777148', 1777149] };
+  ok((await one(`select scope, labels from public.vg_scans where id = ${Number(s1.id)}`)).scope === null, 'a scan sent without a scope stores none: Everything');
+  const z = await saveV(A, vRow({ vg_event_id: '161613620', scanned_at: ago(30), rows: [], listings: 0, shown: 0, total: 0, scope }));
+  const zRow = z.stored ? await one(`select scope, labels, listings from public.vg_scans where id = ${Number(z.id)}`) : {};
+  ok(z.stored === true && zRow.scope && zRow.scope.kind === 'picked' && zRow.scope.ids.length === 2 && zRow.labels === null && zRow.listings === 0,
+    'a scoped scan with 0 listings is stored: nobody selling in those sectors is real data', { z, zRow });
+  ok(/bad_scan: 1 to 5000 listings/.test(await errV(A, vRow({ vg_event_id: '161613621', scanned_at: ago(30), rows: [] }))), 'an unscoped one with 0 is still refused');
+  const compactRows = [{ id: '1', k: '9', price: 80, qtyMin: 1, qtyMax: 2 }, { id: '2', k: '9', price: 90, qtyMax: 4 }];
+  const c = await saveV(A, vRow({ vg_event_id: '161613622', scanned_at: ago(30), rows: compactRows, labels: { 9: 'E106' }, scope,
+    summary: { v: 1, kind: 'in|EUR', listings: 2, tickets: 6, outside: { 1777150: { listings: 3, min: 70 } } } }));
+  const cRow = c.stored ? await one(`select rows, labels, summary from public.vg_scans where id = ${Number(c.id)}`) : {};
+  ok(c.stored === true && cRow.labels['9'] === 'E106' && cRow.rows[0].label === undefined && cRow.summary.outside['1777150'].listings === 3,
+    'compact rows are stored with their labels, and the summary with the sections outside the scope', { c, cRow });
+  const manual = await saveV(B, vRow({ vg_event_id: '161613622', scanned_at: ago(25), scope }));
+  ok(manual.stored === true, 'a scan by hand 5 minutes after the newest is stored (never refused as recent)', manual);
+  const flags = async ev => (await db.query(`select resets from public.vg_scans where vg_event_id = $1 order by scanned_at`, [ev])).rows.map(r => r.resets);
+  ok(JSON.stringify(await flags('161613622')) === '[false,false]', 'scoped scans by hand do not restart the timer unless they say so (D23)');
+  const sched = await saveV(B, vRow({ vg_event_id: '161613622', scanned_at: ago(20), scope }), null, true);
+  ok(sched.stored === true && JSON.stringify(await flags('161613622')) === '[false,false,true]',
+    'so a scheduled one 5 minutes after them is stored, and restarts it', sched);
+  const again = await saveV(A, vRow({ vg_event_id: '161613622', scanned_at: ago(15), scope }), null, true);
+  ok(again.stored === false && again.reason === 'recent' && again.by === 'PC 1', 'a scheduled one within 50 minutes of the one that restarted the timer is not: recent', again);
+  const covering = await saveV(A, vRow({ vg_event_id: '161613624', scanned_at: ago(40), scope, resets: true }));
+  const afterCover = await saveV(B, vRow({ vg_event_id: '161613624', scanned_at: ago(30), scope }), null, true);
+  ok(covering.stored === true && afterCover.reason === 'recent', 'a scan by hand that covered the whole scope restarts it (resets: true)', afterCover);
+  await saveV(A, vRow({ vg_event_id: '161613625', scanned_at: ago(40), resets: false }));
+  ok(JSON.stringify(await flags('161613625')) === '[true]', 'a scan of Everything always restarts it, whatever it says');
+  const due = Object.fromEntries((await as(B, `select * from public.vg_scan_resets('{161613622,161613624,161613625,161613626}')`)).rows.map(r => [r.vg_event_id, r]));
+  ok(Object.keys(due).sort().join() === '161613622,161613624,161613625', 'vg_scan_resets: the newest scan of each event that restarted the timer; none for one never scanned', due);
+  ok(Math.abs(Date.parse(due['161613622'].scanned_at) - (Date.now() - 20 * 60000)) < 5 * 60000, 'the scheduled one, not the scans by hand around it', due['161613622']);
+  ok((await as(X, `select * from public.vg_scan_resets('{161613622}')`)).rows.length === 0, 'a stranger gets nothing');
+  ok((await as(A, `select * from public.vg_scan_resets('{161613622}', 'stubhub')`)).rows.length === 0, 'one platform at a time');
+  const badScan = (over) => errV(A, vRow(Object.assign({ vg_event_id: '161613623', scanned_at: ago(10) }, over)));
+  for (const [what, over, re] of [
+    ['a scope of another kind', { scope: { kind: 'all', codes: [], ids: [] } }, /bad_scan: scope is/],
+    ['a scope that is no object', { scope: ['E106'] }, /bad_scan: scope is/],
+    ['a scope without its ids', { scope: { kind: 'picked', codes: ['E106'] } }, /bad_scan: scope is/],
+    ['a section ID that is no number', { scope: { kind: 'picked', codes: [], ids: ['17a'] } }, /bad_scan: a scope holds/],
+    ['3001 section IDs', { scope: { kind: 'stands', codes: [], ids: Array.from({ length: 3001 }, (_, i) => String(i + 1)) } }, /bad_scan: a scope holds/],
+    ['a sector code over 40', { scope: { kind: 'listed', codes: ['x'.repeat(41)], ids: [] } }, /bad_scan: a scope holds/],
+    ['labels that are no object', { labels: ['E106'] }, /bad_scan: labels are an object/],
+    ['a label over 120', { labels: { 9: 'x'.repeat(121) } }, /bad_scan: labels hold/],
+    ['a label that is no text', { labels: { 9: 5 } }, /bad_scan: labels hold/],
+    ['a summary.outside that is no object', { summary: { v: 1, outside: [1] } }, /bad_scan: summary.outside is an object/]
+  ]) ok(re.test(await badScan(over)), `save_vg_scan refuses ${what}`);
+  ok((await saveV(A, vRow({ vg_event_id: '161613623', scanned_at: ago(10), scope: null }))).stored === true, 'a scope of null is Everything');
+}
+
+/* 7.17.0 (D36, T14): any scan can be deleted; the scan measured against it gets its changes again */
+const delV = (who, id, next = null, delta = null) =>
+  as(who, 'select public.delete_vg_scan($1::bigint, $2::bigint, $3::jsonb) r', [id, next, delta === null ? null : JSON.stringify(delta)]).then(x => x.rows[0].r);
+const delOld = (who, id) => as(who, 'select public.delete_vg_scan($1::bigint) r', [id]).then(x => x.rows[0].r);
+const delNewest = await delOld(B, s3.id);
+ok(delNewest.deleted === true && (await idsOf('161613600')).join() === String(s1.id), 'a 7.16.0 PC\'s call deletes the newest scan, by anyone on the team', delNewest);
 ok((await delV(A, 987654321)).reason === 'gone', 'a scan that is not there: gone');
 ok(/not_member/.test(await as(X, 'select public.delete_vg_scan($1::bigint)', [s1.id]).then(() => '', e => e.message)), 'a stranger cannot delete one');
+{
+  const ev = '161613630';
+  const sum = (fromId, gone) => ({ v: 1, kind: 'in|EUR', listings: 2, tickets: 6,
+    delta: fromId ? { from: 1, fromId: String(fromId), gone: { listings: gone, tickets: gone, value: 0 } } : null });
+  const c1 = await saveV(A, vRow({ vg_event_id: ev, scanned_at: ago(40), summary: sum(null) }));
+  const c2 = await saveV(A, vRow({ vg_event_id: ev, scanned_at: ago(30), summary: sum(c1.id, 5) }));
+  const c3 = await saveV(A, vRow({ vg_event_id: ev, scanned_at: ago(20), summary: sum(c2.id, 7) }));
+  const summaryOf = async id => (await one(`select summary from public.vg_scans where id = ${Number(id)}`)).summary;
+  const nn = await delOld(B, c2.id);
+  ok(nn.deleted === false && nn.reason === 'not_newest' && Number(nn.next) === Number(c3.id) && (await idsOf(ev)).length === 3,
+    'a scan another depends on, sent with no next (a 7.16.0 PC): not_newest, and nothing goes', nn);
+  const ch = await delV(B, c2.id, c1.id, { fromId: String(c1.id) });
+  ok(ch.deleted === false && ch.reason === 'changed' && Number(ch.next) === Number(c3.id) && (await idsOf(ev)).length === 3,
+    'the wrong next scan: changed, and nothing goes', ch);
+  ok(/bad_delta/.test(await delV(B, c2.id, c3.id, [1]).then(() => '', e => e.message)), 'changes that are no object are refused');
+  const mid = await delV(B, c2.id, c3.id, { from: 1, fromId: String(c1.id), gone: { listings: 9, tickets: 9, value: 0 } });
+  const s3sum = await summaryOf(c3.id);
+  ok(mid.deleted === true && Number(mid.next) === Number(c3.id) && (await idsOf(ev)).join() === [c1.id, c3.id].map(Number).join()
+    && s3sum.delta.fromId === String(c1.id) && s3sum.delta.gone.listings === 9 && s3sum.listings === 2 && s3sum.kind === 'in|EUR',
+    'a scan in the middle is deleted, by anyone, and the next one\'s changes now run from the one before (the rest of its summary kept)', { mid, s3sum });
+  const first = await delV(A, c1.id, c3.id, null);
+  ok(first.deleted === true && (await summaryOf(c3.id)).delta === null && (await summaryOf(c3.id)).listings === 2,
+    'the oldest goes too: the next one\'s changes are cleared (nothing stored before it)', first);
+  const last = await delV(A, c3.id);
+  ok(last.deleted === true && last.next === null && (await idsOf(ev)).length === 0, 'and the last one, with nothing after it', last);
+  ok(!!(await enrolledRow(ev)), 'deleting every scan of a page leaves it enrolled (its interval Off stops it)');
+}
 
 for (const [what, sql] of [
   ['insert a scan', `insert into public.vg_scans (vg_event_id, scanned_at) values ('161600002', now())`],
@@ -596,7 +692,10 @@ for (const [what, sql] of [
   ['delete a scan', `delete from public.vg_scans`],
   ['insert a day', `insert into public.vg_scan_days (vg_event_id, day, summary) values ('161600002', '2026-11-01', '{}')`],
   ['change a day', `update public.vg_scan_days set scans = 0`],
-  ['delete a day', `delete from public.vg_scan_days`]
+  ['delete a day', `delete from public.vg_scan_days`],
+  ['enrol a page', `insert into public.vg_scan_enrolled (market, vg_event_id) values ('viagogo', '161600002')`],
+  ['change an enrolled page', `update public.vg_scan_enrolled set since = now()`],
+  ['take a page out', `delete from public.vg_scan_enrolled`]
 ]) ok(/permission denied/.test(await fails(A, sql)), `nobody, a member neither, may ${what} straight`);
 
 /* daily records: one UTC day 8 days back is due, 7 days back is not */
@@ -639,6 +738,7 @@ console.log('\n== StubHub scans (docs/plans/stubhub.md phase 2): the same tables
   const sh1 = await saveV(A, shRow({ scanned_at: new Date(vgAt).toISOString() }));
   ok(sh1.stored === true && (await one(`select market from public.vg_scans where id = ${Number(sh1.id)}`)).market === 'stubhub',
     'a StubHub scan with the same number and time as a viagogo one is stored apart', sh1);
+  ok(sh1.enrolled === true && !!(await enrolledRow('161613600', 'stubhub')), 'a StubHub page is enrolled on its own (D35: per platform)', sh1);
   const shAuto = await saveV(B, shRow({ scanned_at: ago(5) }), null, true);
   ok(shAuto.stored === true, 'the hour\'s rule counts the platform\'s own scans only (viagogo stored one 5 minutes before)', shAuto);
   const shRecent = await saveV(B, shRow({ scanned_at: ago(1) }), null, true);
@@ -648,9 +748,9 @@ console.log('\n== StubHub scans (docs/plans/stubhub.md phase 2): the same tables
     'an older PC\'s save (no market) is viagogo\'s', oldCall);
   ok(/bad_scan/.test(await errV(A, shRow({ market: 'ebay', vg_event_id: '161613611', scanned_at: ago(3) }))), 'a market that is not a platform is refused');
   const vgOfIt = (await idsOf('161613600')).length;
-  const notNewestSh = await delV(B, sh1.id);
-  ok(notNewestSh.deleted === false && notNewestSh.reason === 'not_newest', 'only the newest StubHub scan can go', notNewestSh);
-  ok((await delV(B, shAuto.id)).deleted === true && (await idsOf('161613600')).length === vgOfIt - 1, 'and deleting it is its platform\'s alone');
+  const olderSh = await delV(B, sh1.id);
+  ok(olderSh.deleted === true && (await idsOf('161613600')).length === vgOfIt - 1, 'an older StubHub scan can go too (D36), and only it', olderSh);
+  ok((await delV(B, shAuto.id)).deleted === true && (await idsOf('161613600')).length === vgOfIt - 2, 'and the newest: deleting is its platform\'s alone');
   await db.query(`delete from public.vg_scans where market = 'stubhub'`);
   /* a StubHub day rolls up into its own record, next to viagogo's of the same number and day */
   const D10 = dayIso(10);
@@ -938,6 +1038,9 @@ ok(DRAWN.every(id => seeded.some(v => v.id === id)), 'the six drawn venues are i
 const airV = seeded.find(v => v.id === 'air-albania') || {};
 ok(airV.sections && airV.sections.length === 60 && airV.map_id === 'air-albania' && airV.tz === 'Europe/Tirane' && airV.city === 'Tirana'
   && airV.aliases.includes('Air Albania') && airV.sections.some(x => x.code === 'SKYBOX'), 'with their sections (off-map sectors too), drawing, city, time zone and other spellings', airV.sections && airV.sections.length);
+const airStands = Object.fromEntries((airV.sections || []).map(x => [x.code, x.stand || '']));
+ok(airStands.E203 === 'E' && airStands.N106 === 'Corners' && airStands.E202 === 'Corners' && airStands.SKYBOX === ''
+  && Object.values(airStands).filter(Boolean).length >= 40, 'Air Albania\'s sections come with their stands: the letter, the corners their own, none for the rest', airStands);
 const senV = seeded.find(v => v.id === 'senidah-arena') || {};
 ok(senV.name === 'Senidah arena' && senV.tz === 'Europe/Belgrade' && senV.aliases.includes('Štark Arena'), 'Belgrade keeps the drawing\'s name, Štark Arena as another spelling', senV);
 const cchV = seeded.find(v => v.id === 'cch-hamburg') || {};
@@ -961,6 +1064,108 @@ ok(/bad_venue: the capacity/.test(await badVenue('name, capacity', `'X', 0`)), '
 ok(/bad_venue: section a 1 is there twice/.test(await badVenue('name, sections', `'X', '[{"code":"A1"},{"code":"a 1"}]'`)), 'two sections that fold the same are refused');
 ok(/bad_venue: every section needs a code/.test(await badVenue('name, sections', `'X', '[{"code":"  ","name":"Lower"}]'`)), 'a section needs a code');
 ok(/bad_venue: the country/.test(await badVenue('name, country', `'X', 'Albania'`)), 'the country is a two-letter code');
+await as(A, `insert into public.venues (id, name, city, sections) values ('v3', 'Stand Hall', 'Tirana',
+  '[{"code":"A1","stand":" North "},{"code":"A2","stand":"  "},{"code":"A3"}]')`);
+const v3 = (await as(B, `select sections from public.venues where id = 'v3'`)).rows[0];
+ok(JSON.stringify(v3.sections) === '[{"code":"A1","name":"","stand":"North"},{"code":"A2","name":""},{"code":"A3","name":""}]',
+  'a section keeps its stand, trimmed; an empty one is left out (docs/plans/listing-scans.md D6)', v3);
+ok(/bad_venue: the stand of section A1 is too long/.test(await badVenue('name, sections', `'X', '[{"code":"A1","stand":"${'x'.repeat(41)}"}]'`)),
+  'a stand over 40 characters is refused');
+await db.query(`update public.venues set sections = (select jsonb_agg(case when s ->> 'code' = 'E203' then s || '{"stand": "Lindje"}' else s end)
+  from jsonb_array_elements(sections) s) where id = 'air-albania'`);
+await db.exec(SCHEMA);
+const airAgain = Object.fromEntries((await one1(`select sections from public.venues where id = 'air-albania'`)).sections.map(x => [x.code, x.stand || '']));
+ok(airAgain.E203 === 'Lindje' && airAgain.E204 === 'E', 'running schema.sql again keeps a stand the team changed', airAgain);
+
+console.log('\n== platform layouts (docs/plans/listing-scans.md D30): put_layout writes, the team reads');
+{
+  const put = (who, market, ev, layout, venue = null) =>
+    as(who, 'select public.put_layout($1, $2, $3::jsonb, $4) r', [market, ev, JSON.stringify(layout), venue]).then(x => x.rows[0].r);
+  const putErr = (...a) => put(...a).then(() => '', e => e.message);
+  const layoutRow = async (market, id) => (await as(B, 'select * from public.platform_layouts where market = $1 and layout_id = $2', [market, id])).rows[0];
+  const eventLayout = async (market, ev) => ((await as(B, 'select layout_id from public.platform_event_layouts where market = $1 and event_id = $2', [market, ev])).rows[0] || {}).layout_id;
+  const L1 = { id: '1802335', label: 'Sphere end stage', sections: [['3322290', ' Section 105 ', 'Lower Bowl'], ['3322289', 'Section 104', 'Lower Bowl']] };
+  const p1 = await put(A, 'stubhub', '107524102', L1, 'v1');
+  const r1 = await layoutRow('stubhub', '1802335');
+  ok(p1.layout === 'new' && p1.event === 'new' && p1.venue === 'set' && p1.venue_id === 'v1' && await eventLayout('stubhub', '107524102') === '1802335',
+    'a new layout and its event are written, with the venue the PC knows', p1);
+  ok(r1 && JSON.stringify(r1.sections) === '[["3322289","Section 104","Lower Bowl","104"],["3322290","Section 105","Lower Bowl","105"]]'
+    && r1.label === 'Sphere end stage' && r1.sig === p1.sig && r1.venue_id === 'v1', 'its sections trimmed and sorted by id, each with its short name; a teammate reads it', r1);
+  /* docs/plans/sector-short-names.md T1: the short name is the database's, never a PC's */
+  const told = await put(A, 'stubhub', '107524102', Object.assign({}, L1, { sections: L1.sections.map(s => s.concat('made up')) }));
+  ok(told.layout === 'same' && JSON.stringify((await layoutRow('stubhub', '1802335')).sections) === JSON.stringify(r1.sections),
+    'a 4th value a PC sends is ignored: the same layout, nothing written', told);
+  const p2 = await put(B, 'stubhub', '107524102', Object.assign({}, L1, { sections: L1.sections.slice().reverse() }), 'v3');
+  const r2 = await layoutRow('stubhub', '1802335');
+  ok(p2.layout === 'same' && p2.event === 'same' && p2.venue === 'kept' && p2.venue_id === 'v1'
+    && String(r2.updated_at) === String(r1.updated_at), 'the same layout in another order writes nothing, and its venue never moves', p2);
+  const L1b = Object.assign({}, L1, { sections: L1.sections.concat([['3322291', 'Section 106', 'Lower Bowl']]) });
+  const p3 = await put(A, 'stubhub', '107524102', L1b);
+  ok(p3.layout === 'changed' && p3.event === 'same' && p3.sig !== p1.sig && (await layoutRow('stubhub', '1802335')).sections.length === 3,
+    'a section more: changed, and written', p3);
+  const p4 = await put(A, 'stubhub', '107524102', Object.assign({}, L1b, { label: 'Sphere end stage (B)' }));
+  ok(p4.layout === 'changed' && (await layoutRow('stubhub', '1802335')).label === 'Sphere end stage (B)', 'so is another label', p4);
+  const p5 = await put(A, 'stubhub', '107524103', Object.assign({}, L1b, { label: 'Sphere end stage (B)' }));
+  ok(p5.layout === 'same' && p5.event === 'new', 'another event on the same layout: the layout the same, the event new', p5);
+  const L2 = { id: '1810587', label: 'Sphere in the round', sections: [['3329938', 'Section 104', 'Lower Bowl']] };
+  const p6 = await put(A, 'stubhub', '107524103', L2);
+  ok(p6.layout === 'new' && p6.event === 'changed' && p6.venue === 'none' && await eventLayout('stubhub', '107524103') === '1810587',
+    'an event moved to another layout: changed, and no venue known', p6);
+  const p7 = await put(B, 'stubhub', '107524103', L2, 'v1');
+  ok(p7.layout === 'same' && p7.venue === 'set' && (await layoutRow('stubhub', '1810587')).venue_id === 'v1', 'a layout without a venue gets one later, once', p7);
+  const p8 = await put(A, 'stubhub', '107524104', L2, 'no-such-venue');
+  ok(p8.venue === 'kept' && p8.venue_id === 'v1', 'a venue that is not there is ignored', p8);
+  const p9 = await put(A, 'viagogo', '107524102', { id: 'h:abc123', sections: [['1777148', '309', '']] });
+  ok(p9.layout === 'new' && p9.event === 'new' && await eventLayout('stubhub', '107524102') === '1802335',
+    'viagogo\'s event with the same number is apart, and a hash key is a layout id', p9);
+  const sec = (n, name = 'S', zone = '') => [String(n), name, zone];
+  for (const [what, args, re] of [
+    ['a market that is no platform', ['ebay', '107524102', L1], /bad_layout: market/],
+    ['an event id that is not one', ['stubhub', '1234', L1], /bad_layout: event id/],
+    ['a layout id over 40', ['stubhub', '107524102', { id: 'x'.repeat(41), sections: [sec(1)] }], /bad_layout: the layout id/],
+    ['a layout id with a space', ['stubhub', '107524102', { id: 'a b', sections: [sec(1)] }], /bad_layout: the layout id/],
+    ['a label over 120', ['stubhub', '107524102', { id: '1', label: 'x'.repeat(121), sections: [sec(1)] }], /bad_layout: the label/],
+    ['no sections', ['stubhub', '107524102', { id: '1', sections: [] }], /bad_layout: 1 to 3000 sections/],
+    ['3001 sections', ['stubhub', '107524102', { id: '1', sections: Array.from({ length: 3001 }, (_, i) => sec(i + 1)) }], /bad_layout: 1 to 3000 sections/],
+    ['sections that are no list', ['stubhub', '107524102', { id: '1', sections: { a: 1 } }], /bad_layout: sections are a list/],
+    ['a section that is no [id, name, zone]', ['stubhub', '107524102', { id: '1', sections: [{ id: '1' }] }], /bad_layout: a section is \[id, name, zone\] or \[id, name, zone, short\]/],
+    ['a section of 5 values', ['stubhub', '107524102', { id: '1', sections: [['1', 'S', '', 'S', 'x']] }], /bad_layout: a section is \[id, name, zone\]/],
+    ['a section id with a letter', ['stubhub', '107524102', { id: '1', sections: [sec('12a')] }], /bad_layout: a section id is 1-20 digits/],
+    ['a section id of 21 digits', ['stubhub', '107524102', { id: '1', sections: [sec('1'.repeat(21))] }], /bad_layout: a section id is 1-20 digits/],
+    ['a section id twice', ['stubhub', '107524102', { id: '1', sections: [sec(1, 'A'), sec(' 1', 'B')] }], /bad_layout: a section id is there twice/],
+    ['a name over 120', ['stubhub', '107524102', { id: '1', sections: [sec(1, 'x'.repeat(121))] }], /bad_layout: a section name/],
+    ['a zone over 60', ['stubhub', '107524102', { id: '1', sections: [sec(1, 'S', 'z'.repeat(61))] }], /bad_layout: a section name/]
+  ]) ok(re.test(await putErr(A, ...args)), `put_layout refuses ${what}`);
+  const big = await put(A, 'viagogo', '107524105', { id: '887602', sections: Array.from({ length: 3000 }, (_, i) => sec(i + 1)) });
+  ok(big.layout === 'new' && (await layoutRow('viagogo', '887602')).sections.length === 3000, 'and takes 3000 sections', big);
+  ok(/not_member/.test(await putErr(X, 'stubhub', '107524102', L1)), 'a stranger cannot write a layout');
+  ok((await as(X, 'select * from public.platform_layouts')).rows.length === 0 && (await as(X, 'select * from public.platform_event_layouts')).rows.length === 0,
+    'and reads none');
+  for (const [what, sql] of [
+    ['insert a layout', `insert into public.platform_layouts (market, layout_id, sections, sig) values ('viagogo', '9', '[]', 'x')`],
+    ['change a layout', `update public.platform_layouts set label = 'x'`],
+    ['delete a layout', `delete from public.platform_layouts`],
+    ['insert an event\'s layout', `insert into public.platform_event_layouts (market, event_id, layout_id) values ('stubhub', '107524109', '1802335')`],
+    ['change an event\'s layout', `update public.platform_event_layouts set layout_id = '1802335'`],
+    ['delete an event\'s layout', `delete from public.platform_event_layouts`]
+  ]) ok(/permission denied/.test(await fails(A, sql)), `nobody, a member neither, may ${what} straight`);
+  const before = (await one1(`select count(*)::int n from public.platform_layouts`)).n;
+  /* T4: a layout stored before short names (3 values, its old sig) gets them when schema.sql runs */
+  const old = [['3329938', 'Floor General Admission', 'Floor'], ['3329939', 'Block A', 'Floor']];
+  await db.query(`insert into public.platform_layouts (market, layout_id, label, sections, sig, updated_at) values ('stubhub', '1810600', 'Old', $1::jsonb, md5('Old|' || $1::jsonb::text), '2026-12-01T00:00:00Z')`,
+    [JSON.stringify(old)]);
+  await db.exec(SCHEMA);
+  const filled = await layoutRow('stubhub', '1810600');
+  ok((await one1(`select count(*)::int n from public.platform_layouts`)).n === before + 1 && await eventLayout('stubhub', '107524102') === '1802335',
+    'running schema.sql again keeps the layouts');
+  ok(JSON.stringify(filled.sections) === '[["3329938","Floor General Admission","Floor","GA"],["3329939","Block A","Floor","A"]]'
+    && new Date(filled.updated_at).toISOString() === '2026-12-01T00:00:00.000Z', 'a stored layout gets its short names, its time left alone', filled);
+  const again = await put(A, 'stubhub', '107524110', { id: '1810600', label: 'Old', sections: old });
+  ok(again.layout === 'same' && again.sig === filled.sig, 'and its sig as put_layout takes it now: the same page writes nothing', { again, filled });
+  const once = JSON.stringify(await layoutRow('stubhub', '1810600'));
+  await db.exec(SCHEMA);
+  ok(JSON.stringify(await layoutRow('stubhub', '1810600')) === once && JSON.parse(once).sig === filled.sig, 'a rerun changes nothing more');
+}
 
 console.log('\n== events with no ticket site (2026-12-04)');
 const CASTS = { details: '::jsonb', links: '::jsonb', starts_on: '::date', starts_time: '::time', extra: '::jsonb' };
@@ -1044,7 +1249,7 @@ ok((await as(B, `update public.events set details = '{"artist":"x"}', kind = 'co
 await as(B, `update public.events set details = '{"home":"Albania","away":"Serbia"}', kind = 'football', status = 'scheduled' where key = 'ev:1'`);
 ok(/no_site: this event has no ticket site to scan/.test(await fails(A, `insert into public.requests (id, user_id, event_key, sec) values ('rq-ev', $1, 'ev:1', 'E106')`, [A])), 'no request on an event with no ticket site');
 ok(/no_site/.test(await fails(A, `update public.requests set event_key = 'ev:1' where id = 'ra1'`)), 'nor moved onto one');
-ok((await as(A, 'select public.sync_status() s')).rows[0].s.venues.endsWith(`|${seeded.length + 2}`), 'sync status tells the PCs and the app when venues change');
+ok((await as(A, 'select public.sync_status() s')).rows[0].s.venues.endsWith(`|${seeded.length + 3}`), 'sync status tells the PCs and the app when venues change');
 
 console.log('\n== deleting events and venues');
 await db.query(`insert into public.profiles (user_id, display_name) values ($1, 'Ergi'), ($2, 'Aldo') on conflict (user_id) do update set display_name = excluded.display_name`, [A, B]);
@@ -1697,6 +1902,218 @@ console.log('\n== section names (2026-12-05, docs/plans/stubhub.md phase 1)');
   await db.query(`delete from public.requests where id = 'rq-names'`);
   await db.query(`delete from public.events where key = 'ebileta:7002'`);
   ok((await db.query(`select count(*)::int n from public.section_names where event_key = 'ebileta:7002'`)).rows[0].n === 0, 'an event\'s own names go with it');
+}
+
+console.log('\n== short sector names (docs/plans/sector-short-names.md, 2026-12-11)');
+{
+  const require = (await import('node:module')).createRequire(import.meta.url);
+  const SKS = require(path.join(EXT, 'core/util.js'));
+  require(path.join(EXT, 'core/names.js'));
+  /* one rule in JS and SQL, on one list of cases */
+  const CASES = JSON.parse(fs.readFileSync(path.join(EXT, 'tests/fixtures/short-names.json'), 'utf8')).cases;
+  const shorts = (await db.query(`select public.section_short(x) s from unnest($1::text[]) with ordinality t(x, i) order by i`, [CASES.map(c => c[0])])).rows.map(r => r.s);
+  const wrongSql = CASES.map((c, i) => [c[0], c[1], shorts[i]]).filter(x => x[1] !== x[2]);
+  ok(!wrongSql.length, 'section_short() gives every short name on the list', wrongSql);
+  const wrongJs = CASES.filter(c => SKS.names.shortOf(c[0]) !== c[1]).map(c => [c[0], c[1], SKS.names.shortOf(c[0])]);
+  ok(!wrongJs.length, 'and so does SK.names.shortOf', wrongJs);
+
+  /* a venue whose codes came from the platforms' names, two hand-made events and a ticket-site one at it */
+  const SECS = [{ code: 'Section 101' }, { code: 'Floor General Admission' }, { code: 'General Admission', name: 'Standing area', stand: 'Floor' },
+    { code: 'A', name: 'Alpha' }, { code: 'Block A', name: 'Block A seats', stand: 'East' }, { code: 'N101' }, { code: 'Standing' }];
+  await as(A, `insert into public.venues (id, name, city, sections) values ('v-short', 'Short Hall', 'Tirana', $1::jsonb)`, [JSON.stringify(SECS)]);
+  await addEvent(A, { key: 'ev:short1', title: 'Show one', venue_id: 'v-short', starts_on: '2027-11-02', kind: 'theatre',
+    extra: { listScan: { scope: 'picked', codes: ['Block A', 'A', 'Section 101'] }, viagogo: { events: ['x'], sectors: { blocka: 'Block A', n101: 'N101' } } } });
+  await addEvent(A, { key: 'ev:short2', title: 'Show two', venue_id: 'v-short', starts_on: '2027-11-03', kind: 'theatre' });
+  await addEvent(A, { key: 'ebileta:7101', site: 'ebileta', site_id: '7101', title: 'SITE SHOW', venue_id: 'v-short', starts_on: '2027-11-04',
+    sectors: [{ id: '55', code: 'Section 101', name: 'Section 101' }] });
+  const sectorText = async (key, text) => (await as(A, 'select public.sector_of_text($1, $2) s', [key, text])).rows[0].s;
+  ok(await sectorText('ev:short1', 'general admission') === 'General Admission' && await sectorText('ev:short1', 'Sec 101') === null,
+    'before: a text finds the code it is, and a short name no code has finds nothing');
+
+  /* what the venue's codes are on: everyone's */
+  await as(A, `insert into public.buy_accounts (id, user_id, email) values ('accS', $1, 'short@example.com')`, [A]);
+  await as(A, `insert into public.purchases (id, user_id, account_id, event_key, sector_id, qty) values ('pS1', $1, 'accS', 'ev:short1', 'Section 101', 2)`, [A]);
+  await as(A, `insert into public.tickets (id, purchase_id, page, sector_text, sector_id) values ('tS1', 'pS1', 1, 'Section 101', 'Section 101')`);
+  await as(B, `insert into public.listings (listing_id, user_id, event_key, sector_id, section, status, tickets) values ('LS-1', $1, 'ev:short1', 'Block A', 'Block A', 'Active', 2)`, [B]);
+  await as(B, `insert into public.listings (listing_id, user_id, event_key, sector_id, section, status, tickets) values ('LS-2', $1, 'ebileta:7101', '55', 'Section 101', 'Active', 2)`, [B]);
+  await as(B, `insert into public.sales (sale_id, user_id, event_key, sector_id, section, tickets) values ('SS-1', $1, 'ev:short1', 'General Admission', 'GA', 2)`, [B]);
+  await db.query(`insert into public.vg_last_sales (vg_key, event_key, tickets, price, sector_id) values ('kS', 'ev:short2', 2, 90, 'Standing')`);
+  await as(A, `insert into public.sector_prices (event_key, sector_id, amount, currency) values
+    ('ev:short1', 'A', 100, 'ALL'), ('ev:short1', 'Block A', 200, 'ALL'), ('ev:short1', 'Floor General Admission', 300, 'ALL'),
+    ('ev:short1', 'General Admission', 400, 'ALL'), ('ev:short1', 'Section 101', 50, 'ALL')`);
+  await db.query(`insert into public.vg_scans (user_id, vg_event_id, event_key, scanned_at, listings, rows, scope)
+    values ($1, '170000001', 'ev:short1', '2026-12-10T10:00:00Z', 0, '[]', '{"kind": "picked", "codes": ["General Admission", "Floor General Admission"], "ids": ["1", "2"]}')`, [A]);
+  await as(A, `insert into public.section_names (venue_id, label, codes, how) values ('v-short', 'Block A', '{Block A,N101}', 'picked'),
+    ('v-short', 'GA', '{General Admission,Floor General Admission}', 'picked')`);
+  await as(B, `insert into public.section_names (event_key, label, codes, how) values ('ev:short1', 'Standing', '{Standing}', 'picked'),
+    ('ebileta:7101', 'Section 101', '{Section 101}', 'picked')`);
+
+  const rename = (who, dry, sig) => as(who, 'select public.rename_venue_sections($1, $2, $3) r', ['v-short', dry, sig]).then(r => r.rows[0].r);
+  const venueNow = async () => (await one1(`select sections, md5(sections::text) sig from public.venues where id = 'v-short'`));
+  const was = await venueNow();
+  /* (jsonb keeps an object's keys in its own order: compared as lists) */
+  const pairsOf = r => JSON.stringify(r.pairs.map(p => [p.from, p.to, p.merge]));
+  const sorted = o => JSON.stringify(Object.keys(o).sort().map(k => [k, o[k]]));
+  const dry = await rename(B, true);
+  ok(dry.dry === true && dry.stale === false && dry.sig === was.sig && pairsOf(dry) === JSON.stringify([
+    ['Section 101', '101', false], ['Floor General Admission', 'GA', false], ['General Admission', 'GA', true], ['Block A', 'A', true], ['Standing', 'FS', false]]),
+  'the preview: each code the rule changes, and the ones that merge into a code the venue has or gets', dry);
+  ok(sorted(dry.counts) === sorted({ events: 2, lots: 1, tickets: 1, listings: 1, sales: 1, lastSales: 1, prices: 4, scans: 0, requests: 0, scopes: 2, remembered: 1, names: 3 }),
+    'and what moves, everyone\'s, on the venue\'s hand-made events only', dry.counts);
+  ok((await venueNow()).sig === was.sig, 'a preview changes nothing');
+  const stale = await rename(B, false, 'not-the-sig');
+  ok(stale.stale === true && stale.dry === true && (await venueNow()).sig === was.sig && pairsOf(stale) === pairsOf(dry),
+    'a sig that is not the venue\'s now: refused as stale, with a new preview', stale);
+  ok(/not_member/.test(await fails(X, `select public.rename_venue_sections('v-short', false, '${was.sig}')`)), 'a stranger cannot rename');
+  ok(/bad_venue/.test(await fails(A, `select public.rename_venue_sections('no-such', true)`)), 'nor anyone a venue that is not there');
+
+  const done = await rename(A, false, dry.sig);
+  const after = await venueNow();
+  ok(done.dry === false && done.sig === after.sig && JSON.stringify(after.sections.map(s => [s.code, s.name, s.stand || ''])) === JSON.stringify([
+    ['101', '', ''], ['GA', 'Standing area', 'Floor'], ['A', 'Alpha', 'East'], ['N101', '', ''], ['FS', 'Standing', '']]),
+  'the venue\'s codes are short; a merge keeps the code that stays and its description, filled where it had none; a rename (FS) gets the old code as its description', after.sections);
+  const val = async sql => (await db.query(sql)).rows[0];
+  ok((await val(`select sector_id s from public.purchases where id = 'pS1'`)).s === '101' && (await val(`select sector_id s from public.tickets where id = 'tS1'`)).s === '101'
+    && (await val(`select sector_id s from public.listings where listing_id = 'LS-1'`)).s === 'A' && (await val(`select sector_id s from public.sales where sale_id = 'SS-1'`)).s === 'GA'
+    && (await val(`select sector_id s from public.vg_last_sales where vg_key = 'kS'`)).s === 'FS',
+  'lots, tickets, listings, sales and last sales move with their sector, everyone\'s');
+  const prices = Object.fromEntries((await db.query(`select sector_id, amount from public.sector_prices where event_key = 'ev:short1'`)).rows.map(r => [r.sector_id, Number(r.amount)]));
+  ok(prices.A === 100 && prices.GA === 300 && prices['101'] === 50 && Object.keys(prices).length === 3,
+    'prices move; where two land on one sector, the code that stays keeps its own', prices);
+  const ev1 = (await val(`select extra from public.events where key = 'ev:short1'`)).extra;
+  ok(JSON.stringify(ev1.listScan.codes) === '["A","101"]' && ev1.viagogo.sectors.blocka === 'A' && ev1.viagogo.sectors.n101 === 'N101' && ev1.viagogo.events[0] === 'x',
+    'the picked sectors of its scheduled scans (each once) and the drawer\'s remembered sectors move', ev1);
+  ok(JSON.stringify((await val(`select scope from public.vg_scans where vg_event_id = '170000001'`)).scope.codes) === '["GA"]', 'and a stored scan\'s picked sectors');
+  const nm = Object.fromEntries((await db.query(`select coalesce(venue_id, event_key) || ':' || name_key k, codes, updated_by from public.section_names
+    where venue_id = 'v-short' or event_key in ('ev:short1', 'ebileta:7101')`)).rows.map(r => [r.k, r]));
+  ok(JSON.stringify(nm['v-short:BLOCKA'].codes) === '["A","N101"]' && JSON.stringify(nm['v-short:GA'].codes) === '["GA"]'
+    && JSON.stringify(nm['ev:short1:STANDING'].codes) === '["FS"]' && nm['ev:short1:STANDING'].updated_by === B,
+  'the venue\'s names and its hand-made events\' own names point at the new codes, each once, and keep who mapped them', nm);
+  ok((await val(`select sector_id s from public.listings where listing_id = 'LS-2'`)).s === '55' && JSON.stringify(nm['ebileta:7101:SECTION101'].codes) === '["Section 101"]',
+    'a ticket-site event at the venue keeps its own sectors and names');
+  ok(await sectorText('ev:short1', 'Sec 101') === '101' && await sectorText('ev:short1', 'Floor General Admission') === 'GA' && await sectorText('ev:short2', 'GA') === 'GA',
+    'a text now finds its sector by its short name too');
+  const twice = await rename(A, true);
+  ok(twice.pairs.length === 0 && (await rename(A, false, was.sig)).stale === true, 'nothing more to shorten; the old preview is stale');
+  await db.exec(SCHEMA);
+  ok(JSON.stringify((await venueNow()).sections) === JSON.stringify(after.sections), 'running schema.sql again leaves the venue as it is');
+  await db.query(`delete from public.section_names where venue_id = 'v-short' or event_key in ('ev:short1', 'ev:short2', 'ebileta:7101')`);
+  await db.query(`delete from public.vg_scans where vg_event_id = '170000001'`);
+  await db.query(`delete from public.listings where listing_id in ('LS-1', 'LS-2')`);
+  await db.query(`delete from public.sales where sale_id = 'SS-1'`);
+  await db.query(`delete from public.vg_last_sales where vg_key = 'kS'`);
+  await db.query(`delete from public.purchases where id = 'pS1'`);
+  await db.query(`delete from public.buy_accounts where id = 'accS'`);
+  await db.query(`delete from public.events where key in ('ev:short1', 'ev:short2', 'ebileta:7101')`);
+  await db.query(`delete from public.venues where id = 'v-short'`);
+}
+
+console.log('\n== enrolled pages from before 7.17.0 (docs/plans/listing-scans.md D35)');
+{
+  const pages = async () => (await db.query(`select market || ':' || vg_event_id k, since, user_id from public.vg_scan_enrolled order by 1`)).rows;
+  const expected = (await db.query(`select market || ':' || vg_event_id k, min(at) since from (
+      select market, vg_event_id, scanned_at at from public.vg_scans
+      union all select market, vg_event_id, (day::timestamp at time zone 'UTC') from public.vg_scan_days) x group by 1 order by 1`)).rows;
+  await db.exec('drop table public.vg_scan_enrolled');
+  await db.exec(SCHEMA);
+  const got = await pages();
+  ok(got.length === expected.length && got.length > 0 && got.every((r, i) => r.k === expected[i].k
+      && new Date(r.since).getTime() === new Date(expected[i].since).getTime() && r.user_id === null),
+    'made once, the table takes every page with stored scans or daily records, from its oldest', { got, expected });
+  ok(got.some(r => r.k === 'viagogo:161613700'), 'a page with only daily records counts as scanned');
+  await db.query(`delete from public.vg_scan_enrolled where vg_event_id = '161613700'`);
+  await db.exec(SCHEMA);
+  ok((await pages()).length === got.length - got.filter(r => r.k.endsWith(':161613700')).length, 'a rerun of schema.sql never fills it again');
+}
+
+console.log('\n== the 24-hour clock (2026-12-11)');
+{
+  const require = (await import('node:module')).createRequire(import.meta.url);
+  const SKC = require(path.join(EXT, 'core/util.js'));
+  const samples = ['Shqiperi - Finlande - November 12, 2026, 8:45 PM - Air Albania Stadium', 'Max Amini - 01/04/2027 7:00 PM - Düsseldorf',
+    'Sat, 26 Sep • 8:45 PM', '9 pm', '8:45PM', '12 PM', '12 AM', '12:30 a.m.', '7:05 am', '07:05 AM', '10:15 PM', '11 pm', '20:45 PM', '0:15 AM',
+    '00:15 am', 'at 9 PM.', '20:45', 'Section 2 AMBASADOR', 'Row 101 PM2', '25 PM', '8:65 PM', '123 PM', '1.5 PM', '2026-12-15 19:30',
+    'p.m. 9', '8 PM and 9:30 AM', ''];
+  const sql = (await db.query(`select s, public.to_24h(s) t from unnest($1::text[]) s`, [samples])).rows;
+  const off = sql.filter(r => r.t !== SKC.util.to24h(r.s)).map(r => ({ s: r.s, sql: r.t, js: SKC.util.to24h(r.s) }));
+  ok(off.length === 0, 'public.to_24h and SK.util.to24h turn the same text the same way', off);
+  ok((await one1(`select public.to_24h(null) t`)).t === null, 'null stays null');
+
+  await as(A, `insert into public.events (key, site, site_id, title, date) values ('posttick:clock', 'posttick', 'clock', 'Max Amini - 27.11.2026 - 9:30 PM - Tirana', 'November 12, 2026, 8:45 PM')`);
+  const ev = await one1(`select title, date from public.events where key = 'posttick:clock'`);
+  ok(ev.title === 'Max Amini - 27.11.2026 - 21:30 - Tirana' && ev.date === 'November 12, 2026, 20:45', 'an event written in 12 hours is saved in 24 (a PC on an older version)', ev);
+  await as(A, `update public.events set title = 'Max Amini - 27.11.2026 - 6 PM' where key = 'posttick:clock'`);
+  ok((await one1(`select title from public.events where key = 'posttick:clock'`)).title === 'Max Amini - 27.11.2026 - 18:00', 'and so is a change to it');
+  await as(A, `insert into public.listings (listing_id, user_id, title, event_when) values ('13900000777', $1, 'Albania vs Serbia', 'Sat, 26 Sep • 8:45 PM')`, [A]);
+  ok((await one1(`select event_when from public.listings where listing_id = '13900000777'`)).event_when === 'Sat, 26 Sep • 20:45', 'a listing\'s event time too');
+  await db.query(`insert into public.catalog (site, site_id, data) values ('ebileta', 'clock', '{"title": "X", "date": "September 24, 2026, 8:45 PM", "status": "high"}')`);
+  const cat = await one1(`select data from public.catalog where site = 'ebileta' and site_id = 'clock'`);
+  ok(cat.data.date === 'September 24, 2026, 20:45' && cat.data.status === 'high', 'a catalog entry\'s date too, the rest of it kept', cat.data);
+
+  /* what was stored before the trigger: turned by the next run of schema.sql, once */
+  for (const t of ['events', 'listings', 'catalog']) await db.exec(`alter table public.${t} disable trigger clock_24h`);
+  await db.query(`update public.events set title = 'Old - 1:00 PM' where key = 'posttick:clock'`);
+  await db.query(`update public.listings set event_when = 'Sun, 4 Oct • 6:00 PM' where listing_id = '13900000777'`);
+  await db.query(`update public.catalog set data = data || '{"date": "October 4, 2026, 6:00 PM"}' where site = 'ebileta' and site_id = 'clock'`);
+  for (const t of ['events', 'listings', 'catalog']) await db.exec(`alter table public.${t} enable trigger clock_24h`);
+  await db.exec(SCHEMA);
+  const after = await one1(`select (select title from public.events where key = 'posttick:clock') e,
+    (select event_when from public.listings where listing_id = '13900000777') l, (select data ->> 'date' from public.catalog where site_id = 'clock') c`);
+  ok(after.e === 'Old - 13:00' && after.l === 'Sun, 4 Oct • 18:00' && after.c === 'October 4, 2026, 18:00', 'rows saved in 12 hours before are turned when schema.sql runs', after);
+
+  await db.query(`delete from public.listings where listing_id = '13900000777'`);
+  await db.query(`delete from public.catalog where site = 'ebileta' and site_id = 'clock'`);
+  await db.query(`delete from public.events where key = 'posttick:clock'`);
+}
+
+console.log('\n== Wembley Stadium filled from StubHub (2026-12-11)');
+{
+  /* the team's venue, made by hand with two sections of its own; a PC already
+   * added two StubHub names: one unmapped, one the team marked Not a section */
+  await as(A, `insert into public.venues (id, name, sections) values ('vwem', 'Wembley Stadium', '[{"code":"Block 101"},{"code":"VIP"}]')`);
+  await as(A, `insert into public.section_names (venue_id, market, label, codes, how) values
+    ('vwem', 'stubhub', 'Club Level 201', '{}', 'auto'), ('vwem', 'stubhub', 'Club Level 202', '{}', 'off')`);
+  await db.exec(SCHEMA);
+  const wv = await one1(`select map_id, city, country, kind, tz, sections from public.venues where id = 'vwem'`);
+  ok(wv.map_id === 'wembley' && wv.city === 'London' && wv.country === 'GB' && wv.kind === 'stadium' && wv.tz === 'Europe/London',
+    'the venue gets its drawing, London, GB, stadium and London time (it had the default zone)', wv);
+  const byCode = Object.fromEntries(wv.sections.map(s => [s.code, s.stand || '']));
+  ok(wv.sections.length === 149 && wv.sections[0].code === 'Block 101' && wv.sections[1].code === 'VIP' && wv.sections[2].code === '102'
+    && wv.sections[148].code === '552' && !('101' in byCode), 'its 148 blocks: the codes it had keep their place ("Block 101" is 101), the rest follow in order', wv.sections.slice(0, 4));
+  ok(byCode['Block 101'] === 'Longside Lower' && byCode['106'] === 'Shortside Lower' && byCode['140'] === 'Longside Lower'
+    && byCode['201'] === 'Club Level' && byCode['501'] === 'Longside Upper' && byCode['506'] === 'Shortside Upper' && byCode.VIP === '',
+    'each block\'s stand is StubHub\'s zone; a section that is no block has none', byCode);
+  const nm = Object.fromEntries((await db.query(`select label, codes, how, platform_id from public.section_names
+    where venue_id = 'vwem' and market = 'stubhub'`)).rows.map(r => [r.label, r]));
+  ok(Object.keys(nm).length === 153 && !nm['Away Fan Section'], 'StubHub\'s 148 block names and 5 zone names are listed; the away fans\' section is left to the team', Object.keys(nm).length);
+  ok(JSON.stringify(nm['Longside Lower 101'].codes) === '["Block 101"]' && nm['Longside Lower 101'].platform_id === '3338279'
+    && JSON.stringify(nm['Shortside Upper 544'].codes) === '["544"]' && nm['Shortside Upper 544'].how === 'auto',
+    'a block\'s name is that block, by the venue\'s own code, with StubHub\'s section ID', nm['Longside Lower 101']);
+  ok(nm['Club Level'].codes.length === 52 && nm['Club Level'].codes[0] === '201' && nm['Longside Lower'].codes.length === 20
+    && nm['Longside Lower'].codes[0] === 'Block 101', 'a zone\'s own name is its stand\'s blocks', nm['Longside Lower'].codes);
+  ok(JSON.stringify(nm['Club Level 201'].codes) === '["201"]' && nm['Club Level 202'].how === 'off' && nm['Club Level 202'].codes.length === 0,
+    'a name a PC added unmapped is filled; one the team marked stays as it is', [nm['Club Level 201'], nm['Club Level 202']]);
+  const wl = await one1(`select venue_id, label, sections, sig from public.platform_layouts where market = 'stubhub' and layout_id = '1815837'`);
+  ok(wl.venue_id === 'vwem' && wl.sections.length === 154 && wl.sections.some(s => s[0] === '3338279' && s[1] === 'Longside Lower 101' && s[2] === 'Longside Lower')
+    && (await one1(`select layout_id from public.platform_event_layouts where market = 'stubhub' and event_id = '107683069'`)).layout_id === '1815837',
+    'StubHub\'s layout is stored with all 154 IDs and the venue, and the event drawn with it', wl.sections.length);
+  const raw = JSON.parse(SCHEMA.match(/v_raw constant jsonb := '(\[[\s\S]*?\])'::jsonb/)[1]);
+  const same = (await as(B, 'select public.put_layout($1, $2, $3::jsonb, $4) r', ['stubhub', '107683069',
+    JSON.stringify({ id: '1815837', label: wl.label, sections: raw }), 'vwem'])).rows[0].r;
+  ok(same.layout === 'same' && same.event === 'same' && same.sig === wl.sig, 'a PC on the page writes nothing new: the stored layout is the one put_layout makes', same);
+  /* run again, after the team changed a stand and the time zone */
+  await db.query(`update public.venues set tz = 'Europe/Dublin', sections = (select jsonb_agg(case when s ->> 'code' = '102' then s || '{"stand": "North"}' else s end)
+    from jsonb_array_elements(sections) s) where id = 'vwem'`);
+  await db.query(`update public.section_names set codes = '{102}', how = 'picked' where venue_id = 'vwem' and label = 'Longside Lower 103'`);
+  const snap = async () => JSON.stringify([await one1(`select map_id, city, tz, sections from public.venues where id = 'vwem'`),
+    (await db.query(`select label, codes, how from public.section_names where venue_id = 'vwem' order by label`)).rows,
+    await one1(`select sig, venue_id from public.platform_layouts where market = 'stubhub' and layout_id = '1815837'`)]);
+  const before = await snap();
+  await db.exec(SCHEMA);
+  ok(await snap() === before && before.includes('"North"') && before.includes('Europe/Dublin'),
+    'running schema.sql again changes nothing, and keeps what the team set (a stand, the time zone, a name)');
+  await db.query(`delete from public.platform_layouts where market = 'stubhub' and layout_id = '1815837'`);
+  await db.query(`delete from public.venues where id = 'vwem'`);
 }
 
 console.log('\n== cascades');
