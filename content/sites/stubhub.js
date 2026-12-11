@@ -164,7 +164,7 @@
     if (scan.kind === 'listings' && r && Array.isArray(r.unseen) && r.unseen.length) {
       const box = ui.el('div', 'note sh-unseen');
       box.append(ui.el('b', null, `Not on StubHub's list now (${r.unseen.length}): `),
-        document.createTextNode(r.unseen.map(u => `${u.section || '?'} · ${String(u.id).replace(/^sh:/, '')}${u.typed ? ' (typed in the app)' : ''}`).join(', ')),
+        document.createTextNode(r.unseen.map(u => `${u.section ? ui.secText(u.section) : '?'} · ${String(u.id).replace(/^sh:/, '')}${u.typed ? ' (typed in the app)' : ''}`).join(', ')),
         ui.el('span', null, '. Nothing was changed: end them in the app if they are gone.'));
       slot.append(box);
     }
@@ -189,7 +189,7 @@
         const li = ui.el('li', 'sh-row');
         li.dataset.id = l.id;
         li.append(
-          ui.el('b', null, `${l.section || '?'}${l.row ? ` · row ${l.row}` : ''}`),
+          ui.el('b', null, `${l.section ? ui.secText(l.section) : '?'}${l.row ? ` · row ${l.row}` : ''}`),
           ui.el('span', null, ` ${l.tickets ?? '?'} × ${money(l.price, l.currency)} · ${l.status || '—'}`),
           ui.el('small', null, ` · ${String(l.id).replace(/^sh:/, '')} · ${readWord(l)}`)
         );
@@ -220,7 +220,7 @@
         li.dataset.id = s.id;
         li.append(
           ui.el('b', null, `Order ${String(s.id).replace(/^sh:/, '')}`),
-          ui.el('span', null, ` ${s.section || '?'}${s.row ? ` · row ${s.row}` : ''} · ${s.tickets ?? '?'} tkt · ${money(s.amount, s.currency)} · ${s.status || 'not paid yet'}`),
+          ui.el('span', null, ` ${s.section ? ui.secText(s.section) : '?'}${s.row ? ` · row ${s.row}` : ''} · ${s.tickets ?? '?'} tkt · ${money(s.amount, s.currency)} · ${s.status || 'not paid yet'}`),
           ui.el('small', null, ` · sold ${String(s.soldAt || s.soldOn || '').slice(0, 10) || '—'} · ${readWord(s)}`)
         );
         host.append(li);

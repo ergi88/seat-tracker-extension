@@ -407,6 +407,8 @@
 
   /* ---------------- texts --------------------------------------------- */
 
+  /* a platform's section by its short name (docs/plans/sector-short-names.md) */
+  const shortSec = s => (s ? (SK.names && SK.names.shortOf ? SK.names.shortOf(s) : '') || String(s) : '');
   const nameOfEv = ev => (ev ? ((SK.util && SK.util.eventInfo ? SK.util.eventInfo(ev).name : '') || ev.title || ev.key) : '?');
   const tagOf = ev => (ev ? `${ev.num ? `[${ev.num}] ` : ''}${nameOfEv(ev)}` : '?');
   const money = (n, cur) => (SK.profit && SK.profit.formatMoney ? SK.profit.formatMoney(n, cur || 'USD') : `${n} ${cur || ''}`.trim());
@@ -450,13 +452,17 @@
     return `Features: ${per.map(x => `${x.f.label} — ${sorted(x.who).join(', ')}`).join(' · ')}`;
   }
 
-  /* "[12] Albania vs Serbia · just sold · E106 · 3 tickets · $82.24 ($27.41 each)" */
-  function lastSaleText(sale, ev) {
+  /* "Albania vs Serbia · Sat 26 Sep · just sold · GA · 3 tickets · $82.24
+   * ($27.41 each)": the event by its name and day, with no #number, and the
+   * section by its short name (owner 2026-12-11; docs/plans/sector-short-names.md) */
+  function lastSaleText(sale, ev, now) {
     const total = Number(sale && sale.price);
     const n = Number(sale && sale.tickets) || 0;
     const cur = (sale && sale.currency) || 'USD';
-    const parts = [tagOf(ev), 'just sold'];
-    if (sale && sale.section) parts.push(sale.section);
+    const info = ev && SK.util && SK.util.eventInfo ? SK.util.eventInfo(ev) : {};
+    const day = info.date && SK.lastSales && SK.lastSales.eventDay ? SK.lastSales.eventDay(info.date, now) : '';
+    const parts = [nameOfEv(ev)].concat(day ? [day] : [], ['just sold']);
+    if (sale && sale.section) parts.push(shortSec(sale.section));
     if (n > 0) parts.push(`${n} ${n === 1 ? 'ticket' : 'tickets'}`);
     if (total > 0) parts.push(n > 1 ? `${money(total, cur)} (${money(r2(total / n), cur)} each)` : money(total, cur));
     return parts.join(' · ');
@@ -476,7 +482,7 @@
    * on StubHub "[12] Albania vs Serbia · StubHub · cheapest moved: …" */
   function priceText(ev, moves) {
     const cur = moves && moves.currency;
-    const one = x => `${x.label} ${money(x.from, cur)} → ${money(x.to, cur)} (${x.pct < 0 ? '−' : '+'}${Math.abs(x.pct)}%)`;
+    const one = x => `${shortSec(x.label)} ${money(x.from, cur)} → ${money(x.to, cur)} (${x.pct < 0 ? '−' : '+'}${Math.abs(x.pct)}%)`;
     const list = moves.moved.slice(0, 6).map(one).join(', ') + (moves.moved.length > 6 ? ` +${moves.moved.length - 6} more` : '');
     return `${tagOf(ev)}${moves.market === 'stubhub' ? ' · StubHub' : ''} · cheapest moved: ${list}`;
   }

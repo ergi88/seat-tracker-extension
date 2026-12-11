@@ -1447,7 +1447,7 @@
       const list = ui.el('div', 'team-rows');
       for (const { t, ev, mine } of rows) {
         const row = ui.el('div', 'team-row');
-        row.append(ui.el('span', 'sec', t.section || '?'));
+        row.append(t.section ? ui.secEl('span', 'sec', t.section) : ui.el('span', 'sec', '?'));
         row.append(ui.el('span', 'muted', `[${ev.num}] ${ev.title}`));
         row.append(ui.el('span', 'spacer'));
         const one = ui.teamLine([t], { label: '' });

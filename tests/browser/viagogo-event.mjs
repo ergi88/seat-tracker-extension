@@ -1361,7 +1361,10 @@ const secScores = t => t.eval(`Object.fromEntries([...${D}.querySelectorAll('.dr
     expect(!!lastRows && lastRows.length === 3 && /S205/.test(lastRows[0][1]) && lastRows[0][2] === '4' && /^\$100(\.00)? \| \$25(\.00)?\/pc$/.test(lastRows[0][3]),
       'newest first: S205, 4 tickets, price split "$100 | $25/pc"', lastRows);
     expect(!!lastRows && lastRows[0].length === 4 && !/\/pc/.test(lastRows[2][3]), 'no "Seen" column; one ticket shows just its price', lastRows);
-    expect(!!lastRows && /^106\s*→ E106$/.test(lastRows[1][1]) && lastRows[2][2] === '1', 'a matched sector shows its code; tickets per sale', lastRows);
+    /* owner 2026-12-11: the section by its short name, no sector after it; the event by name (and day), no #number */
+    const lastTip = await t.eval(`(${D}.querySelectorAll('.dr-last-view tbody tr:not(.dr-day)')[1] || {}).title || ''`);
+    expect(!!lastRows && lastRows[1][1] === '106' && lastRows[2][2] === '1' && /Shqiperi - Bjellorusi/.test(lastTip) && !/\[1\]/.test(lastTip),
+      'a matched sale shows its section alone, its event by name in the tooltip; tickets per sale', { lastRows, lastTip });
     expect(await t.eval(`!${D}.querySelector('.dr-results')`), 'the tab replaces the listings, which stay untouched');
     console.log('  screenshot:', await t.shot('vg-event-last-sales.png'));
     await clickButton(t, /^Listings$/);

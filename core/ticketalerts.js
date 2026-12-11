@@ -52,6 +52,8 @@
 
   const vals = o => (Array.isArray(o) ? o : Object.values(o || {}));
   const digits = v => String(v || '').replace(/\D/g, '');
+  /* a platform's section by its short name (docs/plans/sector-short-names.md), '' for none */
+  const shortSec = v => (v ? (SK.names && SK.names.shortOf ? SK.names.shortOf(v) : '') || String(v) : '');
   const num = v => Math.max(0, Math.round(Number(v)) || 0);
   const live = l => !!l && ['active', 'pending'].includes(SK.viagogo.listingStatus(l.status));
   const nowOf = x => (x.now === undefined ? Date.now() : x.now);
@@ -170,7 +172,7 @@
         else if (e.links.some(live)) e.state = 'listed';
       }
       return {
-        p, key: tracked || 'vg:' + vg, name, code: (sec && sec.code) || p.section || '', at,
+        p, key: tracked || 'vg:' + vg, name, code: (sec && sec.code) || shortSec(p.section), at,
         counted: !own.length, frozen: !!p.frozen, mine: p.userId === me, tickets
       };
     });
@@ -546,7 +548,7 @@
         `${where ? where + ' · ' : ''}listing ${l.id} · ${U.plural(r.tickets, 'ticket')}${r.seats ? ' · seats ' + r.seats : ''}`,
         `Reserved ${U.since(r.createdAt)} ago, still not confirmed. Check viagogo's email or My Sales, then Confirm or Cancel it on the listing (the popup or the app).`
       ];
-      return { title: `Reservation not confirmed · ${l.section || 'listing ' + l.id}`, message: lines.join('\n'), click: U.viagogoUrl(l.id), clickLabel: 'Viagogo listing', priority: 4 };
+      return { title: `Reservation not confirmed · ${l.section ? shortSec(l.section) : 'listing ' + l.id}`, message: lines.join('\n'), click: U.viagogoUrl(l.id), clickLabel: 'Viagogo listing', priority: 4 };
     }
     if (type === 'sharedSold') {
       const n = it.tickets.length;

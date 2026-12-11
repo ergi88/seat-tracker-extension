@@ -1078,13 +1078,15 @@ function salesOf(m, me, parts) {
 }
 
 /* The team's last sales from viagogo's "just sold" toast, newest first,
- * with the tracked event and sector they were matched to. */
+ * with the tracked event (its name and day: SK.lastSales.eventLine) and
+ * sector they were matched to. */
 function lastSalesOf(m) {
   return Object.values(m.lastSales || {}).map(s => {
     const ev = s.eventKey ? m.events[s.eventKey] : null;
     const sec = ev && s.sectorId ? sectorOf(ev, s.sectorId) : null;
+    const info = ev ? SK.util.eventInfo(ev) : null;
     return Object.assign({}, s, {
-      eventNum: ev ? ev.num : null, eventTitle: ev ? SK.util.eventInfo(ev).name : '', code: sec ? sec.code : ''
+      eventNum: ev ? ev.num : null, eventTitle: info ? info.name : '', eventDate: info ? info.date || '' : '', code: sec ? sec.code : ''
     });
   }).sort((a, b) => b.firstSeen - a.firstSeen).slice(0, 500);
 }

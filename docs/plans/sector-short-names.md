@@ -333,3 +333,15 @@ line in docs/plans/listing-scans.md that §2.5's layouts now carry short names (
   merges, moved rows, extra rewrites, `vg_scans` scopes, names, idempotence and a schema rerun.
   Browser: the popup's preview, stale and apply; the drawer's "GA (…)" pair with tooltips. App:
   `namesShown` in `tests/vgview.test.js`.
+- **Owner, 2026-12-11 (after the build): short names everywhere.** Every place a platform section
+  name shows uses the short name with the full one as the tooltip: the sell and My listings / My
+  sales pages, StubHub's panels, the popup, the pushes (Last sale, Cheapest moved, team messages,
+  reservations) and the app (listings, sales, the sales book, lots, deposits, handovers, transfers,
+  for others). A listing or lot with no sector, whose code is then the platform's name, shows the
+  short name; the data and the matching keep the names as they are. Typing fields and search stay
+  as typed.
+- **Last sales on viagogo / Just sold on viagogo** (app, drawer, sell page): the section short and
+  alone, with no "→ sector" after it; the event as `Max Amini · Sat 26 Sep`, its name and day, with
+  no #number (`SK.lastSales.eventLine`, `eventDay`; the app's own `eventDay` format there). The
+  Last sale push drops the #number too: `Albania vs Serbia · Thu 25 Mar · just sold · GA · …`,
+  title `Just sold · GA`. Other pushes keep their `[12]` tag.

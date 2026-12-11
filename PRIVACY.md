@@ -1,6 +1,6 @@
 # Seat Tracker privacy policy
 
-Effective 6 December 2026.
+Effective 11 December 2026.
 
 Seat Tracker is a Chrome extension used by one small team that resells event tickets. Only people the
 team has given an account can sign in; nobody can create an account on their own. This policy says
@@ -15,8 +15,8 @@ what the extension reads, what it keeps, where it sends it and who can see it.
 | Ticket requests you add (event, sector, number of seats, price, a client label you type, notes) | you | to tell you when a request can be filled |
 | Seat availability on eBileta, eFinity and Posttick | the public seat maps of the events you track | to check the requests |
 | Your viagogo listings and sales (event, section, quantity, prices, status, seat numbers) | your own viagogo seller pages, while you are signed in to viagogo | to show profit and warn you about selling the same ticket twice. **The buyer's details are never read or saved.** |
-| Listings and prices on viagogo event pages, and viagogo's "just sold" notices | public viagogo pages you open | to compare prices for the team |
-| Listings and prices on StubHub event pages (prices without fees, and which listings StubHub marks as yours) | stubhub.ie event pages you open, only after you turn StubHub on (Chrome asks you first) | to compare prices for the team |
+| Listings and prices on viagogo event pages, and viagogo's "just sold" notices | public viagogo pages you open, and event pages the team scans on a schedule: one team computer opens each in a background tab, reads its listings and closes it (each computer can opt out in Settings) | to compare prices for the team |
+| Listings and prices on StubHub event pages (prices without fees, and which listings StubHub marks as yours) | stubhub.ie event pages you open, and those the team scans on a schedule (as for viagogo), only on computers where StubHub is turned on (Chrome asks you first) | to compare prices for the team |
 | Your StubHub listings and sales (event, section, row, quantity, price, payout, status, order number, date) | your own StubHub My listings and My sales pages, while you have them open and are signed in to StubHub, only after you turn StubHub on | to show profit and warn you about selling the same ticket twice. **The buyer's details are dropped inside the page and never read or saved.** |
 | Buying accounts you enter (email, first and last name, birthday, notes), purchases, tickets, payouts and deposits | you | to fill in names on eBileta's checkout page and to keep your stock and money in order |
 | Messages you send to teammates, and commands you send from your phone | you | team coordination |

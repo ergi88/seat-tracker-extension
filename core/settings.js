@@ -245,6 +245,8 @@
     }
 
     out.archivedEvents = Array.isArray(s.archivedEvents) ? s.archivedEvents.map(String) : [];
+    /* the events you pinned to the top of the app's Now list (yours only, any device) */
+    out.pinnedEvents = Array.isArray(s.pinnedEvents) ? s.pinnedEvents.map(String) : [];
 
     const p = s.panels || {};
     out.panels = { enabled: p.enabled !== false, sites: {} };

@@ -80,17 +80,22 @@
     };
   }
 
+  /* the listing's section by its short name ("General Admission" -> GA,
+   * docs/plans/sector-short-names.md); its sector only when that reads
+   * otherwise */
   function sectorWhy(d) {
     const p = d.prefill;
     if (!p.section) return { warn: true, text: 'This listing shows no section.' };
+    const sec = ui.secText(p.section);
+    const to = SK.util.normKey(d.sec) === SK.util.normKey(sec) ? '' : ` → ${d.sec}`;
     switch (p.how) {
-      case 'remembered': return { text: `Section ${p.section} → ${d.sec}, remembered.` };
-      case 'matched': return { text: `Section ${p.section} → ${d.sec}.` };
-      case 'pick': return { warn: true, text: `Section ${p.section} has no sector with that name here — pick it from the list, already filtered by "${d.sec}".` };
-      case 'waiting': return { warn: true, text: `Section ${p.section}: the event's sectors are still loading.` };
-      case 'zone': return { warn: true, text: `Section ${p.section} is a tribune in the team's section names (${SK.names ? SK.names.codesText(p.codes || []) : (p.codes || []).join(', ')}): pick the one sector it is.` };
-      case 'off': return { warn: true, text: `Section ${p.section} is marked Not a section in the team's section names: pick the sector by hand.` };
-      default: return { text: `Section ${p.section} is matched once the event is picked.` };
+      case 'remembered': return { text: `Section ${sec}${to}, remembered.` };
+      case 'matched': return { text: `Section ${sec}${to}.` };
+      case 'pick': return { warn: true, text: `Section ${sec} has no sector with that name here — pick it from the list, already filtered by "${d.sec}".` };
+      case 'waiting': return { warn: true, text: `Section ${sec}: the event's sectors are still loading.` };
+      case 'zone': return { warn: true, text: `Section ${sec} is a tribune in the team's section names (${SK.names ? SK.names.codesText(p.codes || []) : (p.codes || []).join(', ')}): pick the one sector it is.` };
+      case 'off': return { warn: true, text: `Section ${sec} is marked Not a section in the team's section names: pick the sector by hand.` };
+      default: return { text: `Section ${sec} is matched once the event is picked.` };
     }
   }
 
@@ -115,7 +120,7 @@
     if (listings.length > 1) {
       const row = ui.el('div', 'vg-row');
       listings.forEach((x, i) => {
-        row.append(ui.button(`${x.qty || '?'} × ${x.section || '?'}`, i === chosen ? 'mini primary' : 'mini',
+        row.append(ui.button(`${x.qty || '?'} × ${x.section ? ui.secText(x.section) : '?'}`, i === chosen ? 'mini primary' : 'mini',
           () => { chosen = i; filledFor = ''; ctx.rerender(); }, `Listing ${x.listing}`));
       });
       box.append(row);
@@ -124,7 +129,7 @@
     box.append(ui.el('strong', null, 'Found on this page'));
     box.append(ui.el('div', 'vg-facts', [
       `${l.qty || '?'} ticket${l.qty === 1 ? '' : 's'}`,
-      l.section ? `Section ${l.section}` : 'no section',
+      l.section ? `Section ${ui.secText(l.section)}` : 'no section',
       `Listing ${l.listing}`
     ].join(' · ')));
     box.append(ui.el('p', 'vg-why', [l.title, l.when].filter(Boolean).join(' · ')));
@@ -255,13 +260,14 @@
       box.append(row);
     };
 
+    const secOf = x => (x.section ? ui.secText(x.section) : '');
     for (const c of r.changes) {
-      if (c.kind === 'new') line('added', 'new', `${c.section || '?'} ${c.id} · ${c.title || 'unknown event'}`);
-      else if (c.kind === 'price') line('price', 'price', `${c.section || '?'} ${c.id} · ${money(c.from, c.currency)} → ${money(c.to, c.currency)}`);
-      else if (c.kind === 'tickets') line('qty', 'qty', `${c.section || '?'} ${c.id} · ${c.from} → ${c.to} tickets`);
-      else if (c.kind === 'status') line('status', 'qty', `${c.section || '?'} ${c.id} · ${c.from || 'none'} → ${c.to || 'none'}`);
+      if (c.kind === 'new') line('added', 'new', `${secOf(c) || '?'} ${c.id} · ${c.title || 'unknown event'}`);
+      else if (c.kind === 'price') line('price', 'price', `${secOf(c) || '?'} ${c.id} · ${money(c.from, c.currency)} → ${money(c.to, c.currency)}`);
+      else if (c.kind === 'tickets') line('qty', 'qty', `${secOf(c) || '?'} ${c.id} · ${c.from} → ${c.to} tickets`);
+      else if (c.kind === 'status') line('status', 'qty', `${secOf(c) || '?'} ${c.id} · ${c.from || 'none'} → ${c.to || 'none'}`);
     }
-    for (const x of r.sold) line('sold', 'gone', `${x.section || x.id} sold out${x.num ? ` · request #${x.num}` : ''}`);
+    for (const x of r.sold) line('sold', 'gone', `${secOf(x) || x.id} sold out${x.num ? ` · request #${x.num}` : ''}`);
 
     /* a request's quantity is offered, never applied */
     for (const q of r.qtyOffers) {
@@ -278,7 +284,7 @@
         (session.complete
           ? `${r.unseen.length} stored listing${r.unseen.length === 1 ? ' is' : 's are'} no longer on viagogo in any status: `
           : `${r.unseen.length} stored listing${r.unseen.length === 1 ? ' was' : 's were'} not read before the scan stopped: `)
-        + r.unseen.map(u => u.section || u.id).join(', ')
+        + r.unseen.map(u => secOf(u) || u.id).join(', ')
         + '. Nothing was changed — use Forget all listings in the extension if you want to start clean.'));
     }
     if (!r.changes.length && !r.unseen.length) box.append(ui.el('p', 'note', 'Nothing changed.'));
@@ -383,7 +389,7 @@
         ui.el('span', 'v' + (off ? ' off' : ''), b === null || b === undefined || b === '' ? '—' : String(b)));
     };
     row('tickets', 'Tickets', d.tickets, req.qty);
-    row('section', 'Section', d.section, req.code);
+    row('section', 'Section', d.section ? ui.secText(d.section) : '', req.code);
     row('event', 'Event', [d.title, d.when].filter(Boolean).join(' · '), ev ? `[${ev.num}] ${ev.title}` : '');
     row('status', 'Status', d.status, req.done ? 'done' : (req.eval && req.eval.status) === 'NOT SCANNED' ? 'not scanned' : (req.eval && req.eval.status) || 'open');
     return grid;
@@ -406,7 +412,7 @@
       if (holder.childNodes.length) { holder.textContent = ''; return; }
       holder.append(ui.messageBox(ctx.state, {
         eventKey: s.eventKey, section: s.code || s.section, sendLabel: 'Send',
-        prefill: `${s.code || s.section}: I list ${P.formatMoney(d.price, d.currency)}, ${team.map(t => `${t.owner} ${P.formatMoney(t.price, t.currency)}`).join(', ')}`,
+        prefill: `${s.code || ui.secText(s.section)}: I list ${P.formatMoney(d.price, d.currency)}, ${team.map(t => `${t.owner} ${P.formatMoney(t.price, t.currency)}`).join(', ')}`,
         onSent: () => { holder.textContent = ''; }
       }, ctx));
     }, 'Send your teammates a message about this section'), holder);
@@ -433,7 +439,7 @@
     caret.setAttribute('aria-hidden', 'true');
     top.append(caret);
     if (linked) top.append(ui.el('span', 'num', '#' + s.num), ui.el('span', 'sec', s.code));
-    else top.append(ui.el('span', 'sec', d.section || '?'), ui.el('span', 'num', d.id));
+    else top.append(d.section ? ui.secEl('span', 'sec', d.section) : ui.el('span', 'sec', '?'), ui.el('span', 'num', d.id));
     for (const x of diffs) top.append(ui.el('span', 'dpill d-' + x.level, x.short));
     if (losing) top.append(ui.el('span', 'dpill d-bad', 'below break-even'));
     top.append(ui.el('span', 'spacer'));
@@ -546,12 +552,12 @@
 
   function standingText(x) {
     const a = x.at;
-    if (a.sold) return `${a.section} · sold in that scan`;
+    if (a.sold) return `${ui.secText(a.section)} · sold in that scan`;
     const money = n => P.formatMoney(n, a.currency);
     const gap = a.gap === null ? (a.alone ? 'only your listings here' : 'nobody else here')
       : a.gap > 0 ? `${money(a.gap)} above the cheapest`
       : a.gap === 0 ? 'tied cheapest' : `cheapest by ${money(-a.gap)}`;
-    return `${a.section} · ${ordinal(a.rank)} of ${a.listings} · ${gap}`;
+    return `${ui.secText(a.section)} · ${ordinal(a.rank)} of ${a.listings} · ${gap}`;
   }
 
   async function takeCompare(ctx, text) {
@@ -964,7 +970,7 @@
           const at = document.createElement('span');
           at.textContent = P.formatMoney(t.price, t.currency);
           mate.append(who, at);
-          mate.title = `${t.owner} lists ${t.section || 'this sector'}${t.row ? ` row ${t.row}` : ''} at ${P.formatMoney(t.price, t.currency)}`
+          mate.title = `${t.owner} lists ${t.section ? ui.secText(t.section) : 'this sector'}${t.row ? ` row ${t.row}` : ''} at ${P.formatMoney(t.price, t.currency)}`
             + `${t.tickets ? ` · ${t.tickets} tickets` : ''} · read ${SK.util.ago(t.seenAt)}`
             + (t.stale ? ' — old, check with them' : under ? ` — under your ${P.formatMoney(c.data.price, c.data.currency)}` : '');
           mates.append(mate);
@@ -1146,7 +1152,7 @@
     const seen = panelStatus(st, l);
     const avail = seen.status;
     b.append(
-      part(String(l.code || l.section || '?')), bar(),
+      part(String(l.code && l.code !== l.section ? l.code : l.section ? ui.secText(l.section) : l.code || '?')), bar(),
       part(tickets != null ? String(tickets) : '?'), bar(),
       part(priceText), bar(),
       part(rate || 'x—', 'x ' + (rate ? (m.total >= 0 ? 'up' : 'dn') : 'na')), bar(),
@@ -1481,7 +1487,7 @@
     /* when it sold, short in the row ("04 Oct 08:17", the year only when it is not this one), in full on hover */
     const sd = ui.el('span', 'sd', soldDate(s));
     sd.title = s.soldAt ? `Sold ${fmtDate(s.soldAt, true)}` : s.soldOn ? `Sold ${fmtDate(s.soldOn)}` : 'Sale date';
-    const what = [withSection ? s.section : '', `${s.tickets || '?'} tkt`, s.row ? 'row ' + s.row : '', s.seats ? 'seats ' + s.seats : ''].filter(Boolean).join(' · ');
+    const what = [withSection && s.section ? ui.secText(s.section) : '', `${s.tickets || '?'} tkt`, s.row ? 'row ' + s.row : '', s.seats ? 'seats ' + s.seats : ''].filter(Boolean).join(' · ');
     const buy = s.buy ? `bought ${P.formatMoney(s.buy.amount, s.buy.currency)} each` : 'no buy price';
     const refs = ui.el('span', 'sn', saleRefs(s));
     refs.title = 'The sale\'s number, the listing it sold from and its request';
@@ -1562,12 +1568,16 @@
       if (b) body.append(b);
       return body;
     }
-    for (const sec of ev.sections) {
+    /* each section by its short name; two that read the same say which (Q1) */
+    const shown = SK.names && SK.names.displayAll ? SK.names.displayAll(ev.sections.map(x => x.section)) : [];
+    ev.sections.forEach((sec, i) => {
       const k = ev.key + '|' + sec.section;
       const so = secOpen.has(k);
       const box = ui.el('div', 'sl-sec' + (so ? ' open' : ''));
       const h = ui.el('div', 'sl-sec-head');
-      h.append(ui.el('span', 'caret', '▸'), ui.el('b', null, sec.section), sumLine(sec.total, 'inline'));
+      const name = ui.el('b', null, (shown[i] && shown[i].text) || sec.section);
+      if (shown[i] && shown[i].title) name.title = shown[i].title;
+      h.append(ui.el('span', 'caret', '▸'), name, sumLine(sec.total, 'inline'));
       h.addEventListener('click', () => { if (secOpen.has(k)) secOpen.delete(k); else secOpen.add(k); ctx.rerender(); });
       box.append(h);
       if (so) {
@@ -1578,7 +1588,7 @@
         if (b) box.append(b);
       }
       body.append(box);
-    }
+    });
     return body;
   }
 
@@ -1730,7 +1740,7 @@
       return box;
     }
     box.append(ui.el('strong', null, 'Listing now'));
-    box.append(ui.el('div', 'vg-facts', [`${d.qty || '?'} ticket${d.qty === 1 ? '' : 's'}`, d.section ? `Section ${d.section}` : 'no section'].join(' · ')));
+    box.append(ui.el('div', 'vg-facts', [`${d.qty || '?'} ticket${d.qty === 1 ? '' : 's'}`, d.section ? `Section ${ui.secText(d.section)}` : 'no section'].join(' · ')));
     box.append(ui.el('p', 'vg-why', [d.title, d.when].filter(Boolean).join(' · ')));
 
     const events = st.events.filter(e => !e.archived);
@@ -1753,7 +1763,7 @@
     if (!sec) {
       box.append(ui.el('p', 'vg-why warn', hit.how === 'waiting'
         ? `[${ev.num}] ${ev.title}: its sectors are still loading.`
-        : `[${ev.num}] ${ev.title} has no sector named "${d.section}", so the team cannot be shown for it.`));
+        : `[${ev.num}] ${ev.title} has no sector named "${ui.secText(d.section)}", so the team cannot be shown for it.`));
       return box;
     }
 
@@ -1800,8 +1810,9 @@
     return min < 1 ? 'in under a minute' : `in ${min} min`;
   }
 
+  /* the section by its short name (docs/plans/sector-short-names.md) */
   function saleLine(s) {
-    return [`${s.section}${s.row ? ` · row ${s.row}` : ''}`, U.plural(s.tickets, 'ticket'), `Price: ${LS.priceText(s, P.formatMoney)}`].join(' · ');
+    return [`${ui.secText(s.section)}${s.row ? ` · row ${s.row}` : ''}`, U.plural(s.tickets, 'ticket'), `Price: ${LS.priceText(s, P.formatMoney)}`].join(' · ');
   }
 
   function lastSalesBox(st) {
@@ -1878,17 +1889,18 @@
     return (LS.RESULT_TEXT[r.kind] || 'no answer') + (r.why ? ` (${r.why})` : '') + '.';
   }
 
-  /* one sale in the sidebar's list */
+  /* one sale in the sidebar's list: its section by its short name, no
+   * sector after it; its event by name and day (owner 2026-12-11) */
   function lastSaleItem(s) {
     const li = ui.el('li');
     li.append(
-      ui.el('b', null, s.section + (s.code && LS.vgKeyOf(s.code) !== LS.vgKeyOf(s.section) ? ` → ${s.code}` : '')),
+      ui.secEl('b', null, s.section),
       ui.el('span', 'm', `${U.plural(s.tickets, 'ticket')} · ${U.fmtClock(s.firstSeen)} · ${U.ago(s.firstSeen)}`),
       ui.el('span', 'sp'),
       ui.el('span', 'p', `Price: ${LS.priceText(s, P.formatMoney)}`)
     );
     li.title = [`Saved ${U.fmtTime(s.firstSeen)}`,
-      s.seenBy ? `by ${s.seenBy}` : '', s.eventNum ? `[${s.eventNum}] ${s.eventTitle}` : 'not matched to a tracked event'].filter(Boolean).join(' · ');
+      s.seenBy ? `by ${s.seenBy}` : '', s.eventTitle ? LS.eventLine(s) : 'not matched to a tracked event'].filter(Boolean).join(' · ');
     return li;
   }
 

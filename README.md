@@ -488,7 +488,11 @@ that tells it apart:
 - **Both are kept.** A layout keeps the platform's name (matching reads it) and its short name next
   to it, worked out by the database. `schema.sql` gives every stored layout its short names.
 - **Shown short everywhere**, with the platform's name as the tooltip: the drawer's lists by section
-  (Compare, Timeline, the market table and chart, the price list, the Sections tab) and the app.
+  (Compare, Timeline, the market table and chart, the price list, the Sections tab, Last sales), the
+  sell and My listings / My sales pages, StubHub's panels, the popup, the pushes and the app (owner
+  2026-12-11). A listing or lot with no sector shows its section's short name. The Last sales lists
+  show only the short name, with no sector after it, and name an event `Max Amini · Sat 26 Sep`
+  (no #number). Typing fields and search keep the names as typed.
   Where one list has two names with the same short name, each says which: "GA (Floor General
   Admission)".
 - **Matching knows them.** A name whose short name is one sector's code is that sector ("Floor
@@ -521,7 +525,7 @@ come only to the people who ticked. The plan is [docs/plans/event-features.md](d
 | **Scan failing** | Pushes you when the event's scans keep failing, and when they work again |
 | **In my summary** | One line for the event in your daily summary (Summary set to Daily) |
 | **Scan reminder** | Lists each linked viagogo or StubHub event with no stored scan in 3 hours under **Not scanned lately**, and pushes you once when it turns stale |
-| **Last sale** | Pushes you each last sale read for the event (viagogo only): `[12] Albania vs Serbia · just sold · E106 · 3 tickets · $82.24 ($27.41 each)` |
+| **Last sale** | Pushes you each last sale read for the event (viagogo only): `Albania vs Serbia · Thu 25 Mar · just sold · GA · 3 tickets · $82.24 ($27.41 each)` |
 | **Estimated sales** (from N tickets, 4 by default) | Pushes you when a newly stored scan shows that many tickets or more gone since the scan before; on StubHub "tickets removed" |
 | **Cheapest moved** (from N %, 10 by default) | Pushes you when a section's cheapest listing moved that much, down or up, against the scan before (viagogo: the same viewer's; StubHub: any in the same currency) |
 
@@ -1151,8 +1155,11 @@ for all its tickets and shown as total and per ticket: `Price: $100 | $25/pc`. L
 day: "Today · 6 Nov · 7 tickets · 3 sales".
 
 **Pushed to whoever wants it.** A new last sale on an event someone ticked **Last sale** on (see
-[Features per event](#features-per-event)) is pushed to them once, whichever PC saved it: `[12] Albania
-vs Serbia · just sold · E106 · 3 tickets · $82.24 ($27.41 each)`, with **Open on viagogo**.
+[Features per event](#features-per-event)) is pushed to them once, whichever PC saved it: `Albania
+vs Serbia · Thu 25 Mar · just sold · GA · 3 tickets · $82.24 ($27.41 each)`, with **Open on viagogo**:
+the event by its name and day, no #number, and the section by its short name (`General Admission` →
+`GA`, *Short sector names*). The Last sales lists show the section the same way, with the full name
+in the tooltip and no sector after it, and name an event `Max Amini · Sat 26 Sep`.
 
 **Kept in dollars.** Every last sale is saved in dollars. viagogo sometimes answers the scan in lek
 (most likely when the scan asks with a sell session it started by itself), so a price in lek or any

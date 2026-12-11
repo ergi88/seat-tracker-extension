@@ -1481,7 +1481,7 @@
     const qty = r.qtyMax
       ? r.qtyMin && r.qtyMin !== r.qtyMax ? `${r.qtyMin}–${r.qtyMax} together` : `${r.qtyMax} together`
       : "";
-    return [r.section, r.row ? `Row ${r.row}` : "", qty, ...(r.features || [])].filter(Boolean).join(" · ");
+    return [r.section ? ui.secText(r.section) : "", r.row ? `Row ${r.row}` : "", qty, ...(r.features || [])].filter(Boolean).join(" · ");
   }
 
   function placeText(p) {
@@ -3011,19 +3011,19 @@
     return box;
   }
 
-  /* one sale's row in the Last sales table */
+  /* one sale's row in the Last sales table: its section by its short name,
+   * no sector after it; its event by name and day (owner 2026-12-11) */
   function lastSaleRow(s) {
     const tr = ui.el("tr");
     const when = ui.el("td");
     when.append(ui.el("b", null, U.fmtClock(s.firstSeen)), ui.el("small", null, U.ago(s.firstSeen)));
     const sec = ui.el("td", "n");
-    sec.append(ui.el("b", null, s.section));
-    if (s.code && SK.lastSales.vgKeyOf(s.code) !== SK.lastSales.vgKeyOf(s.section)) sec.append(ui.el("small", null, `→ ${s.code}`));
+    sec.append(ui.secEl("b", null, s.section));
     if (s.row) sec.append(ui.el("small", null, `row ${s.row}`));
     tr.append(when, sec,
       ui.el("td", "n", String(s.tickets || "?")),
       ui.el("td", "n", SK.lastSales.priceText(s, P.formatMoney)));
-    tr.title = [`Saved ${U.fmtTime(s.firstSeen)}`, s.seenBy ? `read by ${s.seenBy}` : "", s.eventNum ? `[${s.eventNum}] ${s.eventTitle}` : "not matched to a tracked event"].filter(Boolean).join(" · ");
+    tr.title = [`Saved ${U.fmtTime(s.firstSeen)}`, s.seenBy ? `read by ${s.seenBy}` : "", s.eventTitle ? SK.lastSales.eventLine(s) : "not matched to a tracked event"].filter(Boolean).join(" · ");
     return tr;
   }
 

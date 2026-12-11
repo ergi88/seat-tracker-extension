@@ -504,9 +504,12 @@ where you ticked **Last sale**. Once per sale per person, whichever PC saved it 
 `handled_commands` as `once:lastsale:<sale>:<you>`).
 
 ```
-Just sold · E106
-[12] Albania vs Serbia · just sold · E106 · 3 tickets · $82.24 ($27.41 each)
+Just sold · GA
+Albania vs Serbia · Thu 25 Mar · just sold · GA · 3 tickets · $82.24 ($27.41 each)
 ```
+
+The event by its name and day (no #number), the section by its short name (viagogo's `General
+Admission` → `GA`, README *Short sector names*).
 
 Not running when every viagogo event the event links is left out of the last-sales scan (the box
 says so, with **Put it back**).

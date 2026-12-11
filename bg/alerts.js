@@ -177,7 +177,7 @@ const Alerts = (() => {
     for (const userId of to) {
       const res = await Notify.send('teamNote', {
         userId, eventKey: msg.eventKey || null,
-        title: `${from} says${msg.section ? ' · ' + msg.section : ''}`,
+        title: `${from} says${msg.section ? ' · ' + (SK.names.shortOf(msg.section) || msg.section) : ''}`,
         message,
         click: msg.click || (msg.eventKey && m.events[msg.eventKey] ? eventUrlOf(m.events[msg.eventKey]) : undefined)
       });
@@ -529,7 +529,8 @@ const Alerts = (() => {
       if (!won) continue;
       await Notify.send('lastSale', {
         userId, eventKey: ev.key,
-        title: `Just sold${sale.section ? ` · ${sale.section}` : ''}`,
+        /* the section by its short name (docs/plans/sector-short-names.md) */
+        title: `Just sold${sale.section ? ` · ${SK.names.shortOf(sale.section) || sale.section}` : ''}`,
         message: SK.features.lastSaleText(sale, ev),
         click: vgPageOf(ev, sale.vgEventId), clickLabel: 'Open on viagogo', noScan: true
       });
@@ -568,7 +569,7 @@ const Alerts = (() => {
       const n = (F.rowOf(m.features, userId, ev.key) || F.normalize({})).numbers;
       const moves = F.marketMoves(scan, prev, n);
       if (!moves.moved.length) continue;
-      const title = `Cheapest moved${mk === 'stubhub' ? ' on StubHub' : ''} · ${moves.moved.slice(0, 3).map(x => x.label).join(', ')}`;
+      const title = `Cheapest moved${mk === 'stubhub' ? ' on StubHub' : ''} · ${moves.moved.slice(0, 3).map(x => SK.names.shortOf(x.label) || x.label).join(', ')}`;
       await Notify.send('vgPrice', { userId, eventKey: ev.key, title, message: F.priceText(ev, moves), click, clickLabel, noScan: true });
       sent += 1;
     }

@@ -28,6 +28,21 @@
     return n;
   }
 
+  /* A platform's section name as it is shown everywhere (owner 2026-12-11,
+   * docs/plans/sector-short-names.md S7): its short name ("General
+   * Admission" -> GA, "Section 104" -> 104), the name itself as the tooltip.
+   * secText: the short name alone, for a line of text; secEl: an element
+   * with it, its title the full name (and `title`, when given, after it). */
+  const secShown = name => (SK.names && SK.names.display ? SK.names.display(name) : { text: String(name == null ? '' : name), title: '' });
+  const secText = name => secShown(name).text || String(name == null ? '' : name);
+  function secEl(tag, cls, name, title) {
+    const d = secShown(name);
+    const n = el(tag, cls, d.text || String(name == null ? '' : name));
+    const t = [d.title, title].filter(Boolean).join(' · ');
+    if (t) n.title = t;
+    return n;
+  }
+
   /* false once the extension was reloaded, updated or removed: a script still
    * running in an open tab is then an orphan, and every chrome.* call throws */
   function alive() {
@@ -418,7 +433,7 @@
       if (t.tickets) one.append(el('span', 'm', `${t.tickets}`));
       /* the team's StubHub listings are in the team's prices too (docs/plans/stubhub.md F8) */
       if (t.market === 'stubhub') one.append(el('span', 'm sh', 'SH'));
-      one.title = `${t.owner} lists ${t.section || 'this section'}${t.row ? ` row ${t.row}` : ''} at ${P.formatMoney(t.price, t.currency)}`
+      one.title = `${t.owner} lists ${t.section ? secText(t.section) : 'this section'}${t.row ? ` row ${t.row}` : ''} at ${P.formatMoney(t.price, t.currency)}`
         + `${t.tickets ? ` · ${t.tickets} tickets` : ''} · read ${U.ago(t.seenAt)}${t.stale ? ' — old, check with them' : ''}`;
       line.append(one);
     }
@@ -847,7 +862,8 @@
       m.title = 'A StubHub listing, typed in the app: change it there (and on StubHub)';
       top.append(m);
     }
-    const sec = el('span', 'sec', l.code || l.section || '?');
+    /* its sector's code; with none, the section by its short name (code falls back to it) */
+    const sec = el('span', 'sec', l.code && l.code !== l.section ? l.code : l.section ? secText(l.section) : l.code || '?');
     sec.title = l.section ? `${sh ? 'StubHub' : 'viagogo'} section ${l.section}` : '';
     top.append(sec);
     /* it holds tickets shared with teammates (they may list them too) */
@@ -2287,7 +2303,7 @@
   SK.ui = {
     alive, requestMatches, searchInput, matchSectors, connectionNote, retrySync, recentError, profitChip, moneyBox, calculator, priceCalculator, teamLine, messageBox,
     updateRequiredOf, updateRequiredCard, updateNowButton,
-    el, send, applyTheme, typingIn, statusClass, eventOf, siteOf, sectorIn,
+    el, secText, secEl, send, applyTheme, typingIn, statusClass, eventOf, siteOf, sectorIn,
     button, dot, labelled, checkbox, numberInput, textInput, segmented, busy,
     helpButton, openHelp, priceChips, fieldBox, sectorPicker, requestCard, requestList, addForm, sectorCard, sectorLabel, sectorHintText,
     listingCard, listingGroups, forgetListingsButton, listingTotals, listingStateHint, trackToggle, sortRequests, sortListings,

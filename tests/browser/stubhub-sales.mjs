@@ -49,7 +49,7 @@ const BUYER = /never\.example|Nevername|Keptout|\+44 7000|Private Road|buyer|att
     const list = await until(async () => { const r = await rows(t); return r.length >= 45 ? r : null; }, 6000) || await rows(t);
     const byId = Object.fromEntries(list);
     expect(list.length === 45, 'every StubHub sale', list.length);
-    expect(/^Order 288700001 Section 101 · row 10 · 2 tkt · .*160.* · Complete · sold 2026-11-30 · read on StubHub/.test(byId['sh:288700001'] || ''),
+    expect(/^Order 288700001 101 · row 10 · 2 tkt · .*160.* · Complete · sold 2026-11-30 · read on StubHub/.test(byId['sh:288700001'] || ''),
       'the one typed with Sold on StubHub… is now the read one, with StubHub\'s payout', byId['sh:288700001']);
     const body = await all(t);
     expect(/StubHub sales · 45/.test(body) && /Backstreet Boys Las Vegas/.test(body) && /Albania vs Serbia/.test(body), 'counted, grouped by event');

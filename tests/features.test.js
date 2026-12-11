@@ -17,6 +17,8 @@ require('../core/profit.js');
 require('../core/sales.js');
 require('../core/stages.js');
 require('../core/market.js');
+require('../core/names.js');
+require('../core/lastsales.js');
 require('../sites/ebileta.js');
 require('../sites/efinity.js');
 require('../sites/posttick.js');
@@ -164,7 +166,10 @@ test('texts: the summary line, the Features line and the pushes', () => {
   assert.equal(F.whoLine(all, e, names, B), 'Features: Watch seats — you, Aldo · Last sale — Aldo');
   assert.equal(F.whoLine(mapOf(row(A, e.key, { seats: true, lastSale: true })), e, names, A), 'Features: Watch seats, Last sale', 'only your own');
   assert.equal(F.whoLine({}, e, names, A), '');
-  assert.equal(F.lastSaleText({ section: 'E106', tickets: 3, price: 82.24, currency: 'USD' }, e), '[12] Albania vs Serbia · just sold · E106 · 3 tickets · $82.24 ($27.41 each)');
+  /* the event by its name and day, no #number; the section by its short name (owner 2026-12-11) */
+  assert.equal(F.lastSaleText({ section: 'E106', tickets: 3, price: 82.24, currency: 'USD' }, e, NOW), 'Albania vs Serbia · Thu 25 Mar · just sold · E106 · 3 tickets · $82.24 ($27.41 each)');
+  assert.equal(F.lastSaleText({ section: 'Floor General Admission', tickets: 1, price: 40, currency: 'USD' }, e, NOW), 'Albania vs Serbia · Thu 25 Mar · just sold · GA · 1 ticket · $40.00');
+  assert.equal(F.lastSaleText({ section: 'Section 104', tickets: 2, price: 50, currency: 'USD' }, e, Date.UTC(2026, 11, 11)), 'Albania vs Serbia · Thu 25 Mar 2027 · just sold · 104 · 2 tickets · $50.00 ($25.00 each)', 'another year says so');
   const moves = F.marketMoves(scanOf(), { signedIn: false, currency: 'USD' }, N);
   assert.match(F.salesText(e, moves), /^\[12\] Albania vs Serbia · ~7 tickets gone since .+ \(≈\$540(\.00)?\)$/);
   assert.equal(F.priceText(e, moves), '[12] Albania vs Serbia · cheapest moved: E106 $80.00 → $64.00 (−20%), W101 $40.00 → $46.00 (+15%)');
@@ -223,7 +228,7 @@ test('phase 5: StubHub moves: "removed", and Cheapest moved against any StubHub 
   assert.deepEqual([moves.market, moves.sold, moves.moved.map(x => x.pct)], ['stubhub', 6, [-25]]);
   assert.match(F.salesText(e, moves), /^\[12\] Albania vs Serbia · StubHub · 6 tickets removed since \S.*$/);
   assert.doesNotMatch(F.salesText(e, moves), /≈|~/, 'never an estimate of sales');
-  assert.equal(F.priceText(e, moves), '[12] Albania vs Serbia · StubHub · cheapest moved: Section 107 $200.00 → $150.00 (−25%)');
+  assert.equal(F.priceText(e, moves), '[12] Albania vs Serbia · StubHub · cheapest moved: 107 $200.00 → $150.00 (−25%)');
   assert.deepEqual(F.marketMoves(scan, { market: 'stubhub', currency: 'EUR' }, {}).moved, [], 'another currency');
   assert.deepEqual(F.marketMoves(scan, { market: 'viagogo', signedIn: true, userId: A, currency: 'USD' }, {}).moved, [], 'never against viagogo\'s');
   assert.equal(F.sameViewer({ signedIn: true, userId: A, currency: 'USD' }, { signedIn: false, currency: 'USD' }), false, 'viagogo: as before');

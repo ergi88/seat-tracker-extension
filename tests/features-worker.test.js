@@ -132,11 +132,13 @@ test('the daily summary: a line for each event where In my summary runs', async 
 test('a new last sale pushes whoever ticked Last sale, once per sale and person', async () => {
   const { m, row, log, Al } = rig();
   m.features = Object.fromEntries([row(A, 'ebileta:2153', { lastSale: true }), row(B, 'ebileta:2153', { lastSale: true }), row(C, 'ebileta:2153', { vgSales: true })]);
-  const sale = { id: '77', vgEventId: '161613653', eventKey: 'ebileta:2153', section: 'E106', tickets: 3, price: 82.24, currency: 'USD' };
+  /* the event by its name and day, no #number; the section by its short name (owner 2026-12-11) */
+  const sale = { id: '77', vgEventId: '161613653', eventKey: 'ebileta:2153', section: 'Section E106', tickets: 3, price: 82.24, currency: 'USD' };
   await Al.lastSale(sale);
-  eq(log.sent.map(x => [x.type, x.userId, x.message]), [
-    ['lastSale', A, '[53] Albania vs Serbia · just sold · E106 · 3 tickets · $82.24 ($27.41 each)'],
-    ['lastSale', B, '[53] Albania vs Serbia · just sold · E106 · 3 tickets · $82.24 ($27.41 each)']]);
+  const day = vm.runInContext('SK', worker()).lastSales.eventDay(`${SOON.getFullYear()}-${String(SOON.getMonth() + 1).padStart(2, '0')}-${String(SOON.getDate()).padStart(2, '0')}`);
+  eq(log.sent.map(x => [x.type, x.userId, x.title, x.message]), [
+    ['lastSale', A, 'Just sold · E106', `Albania vs Serbia · ${day} · just sold · E106 · 3 tickets · $82.24 ($27.41 each)`],
+    ['lastSale', B, 'Just sold · E106', `Albania vs Serbia · ${day} · just sold · E106 · 3 tickets · $82.24 ($27.41 each)`]]);
   await Al.lastSale(sale);
   assert.equal(log.sent.length, 2, 'another PC saving it too: its claim loses');
   m.team = { lastSaleEvents: { 161613653: { mode: 'off' } } };
@@ -202,10 +204,10 @@ test('phase 5: a stored StubHub scan pushes "removed" (same number) and Cheapest
     summary: { sections: { 10: { label: 'Section 107' } }, delta: { from: Date.now() - H, gone: { tickets: 4, value: 900 }, less: { tickets: 2, value: 400 }, sections: { 10: { min: [200, 240] } } } }
   };
   await Al.market('ebileta:2153', scan, { market: 'stubhub', signedIn: false, userId: B, currency: 'USD' });
-  eq(log.sent.map(x => [x.type, x.title]), [['vgSales', '6 tickets removed on StubHub'], ['vgPrice', 'Cheapest moved on StubHub · Section 107']],
+  eq(log.sent.map(x => [x.type, x.title]), [['vgSales', '6 tickets removed on StubHub'], ['vgPrice', 'Cheapest moved on StubHub · 107']],
     'signed in against signed out, another person: the same price on StubHub');
   assert.match(log.sent[0].message, /^\[53\] Albania vs Serbia · StubHub · 6 tickets removed since \S/);
-  assert.match(log.sent[1].message, /^\[53\] Albania vs Serbia · StubHub · cheapest moved: Section 107 \$200\.00 → \$240\.00 \(\+20%\)$/);
+  assert.match(log.sent[1].message, /^\[53\] Albania vs Serbia · StubHub · cheapest moved: 107 \$200\.00 → \$240\.00 \(\+20%\)$/);
   assert.equal(log.sent[0].click, SH_LINK.url, 'StubHub\'s page, from its link');
   log.sent.length = 0;
   await Al.market('ebileta:2153', scan, { market: 'stubhub', signedIn: true, userId: A, currency: 'EUR' });
