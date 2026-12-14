@@ -1,7 +1,16 @@
 #!/bin/sh
-# Build seat-tracker.zip, the package to upload to the Chrome Web Store.
+# Release Seat Tracker and build seat-tracker.zip, the package to upload to
+# the Chrome Web Store.
 #
-#   ./release.sh
+#   ./release.sh              release, then build the zip (on main only)
+#   ./release.sh --major      the same, raising the major number
+#   ./release.sh --zip-only   build the zip of the current version again
+#
+# The release (docs/plans/whats-new-and-notes.md §3.2, scripts/release-notes.mjs):
+# the notes in changes/ pick the next version (any feature: minor, only fixes:
+# patch), it goes into manifest.json, the version's entry goes on top of
+# core/changelog.js and the notes are deleted; then it commits "Release <v>"
+# and tags v<v>. Branches never change the version. Push main afterwards.
 #
 # The zip holds only what the extension runs, with manifest.json at its root
 # (the Store refuses a zip whose manifest is inside a folder): manifest.json,
@@ -10,7 +19,8 @@
 #
 # Before zipping it checks the package: every file the extension names
 # (manifest.json, the service worker's importScripts, the pages' scripts and
-# styles, chrome.runtime.getURL) is in it, the description fits the Store's
+# styles, chrome.runtime.getURL, the scripts the worker registers for
+# StubHub) is in it, the description fits the Store's
 # 132 characters, and no email address or secret key slipped in. It lists
 # any shipped file nothing names, so dead files don't ship unnoticed.
 #
@@ -18,8 +28,8 @@
 # comes with Windows 10 and later.
 #
 # Then: Chrome Web Store Developer Dashboard -> Seat Tracker -> Package ->
-# Upload new package -> seat-tracker.zip -> Submit for review. The Store
-# refuses a version it already has: raise "version" in manifest.json first.
+# Upload new package -> seat-tracker.zip -> Submit for review. Then require
+# the version in the popup's Updates section, as before.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -28,6 +38,35 @@ cd "$here"
 
 # what the extension runs; nothing else goes in the zip
 SHIP="manifest.json background.js bg core sites content ui popup help icons offscreen"
+
+zip_only=""
+major=""
+for a in "$@"; do
+  case "$a" in
+    --zip-only) zip_only=1 ;;
+    --major) major="--major" ;;
+    *) echo "Stopped: unknown option $a (use --zip-only or --major)." >&2; exit 1 ;;
+  esac
+done
+
+if [ -z "$zip_only" ]; then
+  branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "")
+  if [ "$branch" != "main" ]; then
+    echo "Stopped: releases are made on main (this is ${branch:-not a git checkout})." >&2
+    exit 1
+  fi
+  if [ -n "$(git status --porcelain -- . ':!changes')" ]; then
+    echo "Stopped: commit or stash the changes first:" >&2
+    git status --short -- . ':!changes' | sed 's/^/  /' >&2
+    exit 1
+  fi
+  node scripts/release-notes.mjs $major
+  version=$(node -p "require('./manifest.json').version")
+  git add -A manifest.json core/changelog.js changes
+  git commit -q -m "Release $version"
+  git tag "v$version"
+  echo "Released $version: committed and tagged v$version (push main and the tag when the Store has it)."
+fi
 
 version=$(node -p "require('./manifest.json').version")
 
@@ -97,6 +136,14 @@ for (const f of files) {
     for (const x of s.matchAll(/\b(?:path|url):\s*['"`]([\w\/.-]+\.(?:html|css|js|png))/g)) name(x[1], f);
   }
 }
+/* scripts the worker registers itself (chrome.scripting.registerContentScripts,
+   e.g. bg/stubhub.js's lists for the optional StubHub host) */
+for (const f of files) {
+  if (!f.endsWith('.js')) continue;
+  const s = text(f);
+  if (!/registerContentScripts\(/.test(s)) continue;
+  for (const x of s.matchAll(/['"`]((?:core|sites|content|ui)\/[\w\/.-]+\.(?:js|css))['"`]/g)) name(x[1], f);
+}
 
 for (const [f, from] of named) if (!files.includes(f)) problems.push(`${f} is named in ${from} but is not in the package`);
 
@@ -145,4 +192,4 @@ files=$(unzip -Z1 "$zipfile" | grep -cv '/$')
 size=$(du -h "$zipfile" | cut -f1 | tr -d ' ')
 echo "seat-tracker.zip: version $version, $files files, $size, manifest.json at its root."
 echo "Next: Chrome Web Store Developer Dashboard -> Seat Tracker -> Package -> Upload new package -> seat-tracker.zip -> Submit for review."
-echo "(The Store refuses a version it already has: raise \"version\" in manifest.json for every upload.)"
+echo "(The Store refuses a version it already has: every ./release.sh raises it from the notes; --zip-only rebuilds the same one.)"

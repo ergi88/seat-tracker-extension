@@ -18,8 +18,14 @@
  * number = its default. The database trigger check_event_features keeps the
  * same eight keys (tests/db/schema.test.mjs checks they match).
  *
+ * The Marketplace boxes (docs/plans/stubhub.md phase 5, I1): Scan reminder,
+ * Estimated sales and Cheapest moved need a viagogo or a StubHub link and work
+ * on each platform the event links; Last sale stays viagogo's (I4). Their
+ * keys keep their vg names: the database knows them so.
+ *
  * A box's state, for one person, the first that applies:
- *   cannot   the event lacks what the box needs (a ticket site, a viagogo link)
+ *   cannot   the event lacks what the box needs (a ticket site, a viagogo or
+ *            StubHub link; Last sale: a viagogo link)
  *   ended    the event is over (3 h after it starts; no time: when its day
  *            ends) or cancelled. Postponed is not ended
  *   paused   that person has the event archived
@@ -49,7 +55,7 @@
 
   const GROUPS = [
     { key: 'seats', label: 'Seats on the ticket site', needs: 'site' },
-    { key: 'viagogo', label: 'viagogo market', needs: 'viagogo' }
+    { key: 'viagogo', label: 'Marketplace', needs: 'market' }
   ];
 
   /* the eight boxes, in their order on the checklist */
@@ -62,16 +68,16 @@
       help: 'Pushes you when this event\'s scans keep failing, and when they work again.' },
     { key: 'inSummary', group: 'seats', label: 'In my summary', needs: 'site', waits: true, number: null,
       help: 'Puts one line for this event in your daily summary.' },
-    { key: 'vgStale', group: 'viagogo', label: 'Scan reminder', needs: 'viagogo', waits: false, number: null,
-      help: 'Lists each linked viagogo event with no stored scan in the last 3 hours under "Not scanned lately", and pushes you once when it turns stale.' },
+    { key: 'vgStale', group: 'viagogo', label: 'Scan reminder', needs: 'market', waits: false, number: null,
+      help: 'Lists each linked viagogo or StubHub event with no stored scan in the last 3 hours under "Not scanned lately", and pushes you once when it turns stale.' },
     { key: 'lastSale', group: 'viagogo', label: 'Last sale', needs: 'viagogo', waits: false, number: null,
-      help: 'Pushes you each last sale read for this event.' },
-    { key: 'vgSales', group: 'viagogo', label: 'Estimated sales', needs: 'viagogo', waits: false,
+      help: 'Pushes you each last sale read for this event (viagogo only).' },
+    { key: 'vgSales', group: 'viagogo', label: 'Estimated sales', needs: 'market', waits: false,
       number: Object.assign({ key: 'vgSalesMin', label: 'from', unit: 'tickets' }, NUMBERS.vgSalesMin),
-      help: 'Pushes you when a newly stored scan shows this many tickets or more gone since the stored scan before.' },
-    { key: 'vgPrice', group: 'viagogo', label: 'Cheapest moved', needs: 'viagogo', waits: false,
+      help: 'Pushes you when a newly stored scan shows this many tickets or more gone since the stored scan before: on viagogo an estimate of sales, on StubHub tickets removed (StubHub never says which sold).' },
+    { key: 'vgPrice', group: 'viagogo', label: 'Cheapest moved', needs: 'market', waits: false,
       number: Object.assign({ key: 'vgPricePct', label: 'from', unit: '%' }, NUMBERS.vgPricePct),
-      help: 'Pushes you when a newly stored scan shows a section\'s cheapest listing moved this much or more, down or up, against the same viewer\'s scan before.' }
+      help: 'Pushes you when a newly stored scan shows a section\'s cheapest listing moved this much or more, down or up, against the scan before: on viagogo the same viewer\'s, on StubHub any in the same currency (StubHub shows everyone the same price).' }
   ];
   const KEYS = FEATURES.map(f => f.key);
   const byKey = Object.fromEntries(FEATURES.map(f => [f.key, f]));
@@ -149,6 +155,22 @@
       .filter(l => l && l.market === 'viagogo' && /^\d{5,}$/.test(String(l.id || ''))).map(l => String(l.id)))];
   }
 
+  /* the StubHub events an event links */
+  function shIds(ev) {
+    if (SK.events && SK.events.shIdsOf) return SK.events.shIdsOf(ev);
+    return [...new Set(((ev && Array.isArray(ev.links)) ? ev.links : [])
+      .filter(l => l && l.market === 'stubhub' && /^\d{5,}$/.test(String(l.id || ''))).map(l => String(l.id)))];
+  }
+
+  /* every marketplace event an event links, viagogo's first: [{ market, id }] */
+  const marketIds = ev => vgIds(ev).map(id => ({ market: 'viagogo', id })).concat(shIds(ev).map(id => ({ market: 'stubhub', id })));
+
+  /* the key of a platform's event in a "latest stored scan" map: viagogo's
+   * number, StubHub's "sh-<number>" (the two may share a number) */
+  const latestKey = (market, id) => (market === 'stubhub' ? 'sh-' : '') + String(id || '');
+  const platformOf = market => (market === 'stubhub' ? 'StubHub' : 'viagogo');
+  const idText = (market, id) => (market === 'stubhub' ? String(id) : `E-${id}`);
+
   /* the viagogo events the team left out of the last-sales scan (team
    * setting lastSaleEvents: { <id>: { mode: 'off' } }) */
   function leftOutOf(team) {
@@ -186,6 +208,7 @@
   const NOTE = {
     noSite: 'needs a ticket site',
     noViagogo: 'needs a viagogo link',
+    noMarket: 'needs a viagogo or StubHub link',
     cancelled: 'not running: the event is cancelled',
     over: 'not running: the event is over',
     archived: 'paused: you archived this event',
@@ -207,6 +230,7 @@
     const ids = vgIds(ev);
     if (f.needs === 'site' && !ev.site) return st('cannot', NOTE.noSite, 'addSite');
     if (f.needs === 'viagogo' && !ids.length) return st('cannot', NOTE.noViagogo, 'addViagogo');
+    if (f.needs === 'market' && !marketIds(ev).length) return st('cannot', NOTE.noMarket, 'addViagogo');
     if (ev.status === 'cancelled') return st('ended', NOTE.cancelled);
     if (ended(ev, ctx.now)) return st('ended', NOTE.over);
     if (ctx.archived) return st('paused', NOTE.archived);
@@ -320,33 +344,38 @@
     return { events: n, perHour, text };
   }
 
-  /* The linked viagogo events whose newest stored scan is STALE_MS old or
-   * more, or that have none. latest: { <vg id>: { at, by } }
-   * -> [{ vgEventId, at, by }] (at 0: never stored) */
+  /* The linked viagogo and StubHub events whose newest stored scan is
+   * STALE_MS old or more, or that have none (docs/plans/stubhub.md I3).
+   * latest: { <latestKey>: { at, by } }
+   * -> [{ market, vgEventId, at, by }] (at 0: never stored) */
   function staleOf(ev, latest, now) {
     const t = now === undefined ? Date.now() : now;
     const out = [];
-    for (const id of vgIds(ev)) {
-      const x = (latest || {})[id];
+    for (const { market, id } of marketIds(ev)) {
+      const x = (latest || {})[latestKey(market, id)];
       const at = x ? Number(x.at) || 0 : 0;
-      if (!at || t - at >= STALE_MS) out.push({ vgEventId: id, at, by: (x && x.by) || '' });
+      if (!at || t - at >= STALE_MS) out.push({ market, vgEventId: id, at, by: (x && x.by) || '' });
     }
     return out;
   }
 
   /* the same viewer (decision 12.1): signed out against signed out in the
-   * same currency, or signed in by the same person in the same currency */
+   * same currency, or signed in by the same person in the same currency.
+   * StubHub shows everyone the same price: any two of its scans in the same
+   * currency (phase 5). */
   function sameViewer(a, b) {
     if (!a || !b) return false;
-    if (!!a.signedIn !== !!b.signedIn) return false;
     if (String(a.currency || '') !== String(b.currency || '')) return false;
+    if (a.market === 'stubhub' || b.market === 'stubhub') return a.market === b.market;
+    if (!!a.signedIn !== !!b.signedIn) return false;
     return !a.signedIn || (!!a.userId && a.userId === b.userId);
   }
 
   /* What a newly stored scan says, for the two market pushes.
    * scan: { signedIn, userId, currency, summary } (summary.delta from the
    * stored scan before it); prev: { signedIn, userId, currency } of that one.
-   * -> { sold, value, from, currency, moved: [{ k, label, from, to, pct }] }
+   * scan.market / prev.market: viagogo when missing.
+   * -> { market, sold, value, from, currency, moved: [{ k, label, from, to, pct }] }
    * sold: tickets on listings that went + tickets fewer on listings that
    * stayed. moved: sections with listings in both whose cheapest moved
    * numbers.vgPricePct % or more, only against the same viewer. */
@@ -354,12 +383,14 @@
     const sum = scan && scan.summary;
     const d = sum && sum.delta;
     const currency = (scan && scan.currency) || '';
-    if (!d) return { sold: 0, value: 0, from: 0, currency, moved: [] };
+    const market = scan && scan.market === 'stubhub' ? 'stubhub' : 'viagogo';
+    if (!d) return { market, sold: 0, value: 0, from: 0, currency, moved: [] };
     const gone = d.gone || {}, less = d.less || {};
     const sold = (Number(gone.tickets) || 0) + (Number(less.tickets) || 0);
     const value = r2((Number(gone.value) || 0) + (Number(less.value) || 0));
     const moved = [];
-    if (sameViewer(scan, prev)) {
+    const viewer = x => x && Object.assign({}, x, { market: x.market === 'stubhub' ? 'stubhub' : 'viagogo' });
+    if (sameViewer(viewer(scan), viewer(prev))) {
       const pct = cleanNumber('vgPricePct', numbers && numbers.vgPricePct) / 100;
       for (const [k, x] of Object.entries(d.sections || {})) {
         if (!x || !Array.isArray(x.min)) continue;
@@ -371,11 +402,13 @@
       }
       moved.sort((x, y) => Math.abs(y.pct) - Math.abs(x.pct) || x.label.localeCompare(y.label, 'en', { numeric: true }));
     }
-    return { sold, value, from: Number(d.from) || 0, currency, moved };
+    return { market, sold, value, from: Number(d.from) || 0, currency, moved };
   }
 
   /* ---------------- texts --------------------------------------------- */
 
+  /* a platform's section by its short name (docs/plans/sector-short-names.md) */
+  const shortSec = s => (s ? (SK.names && SK.names.shortOf ? SK.names.shortOf(s) : '') || String(s) : '');
   const nameOfEv = ev => (ev ? ((SK.util && SK.util.eventInfo ? SK.util.eventInfo(ev).name : '') || ev.title || ev.key) : '?');
   const tagOf = ev => (ev ? `${ev.num ? `[${ev.num}] ` : ''}${nameOfEv(ev)}` : '?');
   const money = (n, cur) => (SK.profit && SK.profit.formatMoney ? SK.profit.formatMoney(n, cur || 'USD') : `${n} ${cur || ''}`.trim());
@@ -419,52 +452,85 @@
     return `Features: ${per.map(x => `${x.f.label} — ${sorted(x.who).join(', ')}`).join(' · ')}`;
   }
 
-  /* "[12] Albania vs Serbia · just sold · E106 · 3 tickets · $82.24 ($27.41 each)" */
-  function lastSaleText(sale, ev) {
+  /* "Albania vs Serbia · Sat 26 Sep · just sold · GA · 3 tickets · $82.24
+   * ($27.41 each)": the event by its name and day, with no #number, and the
+   * section by its short name (owner 2026-12-11; docs/plans/sector-short-names.md) */
+  function lastSaleText(sale, ev, now) {
     const total = Number(sale && sale.price);
     const n = Number(sale && sale.tickets) || 0;
     const cur = (sale && sale.currency) || 'USD';
-    const parts = [tagOf(ev), 'just sold'];
-    if (sale && sale.section) parts.push(sale.section);
+    const info = ev && SK.util && SK.util.eventInfo ? SK.util.eventInfo(ev) : {};
+    const day = info.date && SK.lastSales && SK.lastSales.eventDay ? SK.lastSales.eventDay(info.date, now) : '';
+    const parts = [nameOfEv(ev)].concat(day ? [day] : [], ['just sold']);
+    if (sale && sale.section) parts.push(shortSec(sale.section));
     if (n > 0) parts.push(`${n} ${n === 1 ? 'ticket' : 'tickets'}`);
     if (total > 0) parts.push(n > 1 ? `${money(total, cur)} (${money(r2(total / n), cur)} each)` : money(total, cur));
     return parts.join(' · ');
   }
 
-  /* "[12] Albania vs Serbia · ~7 tickets gone since 14:05 (≈$540)" */
+  /* "[12] Albania vs Serbia · ~7 tickets gone since 14:05 (≈$540)"; on
+   * StubHub (I2): "[12] Albania vs Serbia · StubHub · 6 tickets removed since 14:05" */
   function salesText(ev, moves, fromAt) {
     const since = fromAt || (moves && moves.from);
+    const word = n => `${n} ${n === 1 ? 'ticket' : 'tickets'}`;
+    if (moves && moves.market === 'stubhub') return `${tagOf(ev)} · StubHub · ${word(moves.sold)} removed${since ? ` since ${at(since)}` : ''}`;
     const value = moves && moves.value > 0 ? ` (≈${money(Math.round(moves.value), moves.currency)})` : '';
-    return `${tagOf(ev)} · ~${moves.sold} ${moves.sold === 1 ? 'ticket' : 'tickets'} gone${since ? ` since ${at(since)}` : ''}${value}`;
+    return `${tagOf(ev)} · ~${word(moves.sold)} gone${since ? ` since ${at(since)}` : ''}${value}`;
   }
 
-  /* "[12] Albania vs Serbia · cheapest moved: E106 $80 → $64 (−20%), W101 $40 → $46 (+15%)" */
+  /* "[12] Albania vs Serbia · cheapest moved: E106 $80 → $64 (−20%), W101 $40 → $46 (+15%)";
+   * on StubHub "[12] Albania vs Serbia · StubHub · cheapest moved: …" */
   function priceText(ev, moves) {
     const cur = moves && moves.currency;
-    const one = x => `${x.label} ${money(x.from, cur)} → ${money(x.to, cur)} (${x.pct < 0 ? '−' : '+'}${Math.abs(x.pct)}%)`;
+    const one = x => `${shortSec(x.label)} ${money(x.from, cur)} → ${money(x.to, cur)} (${x.pct < 0 ? '−' : '+'}${Math.abs(x.pct)}%)`;
     const list = moves.moved.slice(0, 6).map(one).join(', ') + (moves.moved.length > 6 ? ` +${moves.moved.length - 6} more` : '');
-    return `${tagOf(ev)} · cheapest moved: ${list}`;
+    return `${tagOf(ev)}${moves.market === 'stubhub' ? ' · StubHub' : ''} · cheapest moved: ${list}`;
   }
 
-  /* the push: "[12] Albania vs Serbia · viagogo not scanned for 3 h · open it to scan" */
-  function staleText(ev, vgEventId, last, now) {
-    const where = vgIds(ev).length > 1 ? `viagogo E-${vgEventId}` : 'viagogo';
+  /* the platform's event, named only when the event links more than one of
+   * that platform: "viagogo", "viagogo E-123456", "StubHub", "StubHub 107524102" */
+  const whereOf = (ev, market, id) => {
+    const many = (market === 'stubhub' ? shIds(ev) : vgIds(ev)).length > 1;
+    return many ? `${platformOf(market)} ${idText(market, id)}` : platformOf(market);
+  };
+
+  /* the push: "[12] Albania vs Serbia · viagogo not scanned for 3 h · open it to scan"
+   * (market: 'stubhub' for a StubHub event; viagogo when missing) */
+  function staleText(ev, vgEventId, last, now, market) {
     const how = last ? `not scanned for ${hoursSince(last, now)} h` : 'never scanned';
-    return `${tagOf(ev)} · ${where} ${how} · open it to scan`;
+    return `${tagOf(ev)} · ${whereOf(ev, market, vgEventId)} ${how} · open it to scan`;
   }
 
   /* a row of "Not scanned lately": "[12] Albania vs Serbia · viagogo E-123456 ·
-   * last stored 5 h ago by Ana's PC" */
+   * last stored 5 h ago by Ana's PC" ("StubHub 107524102" for StubHub's) */
   function staleRowText(ev, row, now) {
     const when = row.at ? `last stored ${hoursSince(row.at, now)} h ago${row.by ? ` by ${row.by}` : ''}` : 'never stored';
-    return `${tagOf(ev)} · viagogo E-${row.vgEventId} · ${when}`;
+    return `${tagOf(ev)} · ${platformOf(row.market)} ${idText(row.market, row.vgEventId)} · ${when}`;
+  }
+
+  /* The daily summary's and the phone's "events" line about the event's
+   * marketplaces (I5): "market: viagogo scanned 2 h ago · StubHub not stored".
+   * '' when it links neither. latest: { <latestKey>: { at } } */
+  function marketLine(ev, latest, now) {
+    const list = marketIds(ev);
+    if (!list.length) return '';
+    const t = now === undefined ? Date.now() : now;
+    const ago = ts => {
+      const mins = Math.max(0, Math.round((t - ts) / 60000));
+      return mins < 60 ? `${mins} min ago` : mins < 48 * 60 ? `${Math.round(mins / 60)} h ago` : `${Math.round(mins / 1440)} d ago`;
+    };
+    return 'market: ' + list.map(({ market, id }) => {
+      const x = (latest || {})[latestKey(market, id)];
+      const ts = x ? Number(x.at) || 0 : 0;
+      return `${whereOf(ev, market, id)} ${ts ? `scanned ${ago(ts)}` : 'not stored'}`;
+    }).join(' · ');
   }
 
   SK.features = {
     FEATURES, GROUPS, KEYS, NUMBERS, STALE_MS, NOTE, featureOf, cleanNumber, numberError, normalize, toRow, rowKey,
-    rowsOf, rowOf, anyTicked, vgIds, leftOutOf, ended, sweepMinutes, stateOf, watchers, isScanned, running, sweptKeys,
+    rowsOf, rowOf, anyTicked, vgIds, shIds, marketIds, latestKey, platformOf, leftOutOf, ended, sweepMinutes, stateOf, watchers, isScanned, running, sweptKeys,
     viewOf, loadOf, staleOf, sameViewer, marketMoves, tagOf, summaryLine, whoLine, lastSaleText, salesText, priceText,
-    staleText, staleRowText
+    staleText, staleRowText, marketLine
   };
 
   if (typeof module === 'object' && module.exports) module.exports = SK;

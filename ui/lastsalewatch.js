@@ -22,7 +22,8 @@
   const asked = {};
 
   const money = (n, cur) => (SK.profit ? SK.profit.formatMoney(n, cur) : `${n} ${cur}`);
-  const saleText = s => (s ? `${s.section} · ${U.plural(s.tickets, 'ticket')} · ${L.priceText(s, money)}` : '');
+  /* the section by its short name (docs/plans/sector-short-names.md) */
+  const saleText = s => (s ? `${SK.ui.secText(s.section)} · ${U.plural(s.tickets, 'ticket')} · ${L.priceText(s, money)}` : '');
   const at = ts => `${U.fmtAt(ts)} (${U.ago(ts)})`;
   const next = ts => `${U.fmtAt(ts)} (${U.until(ts)})`;
 

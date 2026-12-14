@@ -144,9 +144,9 @@ notification, their mute and their quiet hours all apply.
 | **New event on a site** | the new-event check finds an unseen event | on | on | 4 | the event | — |
 | **A sector with no seats now has some** | a sweep finds a sector that was empty and is on sale, and nobody has a request in it; to whoever ticked Sectors on sale | on | on | 5 (max) | the event | — |
 | **Last sale on viagogo** | a new last sale is saved for an event you ticked Last sale on | on | on | 3 | the viagogo event | Open on viagogo |
-| **Estimated sales** | a newly stored scan shows your number of tickets or more gone since the scan before | on | on | 4 | the viagogo event | Open on viagogo |
-| **Cheapest moved** | a newly stored scan shows a section's cheapest moved your percent or more, against the same viewer's scan before | on | on | 3 | the viagogo event | Open on viagogo |
-| **Not scanned lately** | a viagogo event you set a Scan reminder on has no stored scan in 3 hours: once per stale stretch | on | on | 2 | the viagogo event | Open on viagogo |
+| **Estimated sales / Removed** | a newly stored viagogo or StubHub scan shows your number of tickets or more gone since the scan before | on | on | 4 | the viagogo or StubHub event | Open on viagogo / StubHub |
+| **Cheapest moved** | a newly stored scan shows a section's cheapest moved your percent or more, against the scan before (viagogo: the same viewer's) | on | on | 3 | the viagogo or StubHub event | Open on viagogo / StubHub |
+| **Not scanned lately** | a viagogo or StubHub event you set a Scan reminder on has no stored scan in 3 hours: once per stale stretch | on | on | 2 | the viagogo or StubHub event | Open on viagogo / StubHub |
 | **Message from a teammate** | a teammate typed one and pressed send | on | on | 4 | the event, when the message is about one | — |
 | **No tickets yet** | a ticket you bought still has no PDF (or a mobile transfer is not received) 7 days, and again 2 days, before its event | on | on | 4 | — | — |
 | **Reservation not confirmed** | a reservation you marked is still not confirmed 48 hours later | on | on | 4 | the listing | Viagogo listing (phone) |
@@ -504,57 +504,79 @@ where you ticked **Last sale**. Once per sale per person, whichever PC saved it 
 `handled_commands` as `once:lastsale:<sale>:<you>`).
 
 ```
-Just sold · E106
-[12] Albania vs Serbia · just sold · E106 · 3 tickets · $82.24 ($27.41 each)
+Just sold · GA
+Albania vs Serbia · Thu 25 Mar · just sold · GA · 3 tickets · $82.24 ($27.41 each)
 ```
+
+The event by its name and day (no #number), the section by its short name (viagogo's `General
+Admission` → `GA`, README *Short sector names*).
 
 Not running when every viagogo event the event links is left out of the last-sales scan (the box
 says so, with **Put it back**).
 
-### Estimated sales
+### Estimated sales / Removed
 
-**When:** a PC stores a new scan of the event's viagogo page (Save scan, or scanning and storing by
-itself) and, against the stored scan before it, about **your number** of tickets or more are gone
-(**from 4 tickets** by default, 1–999). Gone is listings that went or got smaller: an estimate, not
-sales viagogo confirmed.
+**When:** a PC stores a new scan of the event's viagogo or StubHub page (a scheduled scan, or one
+pressed by hand) and, against the stored scan before it, about **your number** of tickets or more
+are gone (**from 4 tickets** by default, 1–999). Gone is listings that went or got smaller: an
+estimate, not sales viagogo confirmed. When either scan read some sectors only, only the sections both
+read count. On StubHub it says **removed**: StubHub never says which sold.
 
 ```
 ~7 tickets gone on viagogo
 [12] Albania vs Serbia · ~7 tickets gone since 14:05 (≈$540)
 ```
 
+```
+6 tickets removed on StubHub
+[12] Albania vs Serbia · StubHub · 6 tickets removed since 14:05
+```
+
 ### Cheapest moved
 
 **When:** a newly stored scan shows a section's cheapest listing **your percent** or more cheaper or
-dearer (**from 10 %** by default, 1–100) than in the stored scan before it, **by the same viewer**
-(signed in or not, and the same person): two viewers see different prices.
+dearer (**from 10 %** by default, 1–100) than in the stored scan before it. On viagogo only **by the
+same viewer** (signed in or not, and the same person): two viewers see different prices. On StubHub
+any scan before it in the same currency: StubHub shows everyone the same price.
 
 ```
 Cheapest moved · E106, W101
 [12] Albania vs Serbia · cheapest moved: E106 $80 → $64 (−20%), W101 $40 → $46 (+15%)
 ```
 
+```
+Cheapest moved on StubHub · Section 107
+[12] Albania vs Serbia · StubHub · cheapest moved: Section 107 $200 → $240 (+20%)
+```
+
 The PC that stored the scan sends both, once.
 
 ### Not scanned lately
 
-**When:** an event where you set a **Scan reminder** links a viagogo event with no stored scan in 3
-hours (or none at all). Once per stale stretch per person (`once:stale:<you>:<viagogo id>:<newest
-stored>`): a new stored scan starts a new stretch. Every PC checks every 10 minutes; the popup's
+**When:** an event where you set a **Scan reminder** links a viagogo or StubHub event with no stored
+scan in 3 hours (or none at all). Once per stale stretch per person (`once:stale:<you>:<viagogo id, or
+sh-<StubHub id>>:<newest stored>`): a new stored scan starts a new stretch. Every PC checks every 10 minutes; the popup's
 **Not scanned lately** box and the app's Now list the same rows until someone stores one.
 
 ```
 Not scanned lately
 [12] Albania vs Serbia · viagogo not scanned for 3 h · open it to scan
+[12] Albania vs Serbia · StubHub never scanned · open it to scan
 ```
 
-Opening it on a PC whose drawer scans by itself stores a scan if nobody stored one in the hour.
+Stored scans come from the team's [scheduled listing scans](README.md#scheduled-listing-scans) and
+from scans by hand, so this means the schedule has not stored one lately: the page was never scanned
+by hand (the schedule only takes pages someone scanned once), its listing scans are Off or 3 hours
+apart or more, a bot check paused the PCs, or no PC takes part. Opening it and pressing **Scan** in
+the drawer stores one (and, the first time, puts the page on the schedule).
 
 ### Summary
 
 Every open request, grouped by event. With **Once a day**, the events where you ticked **In my
 summary** get a line too: `[12] Albania vs Serbia · 4 sectors on sale · 1,240 free · scanned 09:12`
-(under the event's name when it also has requests of yours).
+(under the event's name when it also has requests of yours). An event that links viagogo or StubHub
+gets one more line, when the team last stored a scan of each:
+`market: viagogo scanned 2 h ago · StubHub not stored`.
 
 | Summary setting | When |
 |---|---|

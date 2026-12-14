@@ -22,6 +22,7 @@
   let showArchived = false;
   let mainView = local.get('sk.mainView', 'listings');   // listings | events, this PC
   let statusFilter = local.get('sk.listingStatus', 'all');   // all | active | pending | deactivated | sold | other
+  let platFilter = local.get('sk.listingPlat', 'all');      // all | viagogo | stubhub (docs/plans/stubhub.md phase 3)
   let search = '';            // the header search: sector or listing ID
   let menuFor = null;
   let addTab = local.get('sk.addTab', 'request');   // request | event: the Add box's tab, this PC
@@ -100,6 +101,60 @@
     }
     if (!force && ui.typingIn(document)) { dirty = true; return; }
     render();
+    if (ctx.state.auth.signedIn) loadListScan();
+    loadWhatsNew();
+  }
+
+  /* WHAT'S NEW (docs/plans/whats-new-and-notes.md §5): the worker's list (the
+   * team's and this copy's); offline, this copy's own changelog */
+  let whatsNew = null;
+  async function loadWhatsNew() {
+    try {
+      whatsNew = await ui.send('whatsNew');
+    } catch (e) {
+      whatsNew = { list: SK.whatsnew.listOf({ bundled: [SK.changelog] }), installed: SK.update.installed(), seen: null };
+    }
+    renderWhatsNewLine();
+    if (ctx.state && ctx.state.auth.signedIn) renderUpdate();
+  }
+
+  function seenWhatsNew() {
+    if (whatsNew) whatsNew.seen = whatsNew.installed;
+    renderWhatsNewLine();
+    return ui.send('seenWhatsNew').catch(() => {});
+  }
+
+  /* "Updated to 7.18.0 · What's new": once, after an update (never on a first install) */
+  function renderWhatsNewLine() {
+    const bar = $('whatsNewLine');
+    bar.textContent = '';
+    bar.hidden = !(whatsNew && SK.whatsnew.unseen(whatsNew.seen, whatsNew.installed));
+    if (bar.hidden) return;
+    bar.append(ui.el('span', 'txt', `Updated to ${whatsNew.installed}`), ui.el('span', 'spacer'),
+      ui.button("What's new", 'mini primary', () => { seenWhatsNew(); ui.send('openPage', { path: 'help/help.html#whats-new' }).catch(() => {}); }, 'What changed in this version and the ones before'),
+      ui.button('×', 'mini', () => { seenWhatsNew(); }, "Don't show again"));
+  }
+
+  /* the extension's newest version, in Updates: each change with where and who, and the bugs fixed in it */
+  function whatsNewCard() {
+    const e = whatsNew && (whatsNew.list || []).find(x => x.product === 'extension');
+    if (!e) return null;
+    const W = SK.whatsnew;
+    const card = ui.el('div', 'ls-card wn-card');
+    card.append(ui.el('p', 'ls-line wn-head', `What's new · ${W.heading(e)}`));
+    for (const it of e.items || []) {
+      const p = ui.el('p', 'ls-line');
+      p.append(ui.el('span', 'pill wn-where', W.whereLabel(it.where)), document.createTextNode(it.text + (it.by ? ` · by ${it.by}` : '')));
+      card.append(p);
+    }
+    if ((e.fixed || []).length) {
+      card.append(ui.el('p', 'ls-line wn-fixed', 'Fixed from Notes: ' + e.fixed.map(n => n.text + (n.by ? ` (${n.by})` : '')).join(' · ')));
+    }
+    const all = ui.el('a', 'wn-all', 'All changes');
+    all.href = chrome.runtime.getURL('help/help.html#whats-new');
+    all.addEventListener('click', ev => { ev.preventDefault(); ui.send('openPage', { path: 'help/help.html#whats-new' }).catch(() => {}); });
+    card.append(all);
+    return card;
   }
 
   function render() {
@@ -122,6 +177,7 @@
     renderMain();
     renderAdd();
     renderLastSales();
+    renderListScan();
     renderTeam();
     renderUpdate();
     renderSettings();
@@ -297,11 +353,17 @@
     const openListingsPage = () => ctx.openUrl(sweepHref);
     const revalidate = () => ctx.openUrl(sweepHref + '#sk-scan');
 
+    /* StubHub turned on on this PC (docs/plans/stubhub.md phase 4): its My
+     * listings page reads your StubHub listings by itself when it opens */
+    const shOn = !!(st.stubhub && st.stubhub.on);
+    const scanStubhub = () => ctx.openUrl('https://www.stubhub.ie/my/listings');
+
     const head = ui.el('div', 'list-head');
     head.append(ui.el('span', 'list-title', 'My listings'), ui.el('span', 'spacer'));
     if (st.listings.length) {
-      head.append(ui.button('Scan listings', 'mini primary', revalidate,
+      head.append(ui.button(shOn ? 'Scan viagogo' : 'Scan listings', 'mini primary', revalidate,
         'Opens your viagogo listings page and reads every listing you have there — every status, from viagogo\'s own list, no page turning'));
+      if (shOn) head.append(ui.button('Scan StubHub', 'mini', scanStubhub, 'Opens your StubHub My listings page, which reads every StubHub listing of yours from StubHub\'s own list'));
     }
     head.append(ui.helpButton('requests', document.body));
     box.append(head);
@@ -310,6 +372,7 @@
       box.append(ui.el('p', 'empty', 'No listings read yet.'));
       box.append(ui.el('p', 'note', 'Seat Tracker never contacts viagogo on its own. Open your listings page and every card is read as it scrolls into view.'));
       box.append(ui.button('Read my viagogo listings ↗', 'primary', openListingsPage));
+      if (shOn) box.append(ui.button('Read my StubHub listings ↗', '', scanStubhub));
       return;
     }
 
@@ -342,9 +405,24 @@
     }
     box.append(chips);
 
+    /* the platform (docs/plans/stubhub.md phase 3, F3): shown once a StubHub listing is there */
+    const shCount = st.listings.filter(l => l.market === 'stubhub').length;
+    if (!shCount && platFilter !== 'all') platFilter = 'all';
+    if (shCount) {
+      const plats = ui.el('div', 'chips filter-chips plat-chips');
+      for (const [key, label, n] of [['all', 'All', st.listings.length], ['viagogo', 'viagogo', st.listings.length - shCount], ['stubhub', 'StubHub', shCount]]) {
+        const b = ui.button(`${label} ${n}`, 'chip-btn' + (platFilter === key ? ' on' : ''),
+          () => { platFilter = key; local.set('sk.listingPlat', platFilter); renderListings(); });
+        b.title = key === 'all' ? 'viagogo and StubHub listings' : `Only your ${label} listings`;
+        plats.append(b);
+      }
+      box.append(plats);
+    }
+
     const q = search.trim().toLowerCase();
     const matches = l =>
-      (statusFilter === 'all' || (l.statusKind || 'other') === statusFilter)
+      (platFilter === 'all' || (l.market === 'stubhub' ? 'stubhub' : 'viagogo') === platFilter)
+      && (statusFilter === 'all' || (l.statusKind || 'other') === statusFilter)
       && (!q || [l.id, l.code, l.section, l.eventTitle, l.title].some(v => String(v || '').toLowerCase().includes(q)));
 
     let shown = 0;
@@ -400,7 +478,7 @@
       box.append(ul);
     }
     if (!shown) {
-      const why = [q ? `nothing matches "${search.trim()}"` : '', statusFilter === 'all' ? '' : `none are ${statusFilter}`].filter(Boolean);
+      const why = [q ? `nothing matches "${search.trim()}"` : '', statusFilter === 'all' ? '' : `none are ${statusFilter}`, platFilter === 'all' ? '' : `none are on ${platFilter === 'stubhub' ? 'StubHub' : 'viagogo'}`].filter(Boolean);
       box.append(ui.el('p', 'empty', why.length
         ? `Of your ${st.listings.length} listings, ${why.join(' and ')}.`
         : `None of your ${st.listings.length} listings could be grouped — turn Seat Tracker off and on at chrome://extensions (or restart Chrome), then reopen this.`));
@@ -536,6 +614,8 @@
     auto.title = ev.autoMin !== null ? 'This event has its own auto-check (shared with the team) — click to change' : 'Follows the team default — click to give this event its own';
     auto.addEventListener('click', () => { menuFor = ev.key; render(); });
     sub.append(auto);
+    const lsl = lsLine(ev);
+    if (lsl) sub.append(' · ', lsl);
     main.append(sub);
     const fl = ui.featuresLine(ev);
     if (fl) main.append(fl);
@@ -611,6 +691,7 @@
         all,
         autoSel,
         sweepSel,
+        ...lsMenu(ev),
         sweepBtn,
         ui.button('Open event page ↗', 'mini', () => ctx.openUrl(ev.url)),
         ui.button('Edit event info', 'mini', () => startEdit(ev), 'Type, venue, day and time, status, links, notes (the site\'s title stays)'),
@@ -656,6 +737,8 @@
     if (d) { const rel = fromToday(d); when.append(ui.el('span', /ago|yesterday/.test(rel) ? 'rel past' : 'rel', rel)); }
     if (when.childNodes.length) main.append(when);
     main.append(ui.linkChips(ctx, ev));
+    const lsl = lsLine(ev);
+    if (lsl) { const sub = ui.el('div', 'event-sub'); sub.append(lsl); main.append(sub); }
     const fl = ui.featuresLine(ev);
     if (fl) main.append(fl);
     const more = ui.button('⋯', 'ghost icon', () => { menuFor = menuFor === ev.key ? null : ev.key; render(); }, 'More');
@@ -663,7 +746,7 @@
     sec.append(head);
     if (menuFor === ev.key) {
       const m = ui.el('div', 'event-menu');
-      m.append(featuresButton(ev));
+      m.append(featuresButton(ev), ...lsMenu(ev));
       m.append(ui.button('Edit event', 'mini', () => startEdit(ev)));
       m.append(ui.button('Add ticket-site link', 'mini', () => { siteLinkFor = ev.key; merging = null; menuFor = null; render(); },
         'Its eBileta, Posttick or eFinity page: then it can have requests and seat scans'));
@@ -679,11 +762,12 @@
   /* ⋯ → Features…: your checklist for the event, under it */
   function featuresButton(ev) {
     return ui.button('Features…', 'mini', () => { featuresFor = featuresFor === ev.key ? null : ev.key; menuFor = null; render(); },
-      'What you want from this event: watch its seats, its alerts, viagogo reminders and pushes');
+      'What you want from this event: watch its seats, its alerts, marketplace reminders and pushes');
   }
 
-  /* Not scanned lately (Features: Scan reminder): your ticked viagogo events
-   * with no stored scan in 3 hours. Opening one lets the drawer scan it. */
+  /* Not scanned lately (Features: Scan reminder): your ticked events' viagogo
+   * and StubHub pages with no stored scan in 3 hours (docs/plans/stubhub.md
+   * I3). Opening one lets the drawer scan it. */
   function staleBox(st) {
     const rows = st.stale || [];
     if (!rows.length) return null;
@@ -693,8 +777,8 @@
     card.append(head);
     for (const r of rows) {
       const row = ui.el('div', 'stale-row');
-      row.append(ui.el('span', 'stale-text', r.text), ui.el('span', 'spacer'), ui.button('Open on viagogo ↗', 'mini', () => ctx.openUrl(r.url),
-        'The drawer scans it by itself if this PC\'s auto scan is on and nobody stored one in the last hour'));
+      row.append(ui.el('span', 'stale-text', r.text), ui.el('span', 'spacer'), ui.button(`Open on ${r.market === 'stubhub' ? 'StubHub' : 'viagogo'} ↗`, 'mini', () => ctx.openUrl(r.url),
+        'Press Scan in the drawer there: every complete scan is stored for the team, and starts its scheduled scans'));
       card.append(row);
     }
     return card;
@@ -717,6 +801,7 @@
       warn.append(ui.el('span', null, inUse.text + ' '), archiveButton(ev), ui.button('OK', 'mini ghost', () => { inUse = null; render(); }));
       box.append(warn);
     }
+    if (lsPick && lsPick.key === ev.key) box.append(lsPickBox(ev));
     if (featuresFor === ev.key) {
       box.append(ui.featuresForm(ctx, {
         event: ev, host: document.body,
@@ -967,6 +1052,223 @@
     return `· ${U.plural(n, 'event')}`;
   }
 
+  /* ---------------- scheduled listing scans (docs/plans/listing-scans.md) ----
+   * The worker's status (bg/listscan.js status): asked after each refresh,
+   * kept here; the event lines and the Listing scans box draw from it. */
+  let lsStatus = null;
+  let lsEventsSig = '';
+  let lsPick = null;          // the event whose Pick sectors box is open: { key, codes: Set }
+  const LS = () => SK.listScan;
+  const MKT = { viagogo: 'viagogo', stubhub: 'StubHub' };
+
+  async function loadListScan() {
+    let s = null;
+    try { s = await ui.send('listScanStatus', {}); } catch (e) { s = null; }
+    lsStatus = s;
+    if (!ctx.state || !ctx.state.auth.signedIn) return;
+    renderListScan();
+    const sig = JSON.stringify((s && s.events) || {});
+    if (sig !== lsEventsSig) {
+      lsEventsSig = sig;
+      if (!ui.typingIn(document)) renderMain();
+    }
+  }
+
+  /* the event's viagogo and StubHub pages: only those are scanned */
+  const lsPages = ev => SK.events.vgIdsOf(ev).length + SK.events.shIdsOf(ev).length;
+
+  /* "listings every hour · sectors with listings", "listings: scan once by
+   * hand to start" (D35), "listings off" */
+  function lsLine(ev) {
+    if (!lsPages(ev)) return null;
+    const x = lsStatus && lsStatus.events && lsStatus.events[ev.key];
+    const setting = ev.listScan || { scope: 'all', codes: [], every: null };
+    const every = x ? x.every : ev.listScanEvery;
+    const own = setting.every !== null;
+    const text = !every ? 'listings off'
+      : x && x.state === 'first' ? 'listings: scan once by hand to start'
+      : `listings ${LS().everyText(every)} · ${lsScopeText(setting).toLowerCase()}`;
+    const span = ui.el('span', 'auto ls' + (own || setting.scope !== 'all' ? ' own' : ''), text);
+    span.title = x && x.state === 'first'
+      ? 'Its scheduled listing scans start once someone scans its viagogo or StubHub page by hand (the drawer\'s Scan) — click to change how often and what'
+      : `Scheduled listing scans of its viagogo and StubHub pages (shared with the team)${x && x.nextAt ? ` · next ${U.until(x.nextAt)}` : x && x.state === 'due' ? ' · due now' : ''} — click to change`;
+    span.addEventListener('click', () => { menuFor = ev.key; render(); });
+    return span;
+  }
+
+  function lsScopeText(setting) {
+    if (setting.scope === 'picked') return `Picked sectors (${setting.codes.length})`;
+    return LS().SCOPE_LABELS[setting.scope] || 'Everything';
+  }
+
+  /* the ⋯ menu's two selects: how often, and what */
+  function lsMenu(ev) {
+    if (!lsPages(ev)) return [];
+    const st = ctx.state;
+    const setting = ev.listScan || { scope: 'all', codes: [], every: null };
+    const team = LS().teamMinutes(st.settings);
+    const every = ui.el('select', 'auto-select');
+    every.title = 'How often its viagogo and StubHub pages are scanned and stored, by one PC of the team in a background tab (shared with the team)';
+    const hours = m => (m === 60 ? 'every hour' : `every ${m / 60} h`);
+    const choices = [['', `Listing scans: team default (${team ? hours(team) : 'off'})`], ['0', 'Listing scans: off']]
+      .concat(LS().EVERY_CHOICES.filter(Boolean).map(m => [String(m), `Listing scans: ${hours(m)}`]));
+    const cur = setting.every === null ? '' : String(setting.every);
+    for (const [value, label] of choices) {
+      const o = ui.el('option', null, label);
+      o.value = value;
+      o.selected = value === cur;
+      every.append(o);
+    }
+    every.addEventListener('change', () => lsSave(ev, { every: every.value === '' ? null : Number(every.value) }));
+    const scope = ui.el('select', 'auto-select');
+    scope.title = 'What its scheduled listing scans cover (shared with the team)';
+    for (const k of LS().SCOPES) {
+      const o = ui.el('option', null, `Scan scope: ${k === 'picked' ? (setting.scope === 'picked' ? lsScopeText(setting) : 'Pick sectors…') : LS().SCOPE_LABELS[k]}`);
+      o.value = k;
+      o.selected = k === setting.scope;
+      scope.append(o);
+    }
+    scope.addEventListener('change', () => {
+      if (scope.value === 'picked') return lsOpenPick(ev);
+      lsPick = null;
+      lsSave(ev, { scope: scope.value });
+    });
+    const out = [every, scope];
+    if (setting.scope === 'picked') out.push(ui.button('Sectors…', 'mini', () => lsOpenPick(ev), 'Change the picked sectors'));
+    return out;
+  }
+
+  /* Pick sectors…: the box under the event, its own picks or else the ones the team lists in */
+  function lsOpenPick(ev) {
+    const st = ctx.state;
+    const own = ev.listScan || {};
+    const listed = new Set(['viagogo', 'stubhub'].flatMap(mk => LS().listedSectors(ev, st.scopePrices || [], mk).codes));
+    lsPick = { key: ev.key, codes: new Set(own.scope === 'picked' && (own.codes || []).length ? own.codes : [...listed]) };
+    menuFor = null;
+    render();
+  }
+
+  function lsPickBox(ev) {
+    const st = ctx.state;
+    const box = ui.el('div', 'ls-pick');
+    const close = () => { lsPick = null; render(); };
+    if (!(ev.sectors || []).length) {
+      box.append(ui.el('p', 'note', 'This event has no sectors yet, so none can be picked.'), ui.button('Close', 'mini ghost', close));
+      return box;
+    }
+    box.append(ui.el('div', 'ls-pick-head', 'The sectors its scheduled listing scans cover'));
+    const count = ui.el('span', 'note');
+    const said = () => { count.textContent = lsPick.codes.size ? `${U.plural(lsPick.codes.size, 'sector')}: ${SK.names.codesText([...lsPick.codes])}` : 'none picked'; };
+    const venue = (st.venues || []).find(v => v.id === ev.venueId) || null;
+    box.append(ui.sectorChecklist({ sectors: ev.sectors, stands: LS().standsOf(ev, venue), picked: lsPick.codes, cls: 'sector-checklist', onChange: said }));
+    said();
+    const save = ui.button('Save', 'mini primary', () => ui.busy(save, async () => {
+      if (!lsPick.codes.size) throw new Error('Pick at least one sector.');
+      await lsSave(ev, { scope: 'picked', codes: [...lsPick.codes] }, true);
+      lsPick = null;
+    }, ctx));
+    const foot = ui.el('div', 'row');
+    foot.append(count, ui.el('span', 'spacer'), save, ui.button('Cancel', 'mini ghost', close));
+    box.append(foot);
+    return box;
+  }
+
+  async function lsSave(ev, change, throwIt) {
+    try {
+      const s = await ui.send('setEventListScan', { key: ev.key, change });
+      const every = s && s.every !== null && s.every !== undefined ? s.every : LS().teamMinutes(ctx.state.settings);
+      ctx.notice(!every
+        ? 'Listing scans of this event are off.'
+        : `Listing scans of this event: ${lsScopeText(s || { scope: 'all', codes: [] })}, ${LS().everyText(every)}.`);
+    } catch (e) {
+      if (throwIt) throw e;
+      ctx.notice(e.message, true);
+    }
+    await refresh(true);
+  }
+
+  /* the Listing scans box: who scans, what is due, what happened (like last sales) */
+  function renderListScan() {
+    const st = ctx.state;
+    const box = $('listScan');
+    box.textContent = '';
+    const x = lsStatus;
+    const team = LS().teamMinutes(st.settings);
+    if (!x) {
+      $('listScanSum').textContent = '';
+      box.append(ui.el('p', 'note', 'Asking the service worker…'));
+      return;
+    }
+    const sh = st.stubhub || {};
+    const markets = ['viagogo'].concat(sh.on ? ['stubhub'] : []);
+    const paused = markets.filter(mk => x.sites[mk] && x.sites[mk].blockedUntil);
+    $('listScanSum').textContent = !x.on ? 'off'
+      : paused.length ? 'paused'
+      : x.job ? 'scanning now' : (team ? LS().everyText(team) : 'events of their own');
+
+    const wrap = ui.el('div', 'ls-scan');
+    const card = ui.el('div', 'ls-card' + (paused.length ? ' warn' : ''));
+    const line = (label, text, cls) => {
+      const p = ui.el('p', 'ls-line' + (cls ? ' ' + cls : ''));
+      p.append(ui.el('b', null, label), document.createTextNode(' ' + text));
+      card.append(p);
+    };
+    const anyOwn = Object.values(x.events || {}).some(e => e.own && e.every);
+    if (!team && !anyOwn) {
+      line('Scans:', 'off for the team (Settings → Scanning), and no event has its own interval.');
+    } else if (!x.here.viagogo && !x.here.stubhub) {
+      line('Scans:', `${team ? `each event ${LS().everyText(team)} unless it has its own` : 'only events with their own interval'} · this PC does not take part (Settings → On-site panels). Another PC of the team may.`);
+    } else {
+      line('Scans:', `${team ? `each event ${LS().everyText(team)} unless it has its own` : 'only events with their own interval'}, one at a time per site, in a background tab of the last window. Only pages someone scanned once by hand.`);
+    }
+    for (const mk of markets) {
+      const s = x.sites[mk];
+      if (!s) continue;
+      const who = !s.here ? 'not on this PC'
+        : s.holder ? `${s.holder} scans them`
+        : s.blockedUntil ? `paused until ${lsNext(s.blockedUntil)} (its robot check)`
+        : 'this PC scans them';
+      const due = s.here && !s.holder ? ` · ${U.plural(s.due, 'page')} due${s.behindMs > 60000 ? `, the oldest ${U.since(Date.now() - s.behindMs)} late` : ''}${s.next ? ` · next: ${s.next.title || s.next.id}` : ''}` : '';
+      line(`${MKT[mk]}:`, who + due, s.blockedUntil ? 'warn' : '');
+    }
+    if (x.job) line('Now:', `${x.job.title || x.job.id} on ${MKT[x.job.market] || x.job.market} · ${U.plural(x.job.rows || 0, 'listing')} loaded · started ${U.ago(x.job.startedAt)}`);
+    if (x.waiting) line('Waiting:', `${x.waiting.why} (since ${U.ago(x.waiting.at)}).`, 'warn');
+    wrap.append(card);
+
+    /* the robot checks: start again by hand, once the site opens normally */
+    for (const mk of paused) {
+      const b = ui.el('div', 'ls-card bad');
+      b.append(ui.el('p', 'ls-line', `${MKT[mk]} showed its robot check: this PC's scheduled ${MKT[mk]} scans wait until ${U.fmtAt(x.sites[mk].blockedUntil)}. They start again by themselves then. To start sooner, open ${MKT[mk]} in a tab, pass its check there as you normally would, then press Start again now. Seat Tracker never answers the check for you.`));
+      const row = ui.el('div', 'row');
+      row.append(ui.button('Start again now', 'mini primary', async () => {
+        await ui.send(mk === 'stubhub' ? 'shUnblock' : 'vgUnblock').catch(() => {});
+        await refresh(true);
+      }, `Only once ${MKT[mk]} pages open normally in this browser again`));
+      b.append(row);
+      wrap.append(b);
+    }
+
+    /* this PC's last tries */
+    if ((x.recent || []).length) {
+      const det = ui.el('details', 'set-log');
+      det.append(ui.el('summary', null, `This PC's last scans (${x.recent.length})`));
+      for (const r of x.recent) det.append(ui.el('div', 'detail', `${U.fmtClock(r.at)} · ${r.title || r.id} (${MKT[r.market] || r.market}) — ${lsResult(r)}`));
+      wrap.append(det);
+    }
+    box.append(wrap);
+  }
+
+  /* one try, in words */
+  function lsResult(r) {
+    const how = r.filtered ? 'filtered'
+      : r.kind && r.kind !== 'all' && r.problem ? `loaded everything: ${LS().NO_FILTER[r.problem] || r.problem}` : '';
+    const n = r.kept !== null && r.kept !== undefined && r.kind && r.kind !== 'all' ? r.kept : r.listings;
+    if (r.result === 'stored') return `stored ${U.plural(n || 0, 'listing')}${how ? ` (${how})` : ''}`;
+    if (r.result === 'not-stored') return `read ${U.plural(n || 0, 'listing')}, not stored${r.why ? `: ${r.why}` : ''}`;
+    if (r.result === 'skipped') return `skipped: ${LS().WHY[r.why] || r.why || 'nothing in scope'}`;
+    return `failed${r.why ? `: ${r.why}` : ''}`;
+  }
+
   function renderLastSales() {
     const st = ctx.state;
     const x = st.lastSaleScan || {};
@@ -1152,11 +1454,24 @@
     return r;
   }
 
+  /* "HH:MM" on the 24-hour clock, always: a browser's own time picker shows
+   * AM/PM in some languages (2026-12-11). Read by SK.util.readHM: "7:05",
+   * "705" and "7.05" are saved as "07:05"; "7:5" is not a time. */
   function timeInput(value, onChange) {
     const i = ui.el('input', 'time');
-    i.type = 'time';
+    i.type = 'text';
+    i.inputMode = 'numeric';
+    i.maxLength = 5;
+    i.placeholder = 'HH:MM';
+    i.title = '24-hour clock, e.g. 23:00';
     i.value = value;
-    i.addEventListener('change', () => { if (i.value) onChange(i.value); });
+    i.addEventListener('change', () => {
+      const hm = U.readHM(i.value);
+      i.classList.toggle('bad', hm === null);
+      if (hm === null) return;
+      i.value = hm;
+      onChange(hm);
+    });
     return i;
   }
 
@@ -1185,7 +1500,7 @@
       const list = ui.el('div', 'team-rows');
       for (const { t, ev, mine } of rows) {
         const row = ui.el('div', 'team-row');
-        row.append(ui.el('span', 'sec', t.section || '?'));
+        row.append(t.section ? ui.secEl('span', 'sec', t.section) : ui.el('span', 'sec', '?'));
         row.append(ui.el('span', 'muted', `[${ev.num}] ${ev.title}`));
         row.append(ui.el('span', 'spacer'));
         const one = ui.teamLine([t], { label: '' });
@@ -1264,6 +1579,8 @@
     }
     if (row.childNodes.length) card.append(row);
     box.append(card);
+    const wn = whatsNewCard();
+    if (wn) box.append(wn);
 
     if (u.pending) {
       const steps = ui.el('ol', 'up-steps');
@@ -1333,6 +1650,20 @@
     }
     if (acts.childNodes.length) box.append(acts);
     box.append(ui.el('p', 'note', 'A new version: raise "version" in manifest.json, run release.sh and upload seat-tracker.zip in the Chrome Web Store dashboard. Once the Store has published it and this PC runs it (Update now), require it here.'));
+  }
+
+  /* the team's listing scan interval (D9: off, 1, 2, 3, 6, 12, 24 h) */
+  function listScanEvery(s) {
+    const sel = ui.el('select');
+    const cur = LS().teamMinutes(s);
+    for (const m of LS().EVERY_CHOICES) {
+      const o = ui.el('option', null, m ? (m === 60 ? 'Every hour' : `Every ${m / 60} h`) : 'Off');
+      o.value = String(m);
+      o.selected = m === cur;
+      sel.append(o);
+    }
+    sel.addEventListener('change', () => save({ listScanMin: Number(sel.value) }));
+    return sel;
   }
 
   function renderSettings() {
@@ -1421,10 +1752,36 @@
       row.append(ui.el('span', 'set-label', site.label), checks);
       pn.append(row);
     }
-    /* the event drawer scans and stores by itself, once an hour per event for the team
-     * (content/sites/viagogo-event.js maybeAutoScan, afterScan; bg/scandays.js) */
-    pn.append(ui.checkbox('Scan and store viagogo event pages by themselves (once an hour for the team)', s.vgAutoScan, v => save({ vgAutoScan: v })));
-    pn.append(ui.el('p', 'note', 'Stored scans are the team\'s. A scan that adds almost nothing is not stored. After 7 days a day\'s scans become one daily record.'));
+    /* this PC in the team's scheduled listing scans (bg/listscan.js): one PC
+     * per site at a time opens the due pages in a background tab */
+    pn.append(ui.checkbox('Take part in scheduled viagogo listing scans (opens a background tab)', s.vgAutoScan, v => save({ vgAutoScan: v })));
+    pn.append(ui.el('p', 'note', 'Every complete scan, by hand or scheduled, is stored for the team. After 7 days a day\'s scans become one daily record. Listing scans (above Team) shows who scans and when.'));
+    /* StubHub (docs/plans/stubhub.md phase 2): an optional permission, asked
+     * here per PC; bg/stubhub.js registers the drawer once Chrome gives it */
+    const sh = st.stubhub || {};
+    const shBox = ui.el('div', 'set-sh');
+    if (sh.on) {
+      const off = ui.button('Turn off StubHub', 'mini', () => ui.busy(off, async () => {
+        await ui.send('shTurnOff');
+        ctx.notice('StubHub is off on this PC.');
+        await refresh(true);
+      }, ctx), 'Take back the permission: the drawer no longer opens on stubhub.ie');
+      shBox.append(ui.el('p', 'note', 'StubHub is on on this PC: the drawer opens on every stubhub.ie event page (prices without fees).'), off);
+      shBox.append(ui.checkbox('Take part in scheduled StubHub listing scans (opens a background tab)', s.shAutoScan, v => save({ shAutoScan: v })));
+      if (sh.blockedUntil) shBox.append(ui.el('p', 'note warn', `StubHub showed its robot check: this PC's scheduled StubHub scans wait until ${U.fmtClock(sh.blockedUntil)}. viagogo's go on.`));
+    } else {
+      const on = ui.button('Turn on StubHub', 'mini primary', () => {
+        /* asked at once, inside the click: Chrome wants it so */
+        chrome.permissions.request({ origins: ['https://*.stubhub.ie/*'] }).then(async granted => {
+          if (!granted) return ctx.notice('StubHub stays off: Chrome was not given stubhub.ie.', true);
+          await ui.send('shSync');
+          ctx.notice('StubHub is on on this PC. Open (or reload) a stubhub.ie event page.');
+          await refresh(true);
+        }, e => ctx.notice(e.message, true));
+      }, 'Lets Seat Tracker read stubhub.ie event pages on this PC (Chrome asks first)');
+      shBox.append(ui.el('p', 'note', 'StubHub is off on this PC.'), on);
+    }
+    pn.append(shBox);
     pn.append(ui.checkbox('Let Seat Tracker select seats on eBileta', s.selectSeats, v => save({ selectSeats: v })));
     pn.append(ui.el('p', 'note', s.selectSeats
       ? 'Clicking a seat or pressing Reserve holds seats in eBileta\'s own cart, while you are logged in. Nothing is ever bought, nothing happens on its own, and this PC\'s scans of that event pause while seats are held.'
@@ -1445,13 +1802,17 @@
     grid.append(
       ui.labelled('Auto-check (min)', ui.numberInput(s.autoMin, 0, v => save({ autoMin: v }))),
       ui.labelled('New-event check (min)', ui.numberInput(s.eventCheckMin, 0, v => save({ eventCheckMin: v }))),
-      ui.labelled('Sector sweep (min)', ui.numberInput(s.sweepMin, 0, v => save({ sweepMin: v })))
+      ui.labelled('Sector sweep (min)', ui.numberInput(s.sweepMin, 0, v => save({ sweepMin: v }))),
+      ui.labelled('Listing scans', listScanEvery(s))
     );
     sc.append(grid);
     sc.append(ui.el('p', 'note', s.sweepMin
       ? `Every ${s.sweepMin} min one PC reads every sector of each event — the ones nobody has a request in, and the ones the site calls sold out — and tells the team when a sector that had no free seat has some. eBileta only; one request per sector. 0 turns it off.`
       : 'Off: only the sectors with requests are ever read, so a stand released near the date passes unnoticed.'));
-    sc.append(ui.el('p', 'note', 'viagogo last sales has its own section above: its events, timing and bot checks.'));
+    sc.append(ui.el('p', 'note', LS().teamMinutes(s)
+      ? `Listing scans: each event's viagogo and StubHub pages are scanned and stored ${LS().everyText(LS().teamMinutes(s))}, unless the event has its own (⋯ on the event). One PC per site at a time, in a background tab. A page starts once someone scanned it by hand.`
+      : 'Listing scans: off for the team. Only events with their own interval (⋯ on the event) are scanned.'));
+    sc.append(ui.el('p', 'note', 'viagogo last sales and listing scans have their own sections above: their events, timing and bot checks.'));
     box.append(sc);
 
     /* the viagogo listing score (team; docs/plans/listing-score.md): the percentages are kept as fractions.
@@ -1460,16 +1821,18 @@
     const vs = group('viagogo score', 'vgscore', 'Shared with the team: how the drawer and the app score viagogo listings against face value.');
     const sv = s.vgScore || {};
     const keep = (key, value) => save({ vgScore: { [key]: value } });
+    /* the margin can be up to 100% (shown + margin = listed), the cut up to 50% */
     const pctInput = key => {
+      const top = key === 'margin' ? 100 : 50;
       const input = ui.el('input');
       input.type = 'number';
       input.min = '0';
-      input.max = '50';
+      input.max = String(top);
       input.step = '0.5';
       input.value = String(Math.round((Number(sv[key]) || 0) * 1000) / 10);
       input.addEventListener('change', () => {
         const n = Number(String(input.value).replace(',', '.'));
-        if (input.value !== '' && Number.isFinite(n)) keep(key, Math.min(50, Math.max(0, n)) / 100);
+        if (input.value !== '' && Number.isFinite(n)) keep(key, Math.min(top, Math.max(0, n)) / 100);
       });
       return input;
     };
@@ -1804,13 +2167,15 @@
   let timer = null;
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local') return;
-    if (!Object.keys(changes).some(k => ['mirror', 'auth', 'authProblem', 'scanCache', 'deviceSettings', 'device', 'meta', 'vgScan', 'vgBlockedUntil', 'vgBlockLog'].includes(k))) return;
+    if (!Object.keys(changes).some(k => ['mirror', 'auth', 'authProblem', 'scanCache', 'deviceSettings', 'device', 'meta', 'vgScan', 'vgBlockedUntil', 'vgBlockLog', 'shBlockedUntil'].includes(k))) return;
     clearTimeout(timer);
     timer = setTimeout(() => refresh(false), 150);
   });
   setInterval(() => { if (ctx.state) renderHeader(); }, 20000);
   /* the last-sales times ("in 40 s") move on by themselves */
   setInterval(() => { if (ctx.state && ctx.state.auth.signedIn && $('lastSalesBox').open && !ui.typingIn(document)) renderLastSales(); }, 15000);
+  /* the listing scans box: asked again while it is open */
+  setInterval(() => { if (ctx.state && ctx.state.auth.signedIn && $('listScanBox').open && !ui.typingIn(document)) loadListScan(); }, 15000);
 
   initSections();
   refresh(true);

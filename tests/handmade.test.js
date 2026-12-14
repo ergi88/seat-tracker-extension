@@ -338,6 +338,27 @@ test('a venue is deleted only while no event is at it', async () => {
   });
 });
 
+test('Shorten names: the database\'s preview, then the change with its sig and a full pull; a stale one pulls nothing', async () => {
+  const calls = [];
+  const pairs = [{ from: 'Section 101', to: '101', merge: false }];
+  const stubs = {
+    pull: async opts => { calls.push(['pull', !!(opts && opts.full)]); return {}; },
+    renameVenueSections: async (id, dry, sig) => { calls.push(['rename', id, dry, sig || null]); return { dry, stale: sig === 'old', sig: 's1', pairs, counts: {} }; }
+  };
+  await withWorker(fakeModel(), stubs, async () => {
+    const preview = await W.shortenVenue('air-albania', true);
+    assert.equal(preview.sig, 's1');
+    assert.deepEqual(calls, [['rename', 'air-albania', true, null]], 'a preview changes nothing and pulls nothing');
+    calls.length = 0;
+    await W.shortenVenue('air-albania', false, 'old');
+    assert.deepEqual(calls, [['rename', 'air-albania', false, 'old']], 'stale: nothing moved, nothing to pull');
+    calls.length = 0;
+    await W.shortenVenue('air-albania', false, 's1');
+    assert.deepEqual(calls, [['rename', 'air-albania', false, 's1'], ['pull', true]], 'done: a full pull brings everything that moved');
+    await assert.rejects(W.shortenVenue('nowhere', true), /That venue no longer exists/);
+  });
+});
+
 test('the phone commands leave hand-made events out of scans and requests', () => {
   const src = fs.readFileSync(path.join(ROOT, 'bg/commands.js'), 'utf8');
   assert.ok(/purpose !== 'get' && !m\.events\[key\]\.site/.test(src), 'event=<n> of a hand-made event is refused for scan, prices, add, set');
@@ -472,14 +493,29 @@ test('Passed pins a hand-made event over what the team sees; Undo clears it; a t
 });
 
 test('viagogo score settings: one field saved keeps the team\'s other four (popup sends one field at a time)', async () => {
-  const m = fakeModel({ team: { autoMin: 5, vgScore: { margin: 0.18, cut: 0.1, adjProfit: 5, adjDemand: 8, adjCompetition: 6 } } });
+  const m = fakeModel({ team: { autoMin: 5, vgScore: { margin: 0.18, cut: 0.1, adjProfit: 5, adjDemand: 8, adjCompetition: 6, f: 2 } } });
   let saved = null;
   await withWorker(m, { saveTeam: async d => { saved = JSON.parse(JSON.stringify(d)); } }, async () => {
     await W.saveSettingsFor('u1', { vgScore: { cut: 0.125 } });
   });
-  assert.deepEqual(saved, { autoMin: 5, vgScore: { margin: 0.18, cut: 0.125, adjProfit: 5, adjDemand: 8, adjCompetition: 6 } });
+  assert.deepEqual(saved, { autoMin: 5, vgScore: { margin: 0.18, cut: 0.125, adjProfit: 5, adjDemand: 8, adjCompetition: 6, f: 2 } });
   const fresh = SK.settings.normalize({ vgScore: { cut: 0.125 } }).vgScore;
-  assert.deepEqual({ ...fresh }, { margin: 0.15, cut: 0.125, adjProfit: 8, adjDemand: 8, adjCompetition: 6 }, 'a team with no vgScore yet gets the defaults for the rest');
+  assert.deepEqual({ ...fresh }, { margin: 0.25, cut: 0.125, adjProfit: 8, adjDemand: 8, adjCompetition: 6, f: 2 }, 'a team with no vgScore yet gets the defaults for the rest');
+});
+
+test('viagogo score settings saved before × (1 + margin): the stored margin is brought over first, a margin typed now is kept as typed', async () => {
+  let saved = null;
+  const stubs = { saveTeam: async d => { saved = JSON.parse(JSON.stringify(d)); } };
+  /* stored as 1 − shown ÷ listed (no f): 20% is 25% now; a cut saved alone keeps that */
+  const old = fakeModel({ team: { vgScore: { margin: 0.2, cut: 0.1, adjProfit: 8, adjDemand: 8, adjCompetition: 6 } } });
+  await withWorker(old, stubs, () => W.saveSettingsFor('u1', { vgScore: { cut: 0.12 } }));
+  assert.deepEqual(saved.vgScore, { margin: 0.25, cut: 0.12, adjProfit: 8, adjDemand: 8, adjCompetition: 6, f: 2 });
+  /* a margin typed now (30%) onto old settings, or onto none: 30% */
+  await withWorker(old, stubs, () => W.saveSettingsFor('u1', { vgScore: { margin: 0.3 } }));
+  assert.equal(SK.settings.normalize({ vgScore: saved.vgScore }).vgScore.margin, 0.3);
+  await withWorker(fakeModel({ team: {} }), stubs, () => W.saveSettingsFor('u1', { vgScore: { margin: 0.3 } }));
+  assert.deepEqual(saved.vgScore, { margin: 0.3, f: 2 });
+  assert.equal(SK.settings.normalize({ vgScore: saved.vgScore }).vgScore.margin, 0.3);
 });
 
 test('Save for team reads the team first: a section a teammate just added to the venue is kept', async () => {
@@ -506,4 +542,62 @@ test('a learned price-list row keeps the site\'s own price beside it, for the sc
   assert.equal(p.source, 'learned', 'the price list still says what was paid');
   assert.equal(p.amount, 3200);
   assert.deepEqual({ ...p.site, range: [...p.site.range] }, { amount: 2500, currency: 'ALL', source: 'site', range: [2000, 2500] });
+});
+
+/* ---------------- listing score: the team's price per viagogo section (docs/plans/listing-score.md 15.3) ---------------- */
+
+function facesWorld(extra) {
+  const m = fakeModel();
+  m.events[SITE_EV.key].extra = structuredClone(extra || {});
+  const patches = [];
+  const stubs = {
+    pull: async () => ({}),
+    patchEvent: async (key, row) => { patches.push([key, JSON.parse(JSON.stringify(row))]); if (row.extra) m.events[key].extra = row.extra; return m.events[key]; }
+  };
+  return { m, patches, stubs };
+}
+const facesOf = patch => Object.fromEntries(Object.entries(patch[1].extra.viagogo.faces || {}).map(([k, f]) => [k, [f.amount, f.currency, f.label, f.by, typeof f.at]]));
+
+test('Save for team per section: each viagogo section\'s price kept with the event for the whole team; what else the event remembers stays', async () => {
+  const { m, patches, stubs } = facesWorld({ sweepMin: 5, viagogo: { events: ['k1'], sectors: { e106: '70' } } });
+  const out = await withWorker(m, stubs, () => W.saveViagogoFaces({ eventKey: SITE_EV.key, currency: 'ALL',
+    faces: [{ label: 'E106', amount: 3000 }, { label: 'VIP A', amount: 9000.456 }] }, 'u1'));
+  assert.equal(patches.length, 1);
+  assert.equal(patches[0][0], SITE_EV.key);
+  assert.deepEqual(facesOf(patches[0]), { e106: [3000, 'ALL', 'E106', 'u1', 'number'], vipa: [9000.46, 'ALL', 'VIP A', 'u1', 'number'] });
+  assert.equal(patches[0][1].extra.sweepMin, 5, 'the event\'s other settings stay');
+  assert.deepEqual(patches[0][1].extra.viagogo.events, ['k1'], 'the remembered viagogo events stay');
+  assert.deepEqual(patches[0][1].extra.viagogo.sectors, { e106: '70' }, 'the remembered sectors stay');
+  assert.equal(out.changed, true);
+  assert.deepEqual(Object.keys(out.faces).sort(), ['e106', 'vipa']);
+});
+
+test('Save for team per section: a box put back to the automatic price drops the team\'s; nothing to change writes nothing', async () => {
+  const { m, patches, stubs } = facesWorld({ viagogo: { events: [], sectors: {}, faces: {
+    e106: { amount: 3000, currency: 'ALL', label: 'E106', by: 'u2', at: 1 }, vipa: { amount: 9000, currency: 'ALL', label: 'VIP A', by: 'u2', at: 1 } } } });
+  await withWorker(m, stubs, () => W.saveViagogoFaces({ eventKey: SITE_EV.key, currency: 'ALL', faces: [{ label: 'E106', amount: null }] }, 'u1'));
+  assert.deepEqual(facesOf(patches.pop()), { vipa: [9000, 'ALL', 'VIP A', 'u2', 'number'] }, 'E106 back to automatic; VIP A as the teammate left it');
+  const same = await withWorker(m, stubs, () => W.saveViagogoFaces({ eventKey: SITE_EV.key, currency: 'ALL', faces: [{ label: 'E106', amount: 0 }, { label: 'VIP A', amount: 9000 }] }, 'u1'));
+  assert.equal(same.changed, false);
+  assert.equal(patches.length, 0, 'nothing written');
+  await assert.rejects(withWorker(m, stubs, () => W.saveViagogoFaces({ eventKey: 'ebileta:404', currency: 'ALL', faces: [{ label: 'E106', amount: 1 }] }, 'u1')), /no longer exists/);
+});
+
+test('Save for team per section reads the team first: a teammate\'s price saved since this PC synced is kept', async () => {
+  const { m, patches, stubs } = facesWorld({});
+  stubs.pull = async () => { m.events[SITE_EV.key].extra = { viagogo: { faces: { n1: { amount: 50, currency: 'ALL', label: 'N1', by: 'u2', at: 1 } } } }; return {}; };
+  await withWorker(m, stubs, () => W.saveViagogoFaces({ eventKey: SITE_EV.key, currency: 'ALL', faces: [{ label: 'E106', amount: 3000 }] }, 'u1'));
+  assert.deepEqual(Object.keys(facesOf(patches.pop())).sort(), ['e106', 'n1']);
+});
+
+test('learnViagogo keeps the team\'s section prices when it remembers a viagogo event', async () => {
+  const faces = { e106: { amount: 3000, currency: 'ALL', label: 'E106', by: 'u2', at: 1 } };
+  const { m, patches, stubs } = facesWorld({ viagogo: { events: [], sectors: {}, faces } });
+  await withWorker(m, stubs, () => W.learnViagogo({ eventKey: SITE_EV.key, key: 'shqiperi-serbi', section: 'E106', sectorId: '70' }));
+  assert.deepEqual(patches.pop()[1].extra.viagogo, { events: ['shqiperi-serbi'], sectors: { e106: '70' }, faces });
+});
+
+test('the drawer reaches Save for team per section through the worker', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'background.js'), 'utf8');
+  assert.ok(/saveViagogoFaces: msg => me\(\)\.then\(m => saveViagogoFaces\(msg, m\.meId\)\)/.test(src));
 });

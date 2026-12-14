@@ -247,7 +247,7 @@ async function openTab(b) {
 }
 
 const FILES = ['core/util.js', 'core/rules.js', 'core/registry.js', 'core/settings.js', 'core/profit.js', 'core/help.js',
-  'sites/ebileta.js', 'sites/efinity.js', 'sites/posttick.js', 'core/viagogo.js', 'core/market.js', 'core/team.js', 'ui/components.js', 'content/shell.js',
+  'sites/ebileta.js', 'sites/efinity.js', 'sites/posttick.js', 'core/names.js', 'core/viagogo.js', 'core/market.js', 'core/team.js', 'ui/components.js', 'content/shell.js',
   'content/sites/viagogo.js'];
 
 const READ = `window.__t = {

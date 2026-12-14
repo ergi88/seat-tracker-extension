@@ -52,6 +52,8 @@
 
   const vals = o => (Array.isArray(o) ? o : Object.values(o || {}));
   const digits = v => String(v || '').replace(/\D/g, '');
+  /* a platform's section by its short name (docs/plans/sector-short-names.md), '' for none */
+  const shortSec = v => (v ? (SK.names && SK.names.shortOf ? SK.names.shortOf(v) : '') || String(v) : '');
   const num = v => Math.max(0, Math.round(Number(v)) || 0);
   const live = l => !!l && ['active', 'pending'].includes(SK.viagogo.listingStatus(l.status));
   const nowOf = x => (x.now === undefined ? Date.now() : x.now);
@@ -170,7 +172,7 @@
         else if (e.links.some(live)) e.state = 'listed';
       }
       return {
-        p, key: tracked || 'vg:' + vg, name, code: (sec && sec.code) || p.section || '', at,
+        p, key: tracked || 'vg:' + vg, name, code: (sec && sec.code) || shortSec(p.section), at,
         counted: !own.length, frozen: !!p.frozen, mine: p.userId === me, tickets
       };
     });
@@ -319,14 +321,29 @@
         listing: l, market: marketOf(l), sale: null, sales: [], reservation: null, elsewhere: false, maybe: false
       }, ownerOf(x, l), o));
     };
-    for (const lot of lotsOf(x)) {
+    /* H5 (docs/plans/stubhub.md phase 4): a StubHub listing whose count went
+     * down to no more than its linked tickets still unsold (a read of My
+     * listings, or lowered in the app) no longer lists a sold one: nothing to
+     * take off it. Ended, it is not live at all. */
+    const lots = lotsOf(x);
+    const unsoldOn = {};
+    for (const lot of lots) {
+      for (const e of lot.tickets) {
+        const gone = e.state === 'sold' || e.state === 'elsewhere' || (e.state === 'reserved' && !!(e.reservation && e.reservation.confirmedAt));
+        if (gone) continue;
+        for (const l of e.links) unsoldOn[l.id] = (unsoldOn[l.id] || 0) + 1;
+      }
+    }
+    const lowered = l => marketOf(l) === 'stubhub' && l.tickets !== null && l.tickets !== undefined && l.tickets !== ''
+      && Number.isFinite(Number(l.tickets)) && Number(l.tickets) <= (unsoldOn[l.id] || 0);
+    for (const lot of lots) {
       if (lot.counted || SK.stages.isOver(lot.at, now)) continue;
       for (const e of lot.tickets) {
         const confirmed = e.state === 'reserved' && !!e.reservation.confirmedAt;
         if (e.state === 'sold' || e.state === 'elsewhere' || confirmed) {
           const from = e.sale ? e.sale.listingId : confirmed ? e.reservation.listingId : null;
           for (const l of e.links) {
-            if (!live(l) || (from && String(from) === String(l.id))) continue;
+            if (!live(l) || (from && String(from) === String(l.id)) || lowered(l)) continue;
             add(lot, e, l, { sale: e.sale, sales: e.sale ? [e.sale] : [], reservation: confirmed ? e.reservation : null, elsewhere: e.state === 'elsewhere' });
           }
           continue;
@@ -531,7 +548,7 @@
         `${where ? where + ' · ' : ''}listing ${l.id} · ${U.plural(r.tickets, 'ticket')}${r.seats ? ' · seats ' + r.seats : ''}`,
         `Reserved ${U.since(r.createdAt)} ago, still not confirmed. Check viagogo's email or My Sales, then Confirm or Cancel it on the listing (the popup or the app).`
       ];
-      return { title: `Reservation not confirmed · ${l.section || 'listing ' + l.id}`, message: lines.join('\n'), click: U.viagogoUrl(l.id), clickLabel: 'Viagogo listing', priority: 4 };
+      return { title: `Reservation not confirmed · ${l.section ? shortSec(l.section) : 'listing ' + l.id}`, message: lines.join('\n'), click: U.viagogoUrl(l.id), clickLabel: 'Viagogo listing', priority: 4 };
     }
     if (type === 'sharedSold') {
       const n = it.tickets.length;

@@ -1,0 +1,13 @@
+check_datetime,step,event_name,city,country,event_date,listing_id,section,row,tickets_in_listing,listing_price,payout,seller_currency,event_page_price,checkout_ticket_price,checkout_fee,checkout_total,checkout_currency,buyer_account,notes
+2026-12-10,,,,,,,,,,50.00,,USD,,35.55,17.32,52.87,USD,logged in (new account),location not recorded
+2026-12-10,,,,,,,,,,125.00,,USD,,88.88,39.19,128.07,USD,logged in (new account),location not recorded; may be the same listing as the Belgrade $125 row
+2026-12-10,,,Las Vegas,US,,,,,2,430.00,387.00,USD,,387.00,53.06,440.06,USD,guest (not logged in),guest check; same listing logged in = 387.00 + 49.19
+2026-12-10,,,Las Vegas,US,,,,,2,430.00,387.00,USD,,387.00,49.19,436.19,USD,logged in (new account),
+2026-12-10,,,Istanbul,TR,,,,,6,72.00,,USD,,51.19,23.74,74.93,USD,logged in (new account),
+2026-12-10,,,Istanbul,TR,,,,,8,84.00,,USD,,59.72,27.24,86.96,USD,logged in (new account),
+2026-12-10,,,Dusseldorf,DE,,,,,2,250.00,,USD,,148.66,63.70,212.36,USD,logged in (new account),ratio 0.595 - lower than normal
+2026-12-10,,,Dusseldorf,DE,,,,,4,170.00,,USD,,98.34,43.07,141.41,USD,logged in (new account),ratio 0.578 - lower than normal
+2026-12-10,,,Hannover,DE,,,,,4,399.00,,USD,,294.46,123.48,417.94,USD,logged in (new account),ratio 0.738
+2026-12-11,,,London,UK,,,,,2,350.00,,USD,,258.30,108.66,366.96,USD,logged in (new account),ratio 0.738
+2026-12-11,,,Belgrade,RS,,,,,6,240.00,,USD,,170.64,72.71,243.35,USD,logged in (new account),
+2026-12-11,,,Belgrade,RS,,,,,6,125.00,,USD,,88.88,39.19,128.07,USD,logged in (new account),

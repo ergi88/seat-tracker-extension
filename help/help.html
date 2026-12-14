@@ -20,6 +20,15 @@
   .guide .help-item { padding: 9px 0; }
   .guide .help-name { font-size: 13px; }
   .guide .help-text { font-size: 13px; line-height: 1.5; }
+  .guide .wn-chips { display: flex; gap: 6px; margin: 4px 0 10px; }
+  .guide .wn-chips button { font-size: 12px; border: 1px solid var(--line); background: none; color: inherit; border-radius: 999px; padding: 2px 10px; cursor: pointer; }
+  .guide .wn-chips button.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+  .guide .wn-entry { padding: 8px 0; border-top: 1px solid var(--line); }
+  .guide .wn-entry h3 { margin: 0 0 4px; font-size: 14px; }
+  .guide .wn-entry ul { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.5; }
+  .guide .wn-where { display: inline-block; font-size: 11px; background: var(--accent-soft); color: var(--accent); border-radius: 999px; padding: 0 7px; margin-right: 6px; }
+  .guide .wn-by, .guide .wn-fixed { color: var(--muted); }
+  .guide .wn-fixed { font-size: 13px; margin: 4px 0 0; }
 </style>
 </head>
 <body class="sk-app guide">
@@ -36,6 +45,9 @@
   </div>
   <script src="../core/util.js"></script>
   <script src="../core/help.js"></script>
+  <script src="../core/update.js"></script>
+  <script src="../core/whatsnew.js"></script>
+  <script src="../core/changelog.js"></script>
   <script src="help.js"></script>
 </body>
 </html>

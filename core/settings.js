@@ -78,10 +78,18 @@
     lastSaleEvents: {},
     /* this PC takes part in that scan (one signed out of viagogo should not) */
     lastSaleScan: true,
-    /* the event drawer scans a viagogo event page by itself, at most once an
-     * hour per event for the whole team, and stores the scan for the team
-     * unless it adds almost nothing (docs/plans/team-scans.md). This PC only. */
+    /* the team's scheduled listing scans (docs/plans/listing-scans.md D9,
+     * D25): every upcoming event's viagogo and StubHub pages, in a
+     * background tab, this often in minutes: 0 (off), 60, 120, 180, 360, 720
+     * or 1440. An event can have its own (events.extra.listScan). Team. */
+    listScanMin: 60,
+    /* this PC takes part in the scheduled viagogo scans (one PC at a time
+     * for the team, through a lease; D17). Before 7.17.0 it was the scan an
+     * opened event page ran by itself. This PC only. */
     vgAutoScan: true,
+    /* the same for StubHub's, once this PC pressed Turn on StubHub
+     * (docs/plans/stubhub.md E3, E4) */
+    shAutoScan: true,
 
     /* notifications */
     notify: {},                 // { <type>: { desktop, phone } }, filled from NOTIFY_TYPES
@@ -105,7 +113,7 @@
      * default margin a scan shows under the listed price (a $100 listing
      * shows as $85), viagogo's cut, and the most each adjustment moves a
      * score by */
-    vgScore: { margin: 0.15, cut: 0.10, adjProfit: 8, adjDemand: 8, adjCompetition: 6 }
+    vgScore: { margin: 0.25, cut: 0.10, adjProfit: 8, adjDemand: 8, adjCompetition: 6, f: 2 }
   };
 
   function fxOverrideOf(v) {
@@ -142,18 +150,41 @@
     return Math.round(Math.min(hi, Math.max(lo, n)) * 10000) / 10000;
   }
 
+  /* the margin is shown × (1 + margin) since 2026-12-13 (f: 2); one saved
+     before (no f) was 1 − shown ÷ listed: the same margin now is m ÷ (1 − m) */
   function vgScoreOf(v) {
     const d = DEFAULTS.vgScore, x = v && typeof v === 'object' ? v : {};
+    let margin = x.margin;
+    const old = Number(margin);
+    if (x.f !== 2 && margin !== null && margin !== '' && margin !== undefined && Number.isFinite(old) && old >= 0 && old < 1) margin = old / (1 - old);
     return {
-      margin: frac(x.margin, d.margin, 0, 0.5),
+      margin: frac(margin, d.margin, 0, 1),
       cut: frac(x.cut, d.cut, 0, 0.5),
       adjProfit: num(x.adjProfit, d.adjProfit, 0, 20),
       adjDemand: num(x.adjDemand, d.adjDemand, 0, 20),
-      adjCompetition: num(x.adjCompetition, d.adjCompetition, 0, 20)
+      adjCompetition: num(x.adjCompetition, d.adjCompetition, 0, 20),
+      f: 2
     };
   }
 
+  /* before a change is merged into the team's settings: a vgScore stored
+     before × (1 + margin) has its margin brought over (teamUpgraded), and a
+     vgScore change is marked as made with it (patchUpgraded) */
+  function teamUpgraded(team) {
+    const t = team && typeof team === 'object' ? team : {};
+    const v = t.vgScore;
+    if (!v || typeof v !== 'object' || v.f === 2) return t;
+    const margin = v.margin === undefined || v.margin === null || v.margin === '' ? {} : { margin: vgScoreOf(v).margin };
+    return Object.assign({}, t, { vgScore: Object.assign({}, v, margin, { f: 2 }) });
+  }
+  function patchUpgraded(patch) {
+    if (!patch || !patch.vgScore || typeof patch.vgScore !== 'object') return patch;
+    return Object.assign({}, patch, { vgScore: Object.assign({}, patch.vgScore, { f: 2 }) });
+  }
+
   function pick(v, allowed, dflt) { return allowed.includes(v) ? v : dflt; }
+  /* SK.listScan.EVERY_CHOICES, here too so settings needs nothing else */
+  const LIST_SCAN_CHOICES = [0, 60, 120, 180, 360, 720, 1440];
 
   function hm(v, dflt) { return SK.util.parseHM(v) === null ? dflt : String(v).trim().padStart(5, '0'); }
 
@@ -187,7 +218,9 @@
       sweepMin: num(s.sweepMin, 30, 0, 1440),
       lastSaleScanMin: num(s.lastSaleScanMin, 30, 0, 1440),
       lastSaleScan: s.lastSaleScan !== false,
+      listScanMin: pick(Number(s.listScanMin), LIST_SCAN_CHOICES, 60),
       vgAutoScan: s.vgAutoScan !== false,
+      shAutoScan: s.shAutoScan !== false,
       lastSaleEvents: lastSaleEventsOf(s.lastSaleEvents),
       cooldownMin: num(s.cooldownMin, 10, 0, 1440),
       repeatWarnMin: num(s.repeatWarnMin, 15, 0, 1440),
@@ -233,6 +266,8 @@
     }
 
     out.archivedEvents = Array.isArray(s.archivedEvents) ? s.archivedEvents.map(String) : [];
+    /* the events you pinned to the top of the app's Now list (yours only, any device) */
+    out.pinnedEvents = Array.isArray(s.pinnedEvents) ? s.pinnedEvents.map(String) : [];
 
     const p = s.panels || {};
     out.panels = { enabled: p.enabled !== false, sites: {} };
@@ -257,7 +292,8 @@
 
   /* pages that show the sidebar but are not ticket sites: nothing is scanned there */
   function helperPages() {
-    return [{ id: 'viagogo', label: 'viagogo', pages: [{ key: 'confirmed', label: 'listing confirmed page' }, { key: 'listings', label: 'my listings page' }, { key: 'sales', label: 'my sales page' }, { key: 'price', label: 'setting a price (sell)' }, { key: 'sell', label: 'selling: last sales' }, { key: 'event', label: 'event page drawer' }], badges: null }];
+    return [{ id: 'viagogo', label: 'viagogo', pages: [{ key: 'confirmed', label: 'listing confirmed page' }, { key: 'listings', label: 'my listings page' }, { key: 'sales', label: 'my sales page' }, { key: 'price', label: 'setting a price (sell)' }, { key: 'sell', label: 'selling: last sales' }, { key: 'event', label: 'event page drawer' }], badges: null },
+      { id: 'stubhub', label: 'StubHub', pages: [{ key: 'event', label: 'event page drawer' }, { key: 'listings', label: 'my listings page' }, { key: 'sales', label: 'my sales page' }], badges: null }];
   }
 
   function notifyType(key) { return NOTIFY_TYPES.find(t => t.key === key); }
@@ -287,8 +323,8 @@
    *   team   - shared by everyone (how often events are scanned)
    *   device - this PC only (look and on-site panels)
    *   user   - each person (notifications, topics, defaults for new requests) */
-  const TEAM_KEYS = ['autoMin', 'eventCheckMin', 'sweepMin', 'lastSaleScanMin', 'lastSaleEvents', 'fxOverride', 'buyLimits', 'eventBuyLimits', 'vgScore'];
-  const DEVICE_KEYS = ['theme', 'sidebarMode', 'panels', 'listSort', 'selectSeats', 'pcNotify', 'lastSaleScan', 'vgAutoScan'];
+  const TEAM_KEYS = ['autoMin', 'eventCheckMin', 'sweepMin', 'lastSaleScanMin', 'lastSaleEvents', 'fxOverride', 'buyLimits', 'eventBuyLimits', 'vgScore', 'listScanMin'];
+  const DEVICE_KEYS = ['theme', 'sidebarMode', 'panels', 'listSort', 'selectSeats', 'pcNotify', 'lastSaleScan', 'vgAutoScan', 'shAutoScan'];
 
   function scopeOf(key) {
     if (TEAM_KEYS.includes(key)) return 'team';
@@ -307,8 +343,9 @@
   }
 
   SK.settings = {
+    teamUpgraded, patchUpgraded,
     NOTIFY_TYPES, DEFAULTS, normalize, panelOn, badgesOn, notifyType, showsHere, helperPages,
-    TEAM_KEYS, DEVICE_KEYS, scopeOf, splitChanges,
+    TEAM_KEYS, DEVICE_KEYS, LIST_SCAN_CHOICES, scopeOf, splitChanges,
     teamPart: raw => partOf(raw, 'team'),
     devicePart: raw => partOf(raw, 'device'),
     userPart: raw => partOf(raw, 'user')

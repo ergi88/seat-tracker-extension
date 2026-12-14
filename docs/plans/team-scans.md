@@ -10,6 +10,13 @@ It replaces parts of the earlier market-scans plan (removed 2026-12-03): the tea
 (`vg_market_scans`, `vg_market_listings`), the newest-2 rule (already gone), and Save scan by itself
 after every complete scan.
 
+**Superseded in part (7.17.0, 2026-12-11):** [listing-scans.md](listing-scans.md) replaces this plan's
+scan by itself on an open event page, at most once an hour for the team (the gate's "stored in the
+last 60 minutes" rule and the hold after a scan that added nothing), and the worth-saving skip
+(section 4.3; the function is kept but nothing stores by it). Event pages are now scanned on the
+team's schedule in a background tab, every complete scan is stored, and × deletes any stored scan,
+not only the newest. The summaries, the daily records and the per-event lease stay as described here.
+
 ## 0. Where things stand before this plan
 
 Everything below is in the working tree of both repos, **uncommitted**. `schema.sql` has not been run in

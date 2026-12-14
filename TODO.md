@@ -26,24 +26,6 @@ carries `vgEventId`):
 3. The drawer already knows its viagogo event id (`VG.eventIdOf(location)`) —
    pass it into `teamAt` next to `eventKey`.
 
-## viagogo listings map
-
-**What:** the viagogo market drawn on the venue's map, as the seat map is: each
-section coloured by its cheapest listing and labelled with its listings count,
-from the event's newest stored scan. Decided 2026-12-05 with Features per event
-(docs/plans/event-features.md, 3.4): later, not built with it.
-
-**Why it is parked:** the stored scans (`vg_scans` with their rows) and the
-venue maps exist; it is a screen of its own, bigger than the checklist.
-
-**How to build it:**
-
-1. A "Market" mode on the app's map, from the event's newest stored scan.
-2. Colour each section by its cheapest price.
-3. Label it with its listings count.
-4. Tap a section for its listings, with the vgview filters.
-5. The same map in the drawer later.
-
 ## Undercut alert
 
 A teammate (or an outsider) listing below you in a section you are in is the
