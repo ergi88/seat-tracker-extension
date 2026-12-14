@@ -1022,7 +1022,15 @@
 .dr-prices-head .spacer { flex: 1; }
 .dr-prices-head select { width: auto; font-size: 12px; padding: 1px 4px; }
 .dr-prices-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 3px; }
-.dr-prices-row { display: grid; grid-template-columns: 64px 100px 1fr; align-items: center; gap: 8px; }
+.dr-prices-row { display: grid; grid-template-columns: 64px 100px auto 1fr; align-items: center; gap: 8px; }
+/* a section's known prices (listing-score.md 15.3): one click puts it in the box */
+.dr-prices-labels { display: flex; flex-wrap: wrap; gap: 3px; }
+.dr-prices-labels .dr-price-label { padding: 0 6px; font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.dr-prices-labels .dr-price-label.on { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+.dr-face-labels { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; width: 100%; }
+.dr-face-labels .m { width: auto; }
+.dr-face-label { padding: 0 6px; border: 1px solid var(--line); border-radius: 999px; font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.dr-face-label.on { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
 .dr-prices-row input, .dr-prices-paste { padding: 2px 6px; font-size: 12px; }
 .dr-prices-row input { width: 90px; text-align: right; font-variant-numeric: tabular-nums; }
 .dr-prices-pastebox { display: flex; align-items: flex-start; gap: 6px; }
@@ -1033,5 +1041,12 @@
 
 /* the stage (listing-score.md 7): the linked event's, Passed / Undo passed */
 .dr-stage-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 0 0 6px; font-size: 12px; }
+.dr-stage-line .spacer { flex: 1; }
+.dr-stage-line .dr-buy { font-weight: 600; color: var(--accent); text-decoration: none; }
+.dr-stage-line .dr-buy:hover { text-decoration: underline; }
+/* "$80 x1.8 ($100)": what a listing is listed at (owner, 2026-12-13) */
+.dr-mult .dr-listed { color: var(--muted); font-weight: 400; }
+.dr-margin-line .dr-margin-input { width: 56px; max-width: 56px; flex: none; box-sizing: border-box; padding: 0 4px; font-size: 12px; text-align: right; font-variant-numeric: tabular-nums; }
+.dr-margin-line .mini { margin-left: 4px; }
 .dr-stage-line .m { color: var(--muted); }
 .dr-stage-line .lane-passed, .dr-stage-line .lane-review { color: var(--muted); }

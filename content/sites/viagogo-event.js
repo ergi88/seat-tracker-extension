@@ -766,6 +766,7 @@
       const { ui: u } = await chrome.storage.local.get("ui");
       faceLinks = (u && u.vgFace) || {};
       vgPrices = keptPrices((u && u.vgPrices) || {});
+      vgMargin = Number.isFinite(Number(u && u.vgMargin)) && u.vgMargin !== null ? Number(u.vgMargin) : null;
     } catch (e) {
       /* nothing linked */
     }
@@ -3015,13 +3016,17 @@
   /* ---------------- the listing score (docs/plans/listing-score.md) ---- *
    * Each listing's sell price (the scan's price taken back through the
    * margin, less viagogo's cut) over its section's face value, on the
-   * owner's curve: x2 net is 80. A face value is the team's price list or
-   * the site's own price, never what someone paid; else prices kept on this
-   * PC with Use here (the prices panel); else a face-value code linked on
-   * this PC (the dearest of a split section). Worked out once per
-   * drawing (curScore), and kept with every stored scan (summary.score). */
+   * owner's curve: x2 net is 80. A section is scored with (15.3): the price
+   * kept on this PC with Use here (the prices panel); else the team's price
+   * for the section (Save for team on an event with a ticket site); else the
+   * dearest it is known to have — the team's price list or the site's own
+   * price (never what someone paid), else a face-value code linked on this
+   * PC. Several known prices show the multiplier as a range (15.2). Worked
+   * out once per drawing (curScore), and kept with every stored scan
+   * (summary.score). */
 
   const SC = SK.score;
+  let vgMargin = null; // the margin set on this PC (the box in the margin line; ui.vgMargin), or null
   let curScore = null; // the event's score as this drawing shows it
   let scoreWhy = false; // the event score's breakdown is open
   const bandClass = (score) => (score === null || score === undefined ? "" : "sc-" + SC.band(score));
@@ -3031,29 +3036,41 @@
   };
   const scoreSettings = () => (state && state.settings && state.settings.vgScore) || SK.settings.normalize({}).vgScore;
 
-  /* skipHere: leave out the prices kept on this PC (the prices panel's rows)
-   * -> { amount, currency, split } | null */
-  function faceForScore(s, tracked, skipHere) {
-    if (tracked) {
-      const r = VG.sectorFor(tracked, s.label);
-      const sec = ["matched", "remembered"].includes(r.how) && tracked.sectors.find((x) => x.code === r.code);
-      /* the price list, else the site's price (a learned row: the site's beside it); a range at its dearest */
-      const face = sec && SC.faceOfPrice(sec.price);
-      if (face) return face;
-    }
-    if (!skipHere) {
-      const h = hereFace(s);
-      if (h) return h;
-    }
+  /* the prices the team's event knows for a section: its sector's price-list
+   * row, else the site's price (both ends of a range) -> [{ amount, currency }] */
+  function eventPrices(s, tracked) {
+    if (!tracked) return [];
+    const r = VG.sectorFor(tracked, s.label);
+    const sec = ["matched", "remembered"].includes(r.how) && tracked.sectors.find((x) => x.code === r.code);
+    return sec ? SC.knownPricesOf(sec.price) : [];
+  }
+  /* every price a section is known to have, automatically: the event's, else
+   * the face-value code's on this PC (each sector the section stands for) */
+  function knownPrices(s, tracked) {
+    const known = eventPrices(s, tracked);
+    if (known.length) return known;
     const f = faceOf(s.label);
-    if (f && f.secs.length) {
-      return { amount: f.secs[0].price, currency: f.L.face.currency, split: f.secs[0].price !== f.secs[f.secs.length - 1].price };
-    }
-    return null;
+    return f ? f.secs.map((x) => ({ amount: x.price, currency: f.L.face.currency })) : [];
+  }
+  /* the team's price for a section (extra.viagogo.faces, bg/events.js saveViagogoFaces) */
+  function teamFace(s, tracked) {
+    const all = tracked && tracked.viagogo && tracked.viagogo.faces;
+    const f = all && all[VG.sectionKey(s.label)];
+    return f && Number(f.amount) > 0 ? { amount: Number(f.amount), currency: f.currency, from: "team", by: f.by || null } : null;
+  }
+
+  /* the price a section is scored with, and every price it is known to have.
+   * skip: "here" leaves out the price kept on this PC, "picked" this PC's and
+   * the team's (the automatic price)
+   * -> { amount, currency, split, picked, from, prices, range } | null */
+  function faceForScore(s, tracked, skip) {
+    const picked = skip === "picked" ? null : (skip !== "here" && hereFace(s)) || teamFace(s, tracked);
+    return SC.sectionFace(knownPrices(s, tracked), picked);
   }
 
   /* the team's viagogo listings on this event, yours and your teammates':
-   * the margin is measured on the ones the scan shows */
+   * the margin is measured only on the ones the scan marks "Your listing"
+   * (SC.marginOf, 15.1) — viagogo shows every viewer prices relative to them */
   function teamListingsHere(tracked) {
     const own = ((state && state.listings) || [])
       .filter((l) => (l.market || "viagogo") === "viagogo" && String(l.vgEventId || "") === String(eventId))
@@ -3075,8 +3092,8 @@
     const kind = M.kindOf({ signedIn: rows.some((r) => !r.anon), rows });
     const stored = saved.filter((x) => x.summary && x.summary.kind === kind);
     const margin = SC.marginOf({
-      rows, teamListings: teamListingsHere(tracked), rates: fxRates(), kind, settings: set,
-      snapshots: stored.filter((x) => x.summary.score).map((x) => ({ at: x.at, kind, margin: x.summary.score.margin })),
+      rows, teamListings: teamListingsHere(tracked), rates: fxRates(), kind, settings: set, override: vgMargin,
+      snapshots: stored.filter((x) => x.summary.score).map((x) => ({ at: x.at, v: x.summary.score.v, kind, margin: x.summary.score.margin })),
     });
     /* demand: the stored scans' deltas; viagogo's last sales only with under 2 of them */
     const now = Date.now();
@@ -3128,10 +3145,10 @@
       if (best.length) main.append(document.createTextNode(` · best ${best.join(" · ")}`));
     }
     line.append(main, ui.el("span", "m dr-priced", `${e.priced} of ${e.of} ${e.of === 1 ? "section" : "sections"} priced`));
-    if (e.priced < e.of || hereNow())
-      line.append(ui.button(pricesOpen ? "Close prices" : "Add prices", "mini dr-addprices", () => (pricesOpen ? closePrices() : openPrices()),
-        "Face values for the sections with none: kept on this PC, or saved for the team"));
-    wrap.append(ui.el("div", "dr-margin-line", SC.marginLine(e.margin, scoreSettings())));
+    /* every section's price can change there, priced or not (15.3) */
+    line.append(ui.button(pricesOpen ? "Close prices" : e.priced < e.of ? "Add prices" : "Prices", "mini dr-addprices", () => (pricesOpen ? closePrices() : openPrices()),
+      "Every section's face value, the one in use filled in: change one, keep it on this PC or save it for the team"));
+    wrap.append(marginLineEl(e.margin));
     if (scoreWhy && e.state === "scored") {
       const why = ui.el("div", "dr-score-why");
       why.append(ui.el("span", "m", "The sections' scores, weighted by the tickets listed in each; sections with no face value are left out."));
@@ -3140,6 +3157,52 @@
       wrap.append(why);
     }
     return wrap;
+  }
+
+  /* "Margin [25]% · from 2 of your listings · viagogo cut 10%": the box holds
+   * the margin in use; a change is kept on this PC for every event and beats
+   * the measured one (still shown beside it); back to the measured or
+   * default margin, or emptied, it is let go (owner, 2026-12-13) */
+  function marginLineEl(m) {
+    const parts = SC.marginParts(m, scoreSettings());
+    const line = ui.el("div", "dr-margin-line");
+    const input = ui.el("input", "dr-margin-input");
+    input.type = "number";
+    input.min = "0";
+    input.max = "100";
+    input.step = "0.5";
+    input.value = String(Math.round(m.pct * 1000) / 10);
+    input.setAttribute("aria-label", "Margin %");
+    input.title = "What viagogo adds to a listing's price for the viewer: shown price + margin = listed price. Kept on this PC for every event; empty or back at the measured margin uses that again";
+    input.addEventListener("change", () => setMargin(input.value));
+    line.append(document.createTextNode("Margin "), input, document.createTextNode(`%${parts.from} · ${parts.cut}`));
+    if (m.from === "set") line.append(" ", ui.button("Auto", "mini ghost", () => setMargin(""), "Let the margin go back to the one measured from your listings, else the last measured, else the team's default"));
+    return line;
+  }
+  async function setMargin(raw) {
+    const n = Number(String(raw).replace(",", "."));
+    let next = String(raw).trim() === "" || !Number.isFinite(n) ? null : Math.min(100, Math.max(0, n)) / 100;
+    if (next !== null) {
+      /* back at what it would be without it: let it go */
+      const was = vgMargin;
+      vgMargin = null;
+      const auto = scoreNow(signedIn() ? trackedEvent() : null);
+      vgMargin = was;
+      if (auto && Math.abs(auto.margin.pct - next) < 0.0005) next = null;
+    }
+    vgMargin = next;
+    try {
+      const { ui: u } = await chrome.storage.local.get("ui");
+      const keep = Object.assign({}, u || {});
+      if (next === null) delete keep.vgMargin;
+      else keep.vgMargin = next;
+      await chrome.storage.local.set({ ui: keep });
+    } catch (e) {
+      /* kept in memory for this page */
+    }
+    note(next === null ? "Margin: measured again (or the default)." : `Margin ${Math.round(next * 1000) / 10}% kept on this PC.`);
+    lastBodySig = null;
+    render();
   }
 
   /* Score: Any / 50+ / 80+ / 90+ (sections By section, listings By price) */
@@ -3176,6 +3239,12 @@
     return box;
   }
 
+  /* "x0.46–1.9" across a section's prices (15.2), else "x1.4" */
+  const multRange = (x) => (x.range ? `${F.multText(x.range[0])}–${F.multText(x.range[1]).slice(1)}` : F.multText(x.mult));
+  /* why a section is scored with the face value it has */
+  const faceWhy = (x) =>
+    x.from === "here" ? " (yours, kept on this PC)" : x.from === "team" ? " (the team's)" : x.split ? " (the dearest of the section's prices)" : "";
+
   /* a section's score, in the By section table */
   function secScoreCell(s) {
     const x = curScore && curScore.sections[s.key];
@@ -3190,22 +3259,46 @@
       td.classList.add(bandClass(x.score));
       td.textContent = SC.text(x.score, x.plus);
       if (x.lowData) td.append(ui.el("small", null, "low data"));
-      td.title = `${F.multText(x.mult)} at the cheapest 25% of tickets${x.lowData ? " · fewer than 3 listings" : ""} · open the section for how it is made`;
+      td.title = `${F.multText(x.mult)} at the cheapest 25% of tickets${x.range ? ` (${multRange(x)} across the section's prices)` : ""}${x.lowData ? " · fewer than 3 listings" : ""} · open the section for how it is made`;
     }
     return td;
   }
 
-  /* a listing's multiplier: "x1.4" in its score's colour, "—" with no face value */
+  /* a listing's multiplier: "x1.4" in its score's colour, "x0.46–1.9" over a
+   * section with several prices (the colour still the price in use's), "—"
+   * with no face value */
   function multEl(tag, r) {
     const x = !r.sold && curScore ? curScore.listings[String(r.id)] : null;
     const sec = curScore && curScore.sections[M.keyOf(r)];
-    const el = ui.el(tag, "dr-mult" + (x ? " " + bandClass(x.score) : ""), x ? F.multText(x.mult) : sec && sec.noRate ? "no rate" : "—");
-    if (x && sec) {
-      const cur = r.currency || currencyOfStore();
-      const sell = SC.sellPrice(r.price, curScore.margin.pct, scoreSettings().cut);
-      el.title = `Score ${SC.text(x.score, x.plus)} · sells for ${P.formatMoney(sell, cur)} after the margin and viagogo's cut · face ${faceMoney(sec.face, sec.faceCur)}`;
+    const el = ui.el(tag, "dr-mult" + (x ? " " + bandClass(x.score) : ""), x ? multRange(x) : sec && sec.noRate ? "no rate" : "—");
+    if (r.sold || !curScore || !(r.price > 0)) return el;
+    /* what it is listed at: the shown price plus the margin, "$80 x1.8 ($100)" (owner, 2026-12-13) */
+    const cur = r.currency || currencyOfStore();
+    const set = scoreSettings();
+    const margin = curScore.margin.pct;
+    el.append(" ", ui.el("span", "dr-listed", `(${P.formatMoney(SC.listedPrice(r.price, margin), cur)})`));
+    const lines = SC.multWhy({ price: r.price, currency: cur, margin, cut: set.cut, face: sec ? sec.face : null, faceCur: sec ? sec.faceCur : null, rates: fxRates() },
+      (n, c) => (c === cur ? P.formatMoney(n, c) : faceMoney(n, c)));
+    if (x) {
+      if (x.range) lines.push(`${multRange(x)} across the section's prices`);
+      const why = sec ? faceWhy(sec) : "";
+      lines.push(`Score ${SC.text(x.score, x.plus)}${why ? ` · face${why}` : ""}`);
     }
+    lines.push(SC.marginLine(curScore.margin, set));
+    el.title = lines.join("\n");
     return el;
+  }
+
+  /* a section's known prices as labels, the one in use marked */
+  function faceLabels(x) {
+    const box = ui.el("span", "dr-face-labels");
+    box.append(ui.el("span", "m", x.prices.length === 1 ? "Price" : "Prices"));
+    for (const p of x.prices) {
+      const n = inPanel(p, x.faceCur);
+      const on = n !== null && Math.abs(n - x.face) < 0.005;
+      box.append(ui.el("span", "dr-face-label" + (on ? " on" : ""), faceMoney(p.amount, p.currency)));
+    }
+    return box;
   }
 
   /* how a section's score is made, in its detail */
@@ -3217,10 +3310,11 @@
     const box = ui.el("div", "dr-score-why");
     box.append(
       ui.el("b", bandClass(x.score), `Score ${SC.text(x.score, x.plus)}${x.lowData ? " · low data" : ""}`),
-      ui.el("span", null, `${F.multText(x.mult)} → base ${Math.round(x.base)}`),
+      ui.el("span", null, `${F.multText(x.mult)} → base ${Math.round(x.base)}${x.range ? ` · ${multRange(x)} across the section's prices` : ""}`),
       ui.el("span", null, `profit ${signedNum(x.adj.profit)} · demand ${signedNum(x.adj.demand)} · competition ${signedNum(x.adj.competition)}`),
-      ui.el("span", "m", `the cheapest 25% of tickets, ${P.formatMoney(x.p25, cur)}, sells for ${P.formatMoney(sell, cur)} · face ${faceMoney(x.face, x.faceCur)}${x.split ? " (the dearest of the section's prices)" : ""}`),
+      ui.el("span", "m", `the cheapest 25% of tickets, ${P.formatMoney(x.p25, cur)}, sells for ${P.formatMoney(sell, cur)} · face ${faceMoney(x.face, x.faceCur)}${faceWhy(x)}`),
     );
+    if (x.prices && x.prices.length) box.append(faceLabels(x));
     return box;
   }
 
@@ -3302,6 +3396,15 @@
     if (!st) return null;
     const line = ui.el("div", "dr-stage-line");
     line.append(ui.el("span", "m", "Stage: "), ui.el("b", "lane-" + st.lane, SK.events.laneLabel(st.lane)));
+    /* the event is known: its buy page (the ticket site's event page, or a hand-made event's ticket link) */
+    if (st.ev.url) {
+      const a = ui.el("a", "dr-buy", st.ev.site ? `Buy on ${st.ev.siteLabel || siteLabel(st.ev.site)} ↗` : "Buy tickets ↗");
+      a.href = st.ev.url;
+      a.target = "_blank";
+      a.rel = "noopener";
+      a.title = `#${st.ev.num} ${st.ev.title}: where its tickets are sold`;
+      line.append(ui.el("span", "spacer"), a);
+    }
     if (st.ev.site) return line; // a tracked event is never Passed
     const b = ui.button(st.pinned ? "Undo passed" : "Passed", "mini", () => setPassed(st.ev, !st.pinned, b),
       st.pinned ? "Back to the stage the team sees"
@@ -3324,13 +3427,18 @@
     render();
   }
 
-  /* ---------------- the prices panel (docs/plans/listing-score.md 6) --- *
-   * Face values for the sections that have none, typed or pasted. Use here
-   * keeps them on this PC for this viagogo event (ui.vgPrices, until the day
-   * after the event) and the score uses them at once. Save for team puts
-   * them on the team's price list: on the event this page is linked to; on
-   * a guessed event only once you say it is that one (the pairing question);
-   * with no event, on a hand-made event made from the page. */
+  /* ---------------- the prices panel (docs/plans/listing-score.md 6, 15.3)
+   * Every section with listings, its box holding the price the score uses
+   * (this PC's, the team's, else the automatic one) and its known prices as
+   * labels: click one, type, or paste a list. Use here keeps on this PC, for
+   * this viagogo event (ui.vgPrices, until the day after the event), the
+   * boxes that differ from the team's and the automatic price; the score
+   * uses them at once. Save for team, on an event with a ticket site, keeps
+   * the changed boxes for the whole team per viagogo section (the site's
+   * prices and the price list stay as they are); a box put back to the
+   * automatic price drops the team's. On a hand-made event, or with no event
+   * (a hand-made one made from the page), the prices go on the team's price
+   * list. Never onto a guessed event without the pairing question. */
 
   let vgPrices = {}; // viagogo event id -> { currency, prices: { label: amount }, until }
   let pricesOpen = false;
@@ -3353,7 +3461,7 @@
   function hereFace(s) {
     const x = hereNow();
     const a = x ? Number(x.prices[s.label]) : 0;
-    return a > 0 ? { amount: a, currency: x.currency, split: false } : null;
+    return a > 0 ? { amount: a, currency: x.currency, from: "here" } : null;
   }
   async function saveHere() {
     try {
@@ -3386,17 +3494,32 @@
     render();
   }
 
-  /* the sections with listings and no face value from the team, the site or
-   * a face link; those priced with Use here stay, so their prices can change */
-  function pricesRows(tracked) {
+  /* every section with listings, priced or not: its price can change here */
+  function pricesRows() {
     if (!curScore) return [];
     return Object.values(store.sections)
       .filter((s) => {
         const x = curScore.sections[s.key];
-        return x && x.listings > 0 && !faceForScore(s, tracked, true);
+        return x && x.listings > 0;
       })
       .sort((a, b) => a.label.localeCompare(b.label, "en", { numeric: true }));
   }
+
+  /* a price in the panel's currency, as a box holds it: converted at the
+   * day's rate when it is in another one; null with no rate */
+  const WHOLE_CUR = ["ALL", "RSD", "JPY", "HUF", "ISK", "KRW"];
+  function inPanel(p, cur) {
+    if (!p || !(Number(p.amount) > 0)) return null;
+    if (!p.currency || p.currency === cur) return Number(p.amount);
+    const n = F.convert(Number(p.amount), p.currency, cur, fxRates());
+    if (!(n > 0)) return null;
+    return WHOLE_CUR.includes(cur) ? Math.round(n) : Math.round(n * 100) / 100;
+  }
+  /* a box's amount is that price (null: no price) */
+  const samePrice = (amount, p, cur) => {
+    const n = p ? inPanel(p, cur) : null;
+    return amount === null || n === null ? amount === n : Math.abs(amount - n) < 0.005;
+  };
 
   /* the venue this page names, when Seat Tracker has it */
   function pageVenue() {
@@ -3419,23 +3542,39 @@
     return SC.currencyOfCountry(venue && venue.country);
   }
 
-  /* what a section's box holds: typed, else the price kept here */
-  function boxOf(label) {
-    if (pricesTyped.has(label)) return pricesTyped.get(label);
-    const x = hereNow();
-    return x && Number(x.prices[label]) > 0 ? String(x.prices[label]) : "";
+  /* what a section's box holds: typed, else the price the score uses, in the panel's currency */
+  function boxOf(s, tracked) {
+    if (pricesTyped.has(s.label)) return pricesTyped.get(s.label);
+    const n = inPanel(faceForScore(s, tracked), pricesCurrency(tracked));
+    return n === null ? "" : String(n);
   }
-  /* -> { prices: [{ label, amount }], bad: [label] } (a box that is not a price) */
-  function pricesOfBoxes(rows) {
-    const prices = [], bad = [];
+  /* -> { cur, boxes: [{ s, typed, amount | null, face }], bad: [label] } (a box that is not a price) */
+  function boxPrices(rows, tracked) {
+    const cur = pricesCurrency(tracked);
+    const boxes = [], bad = [];
     for (const s of rows) {
-      const raw = String(boxOf(s.label)).trim();
-      if (!raw) continue;
-      const n = SC.parseAmount(raw);
-      if (n > 0) prices.push({ label: s.label, amount: n });
-      else bad.push(s.label);
+      const raw = String(boxOf(s, tracked)).trim();
+      const n = raw ? SC.parseAmount(raw) : null;
+      if (raw && !(n > 0)) { bad.push(s.label); continue; }
+      boxes.push({ s, typed: pricesTyped.has(s.label), amount: n > 0 ? Math.round(n * 100) / 100 : null, face: faceForScore(s, tracked) });
     }
-    return { prices, bad };
+    return { cur, boxes, bad };
+  }
+  /* what the whole team scores a section with when no one has picked a
+   * price: the event's dearest (a face-value code is this PC's alone) */
+  const teamAutoOf = (s, tracked) => SC.sectionFace(eventPrices(s, tracked), null);
+  /* the boxes Save for team sends: those typed or clicked, and the prices
+   * kept on this PC; amount null drops the team's (back to automatic) */
+  function teamChanges(boxes, tracked) {
+    const out = [];
+    for (const b of boxes) {
+      if (b.typed) {
+        const back = b.amount === null || samePrice(b.amount, teamAutoOf(b.s, tracked), pricesCurrency(tracked));
+        if (back) { if (teamFace(b.s, tracked)) out.push({ label: b.s.label, amount: null }); }
+        else out.push({ label: b.s.label, amount: b.amount });
+      } else if (b.face && b.face.from === "here") out.push({ label: b.s.label, amount: b.amount });
+    }
+    return out;
   }
 
   function fillPrices(rows) {
@@ -3444,26 +3583,37 @@
     const onPage = new Set(Object.values(store.sections).map((s) => U.normKey(s.label)));
     pricesUnknown = {
       missing: unknown.filter((n) => !onPage.has(U.normKey(n))),
-      priced: unknown.filter((n) => onPage.has(U.normKey(n))),
+      idle: unknown.filter((n) => onPage.has(U.normKey(n))),
     };
     lastBodySig = null;
     render();
   }
 
   function useHere(rows, tracked) {
-    const { prices, bad } = pricesOfBoxes(rows);
+    const { cur, boxes, bad } = boxPrices(rows, tracked);
     if (bad.length) return note(`Not a price: ${bad.join(", ")}.`, true);
     const was = hereNow();
     const keep = {};
     /* a section not in the rows now (no listings in this scan) keeps its price */
-    if (was) for (const [k, v] of Object.entries(was.prices)) if (!rows.some((s) => s.label === k)) keep[k] = v;
-    for (const p of prices) keep[p.label] = p.amount;
-    if (Object.keys(keep).length) vgPrices[eventId] = { currency: pricesCurrency(tracked), prices: keep, until: hereUntil(tracked) };
+    if (was) for (const [k, v] of Object.entries(was.prices)) {
+      if (rows.some((s) => s.label === k)) continue;
+      const n = inPanel({ amount: v, currency: was.currency }, cur);
+      if (n) keep[k] = n;
+    }
+    /* only what differs from the team's price, else the automatic one: a box
+       put back to it keeps nothing here */
+    let n = 0;
+    for (const b of boxes) {
+      if (b.amount === null || samePrice(b.amount, teamFace(b.s, tracked) || faceForScore(b.s, tracked, "picked"), cur)) continue;
+      keep[b.s.label] = b.amount;
+      n++;
+    }
+    if (Object.keys(keep).length) vgPrices[eventId] = { currency: cur, prices: keep, until: hereUntil(tracked) };
     else delete vgPrices[eventId];
     saveHere();
     pricesTyped.clear();
-    note(prices.length
-      ? `${U.plural(prices.length, "price")} kept on this PC for this event: the score uses ${prices.length === 1 ? "it" : "them"} now.`
+    note(n
+      ? `${U.plural(n, "price")} kept on this PC for this event: the score uses ${n === 1 ? "it" : "them"} now.`
       : "No price is kept on this PC for this event now.");
     lastBodySig = null;
     render();
@@ -3475,9 +3625,12 @@
   async function pricesGo(step, rows, tracked, opts) {
     const E = SK.events;
     opts = opts || {};
-    const { prices, bad } = pricesOfBoxes(rows);
+    const { boxes, bad } = boxPrices(rows, tracked);
     if (bad.length) return note(`Not a price: ${bad.join(", ")}.`, true);
-    if (!prices.length) return note("Type a price first.", true);
+    /* on the event's price list: what differs from what the team has, at a price */
+    const prices = teamChanges(boxes, tracked).filter((p) => p.amount > 0);
+    const faces = teamChanges(boxes, tracked);
+    if (!faces.length) return note("Nothing changed: type or pick a price first.", true);
     const linked = linkedEvent();
     /* prices never go onto a guessed event without the answer */
     if (step === "start" && !linked && tracked) {
@@ -3516,7 +3669,13 @@
           msg = { eventKey: null, draft: E.formFields(d), confirmed: !!opts.confirmed };
         }
       }
-      if (msg) {
+      const target = msg && msg.eventKey ? (state.events || []).find((e) => e.key === msg.eventKey) : null;
+      if (msg && target && target.site) {
+        /* an event with a ticket site: the team's price per viagogo section */
+        const out = await ui.send("saveViagogoFaces", { eventKey: msg.eventKey, vgEventId: eventId, currency, faces });
+        facesSaved(out, faces);
+      } else if (msg) {
+        if (!prices.length) throw new Error("Type a price first.");
         const out = await ui.send("savePricesForTeam", Object.assign(msg, { vgEventId: eventId, currency, prices }));
         if (out && out.confirm) pricesAsk = { step: "move", text: out.text };
         else pricesSaved(out, prices);
@@ -3527,6 +3686,28 @@
     pricesBusy = false;
     lastBodySig = null;
     render();
+  }
+
+  /* saved for the team: this PC's prices for those sections go, so the team's is the one used */
+  function facesSaved(out, faces) {
+    const x = hereNow();
+    if (x) {
+      for (const f of faces) delete x.prices[f.label];
+      if (!Object.keys(x.prices).length) delete vgPrices[eventId];
+      saveHere();
+    }
+    pricesTyped.clear();
+    pricesPaste = "";
+    pricesUnknown = null;
+    pricesAsk = null;
+    pricesOpen = false;
+    const set = faces.filter((f) => f.amount > 0).length;
+    const back = faces.length - set;
+    const parts = [];
+    if (set) parts.push(`${U.plural(set, "price")} saved for the team. Every PC scores ${set === 1 ? "its section" : "those sections"} with ${set === 1 ? "it" : "them"} now.`);
+    if (back) parts.push(`${U.plural(back, "section")} back to the automatic price.`);
+    note(out && out.changed === false ? "The team has these prices already." : parts.join(" "));
+    refresh();
   }
 
   function pricesSaved(out, prices) {
@@ -3575,42 +3756,66 @@
     return box;
   }
 
+  /* where a row's price comes from, in a few words */
+  function pricesWhy(f, typed) {
+    if (typed) return "changed, not kept yet";
+    if (!f) return "no price";
+    if (f.from === "here") return "kept on this PC";
+    if (f.from === "team") return "the team's";
+    return f.split ? "the dearest" : "automatic";
+  }
+
   function pricesPanel(tracked) {
-    const rows = pricesRows(tracked);
-    const here = hereNow();
+    const rows = pricesRows();
     const box = ui.el("div", "dr-prices-panel");
     const head = ui.el("div", "dr-prices-head");
+    const curNow = pricesCurrency(tracked);
+    const team = !!(tracked && tracked.site);
     head.append(
-      ui.el("b", null, rows.length ? `Face values for ${U.plural(rows.length, "section")}` : "Every section has a face value"),
-      ui.el("span", "m", "What the ticket site sells one ticket for."),
+      ui.el("b", null, rows.length ? `Face values for ${U.plural(rows.length, "section")}` : "No section has listings"),
+      ui.el("span", "m", "What the ticket site sells one ticket for: the score uses the price in each box. Click a known price, or type one."),
       ui.el("span", "spacer"),
     );
     const cur = ui.el("select", "dr-prices-cur");
     cur.setAttribute("aria-label", "Currency of these prices");
-    const curNow = pricesCurrency(tracked);
     for (const c of P.CURRENCIES) {
       const o = ui.el("option", null, c);
       o.value = c;
       o.selected = c === curNow;
       cur.append(o);
     }
-    cur.addEventListener("change", () => { pricesCur = cur.value; });
+    /* the boxes not typed in follow the currency, converted */
+    cur.addEventListener("change", () => { pricesCur = cur.value; lastBodySig = null; render(); });
     head.append(cur, ui.button("✕", "ghost icon", () => closePrices(), "Close"));
     box.append(head);
 
     const ul = ui.el("ul", "dr-prices-list");
     for (const s of rows) {
       const li = ui.el("li", "dr-prices-row");
+      const f = faceForScore(s, tracked);
       const input = ui.el("input");
       input.type = "text";
       input.inputMode = "decimal";
       input.placeholder = "price";
-      input.value = boxOf(s.label);
+      input.value = boxOf(s, tracked);
       input.setAttribute("aria-label", `Face value of ${s.label}`);
       input.addEventListener("input", () => pricesTyped.set(s.label, input.value));
+      /* the prices the section is known to have, as labels: one click puts it in the box */
+      const labels = ui.el("span", "dr-prices-labels");
+      const inBox = SC.parseAmount(input.value);
+      for (const p of (f && f.prices) || []) {
+        const n = inPanel(p, curNow);
+        const on = n !== null && inBox > 0 && Math.abs(n - inBox) < 0.005;
+        labels.append(ui.button(faceMoney(p.amount, p.currency), "mini dr-price-label" + (on ? " on" : ""), () => {
+          if (n === null) return note(`No exchange rate today for ${p.currency}.`, true);
+          pricesTyped.set(s.label, String(n));
+          lastBodySig = null;
+          render();
+        }, p.currency === curNow ? `Use ${faceMoney(p.amount, p.currency)} for ${s.label}` : `Use ${faceMoney(p.amount, p.currency)} for ${s.label}: ${n === null ? "no rate today" : `${n} ${curNow} at today's rate`}`));
+      }
       const x = curScore.sections[s.key];
-      const kept = here && Number(here.prices[s.label]) > 0;
-      li.append(ui.el("b", null, s.label), input, ui.el("span", "m", U.plural(x.listings, "listing") + (kept ? " · kept on this PC" : "")));
+      li.append(ui.el("b", null, s.label), input, labels,
+        ui.el("span", "m dr-prices-why", `${U.plural(x.listings, "listing")} · ${pricesWhy(f, pricesTyped.has(s.label))}`));
       ul.append(li);
     }
     box.append(ul);
@@ -3624,10 +3829,10 @@
     ta.addEventListener("input", () => { pricesPaste = ta.value; });
     paste.append(ta, ui.button("Fill", "mini", () => fillPrices(rows), "Put each pasted price in its section's box"));
     box.append(paste);
-    if (pricesUnknown && (pricesUnknown.missing.length || pricesUnknown.priced.length)) {
+    if (pricesUnknown && (pricesUnknown.missing.length || pricesUnknown.idle.length)) {
       const why = [];
       if (pricesUnknown.missing.length) why.push(`Not on this page: ${pricesUnknown.missing.join(", ")}`);
-      if (pricesUnknown.priced.length) why.push(`Has a face value already: ${pricesUnknown.priced.join(", ")}`);
+      if (pricesUnknown.idle.length) why.push(`No listings in this scan: ${pricesUnknown.idle.join(", ")}`);
       box.append(ui.el("div", "m dr-prices-unknown", why.join(" · ")));
     }
 
@@ -3635,10 +3840,11 @@
     else if (rows.length) {
       const act = ui.el("div", "dr-prices-actions");
       act.append(ui.button("Use here", "", () => useHere(rows, tracked),
-        "Keep these prices on this PC for this viagogo event, until the day after it: the score uses them at once"));
+        "Keep the prices that differ from the team's and the automatic ones on this PC, for this viagogo event, until the day after it: the score uses them at once"));
       if (signedIn()) {
         const b = ui.button(pricesBusy ? "Saving…" : "Save for team", "primary", () => pricesGo("start", rows, tracked),
-          "Put these prices on the team's price list, on the event this page is");
+          team ? "Keep the changed prices for the whole team, per viagogo section, on the event this page is: every PC scores with them. The site's prices and the price list stay as they are; a box put back to the automatic price drops the team's"
+            : "Put these prices on the team's price list, on the event this page is");
         b.disabled = pricesBusy;
         act.append(b);
       }

@@ -18,9 +18,14 @@
   /* the owner's curve: multiplier -> base score, linear between the points */
   const CURVE = [[0, 0], [1, 40], [1.5, 65], [2, 80], [3, 90], [4, 100]];
 
+  /* what a listing scanned at p is listed at: the shown price plus the
+     margin (owner, 2026-12-13: × (1 + margin); shown $80 at 25% is $100) */
+  function listedPrice(p, margin) {
+    return p * (1 + margin);
+  }
   /* what the seller gets for a listing scanned at p (per ticket) */
   function sellPrice(p, margin, cut) {
-    return p / (1 - margin) * (1 - cut);
+    return listedPrice(p, margin) * (1 - cut);
   }
 
   /* linear between points; the first/last segment's ends hold */
@@ -68,20 +73,34 @@
    * shows for it. Measured from the team's listings found in this scan
    * (median; a match outside 0–50% is noise); else the newest measured
    * margin stored with a scan of the same kind; else the team default. */
-  function marginOf({ rows, teamListings, rates, kind, snapshots, settings }) {
+  /* a margin stored before the formula changed (snapshot v1: 1 − shown ÷
+     listed) as × (1 + margin): 20% then is 25% now */
+  const fromOldMargin = m => Math.round(m / (1 - m) * 10000) / 10000;
+
+  /* override: a margin set on this PC (the drawer's box); it beats the
+     measured one, which comes back beside it as measured */
+  function marginOf({ rows, teamListings, rates, kind, snapshots, settings, override }) {
     const byId = new Map();
     for (const l of teamListings || []) if (l && l.listingId != null) byId.set(String(l.listingId), l);
     const found = [];
+    /* viagogo shows every viewer prices relative to them: only the scanner's
+       own listings (rows viagogo marks "Your listing") tell this scan's margin;
+       a teammate's never does (owner, 2026-12-12) */
     for (const r of rows || []) {
-      if (!r || r.id == null || !(r.price > 0)) continue;
+      if (!r || !r.mine || r.id == null || !(r.price > 0)) continue;
       const l = byId.get(String(r.id));
       if (!l || !(l.price > 0)) continue;
       const listed = convert(Number(l.price), l.currency, r.currency, rates);
       if (!(listed > 0)) continue;
-      const pct = 1 - r.price / listed;
-      if (pct >= 0 && pct <= 0.5) found.push(pct);
+      const pct = listed / r.price - 1;
+      if (pct >= 0 && pct <= 1) found.push(pct);
     }
-    if (found.length) return { pct: round4(median(found)), from: 'measured', n: found.length, at: null };
+    const measured = found.length ? round4(median(found)) : null;
+    const set = Number(override);
+    if (override !== null && override !== undefined && override !== '' && Number.isFinite(set) && set >= 0 && set <= 1) {
+      return { pct: round4(set), from: 'set', n: found.length, at: null, measured };
+    }
+    if (found.length) return { pct: measured, from: 'measured', n: found.length, at: null };
 
     let best = null;
     for (const s of snapshots || []) {
@@ -89,9 +108,9 @@
       if (!m || m.from !== 'measured' || s.kind !== kind || !Number.isFinite(m.pct)) continue;
       if (!best || s.at > best.at) best = s;
     }
-    if (best) return { pct: best.margin.pct, from: 'snapshot', n: 0, at: best.at };
+    if (best) return { pct: (best.v || 1) < 2 ? fromOldMargin(best.margin.pct) : best.margin.pct, from: 'snapshot', n: 0, at: best.at };
 
-    const dflt = settings && Number.isFinite(settings.margin) ? settings.margin : 0.15;
+    const dflt = settings && Number.isFinite(settings.margin) ? settings.margin : 0.25;
     return { pct: dflt, from: 'default', n: 0, at: null };
   }
 
@@ -161,7 +180,7 @@
     const set = (ctx && ctx.settings) || {};
     const caps = { profit: Number(set.adjProfit) || 0, demand: Number(set.adjDemand) || 0, competition: Number(set.adjCompetition) || 0 };
     const cut = Number.isFinite(set.cut) ? set.cut : 0.10;
-    const margin = (ctx && ctx.margin) || { pct: Number.isFinite(set.margin) ? set.margin : 0.15, from: 'default', n: 0, at: null };
+    const margin = (ctx && ctx.margin) || { pct: Number.isFinite(set.margin) ? set.margin : 0.20, from: 'default', n: 0, at: null };
     const rates = (ctx && ctx.rates) || {};
     const sections = {}, listings = {};
     let of = 0, priced = 0, tickets = 0;
@@ -179,17 +198,28 @@
       const out = sections[k] = {
         label: s.label || '', listings: live.length, tickets: n, lowData: live.length < LOW_DATA,
         p25: r2(p25), score: null, plus: false, mult: null, base: null, adj: null,
-        face: null, faceCur: null, split: false, noRate: false
+        face: null, faceCur: null, split: false, picked: false, from: null, prices: [], range: null, noRate: false
       };
       const f = ctx && ctx.faceOf ? ctx.faceOf(s) : null;
       if (!f || !(Number(f.amount) > 0)) continue;
       priced++;
-      Object.assign(out, { face: Number(f.amount), faceCur: f.currency || cur, split: !!f.split });
+      Object.assign(out, { face: Number(f.amount), faceCur: f.currency || cur, split: !!f.split, picked: !!f.picked });
+      /* where the price in use came from (here, team, auto) and every price the section is known to have: the labels */
+      out.from = f.from || (f.picked ? 'here' : 'auto');
+      out.prices = (Array.isArray(f.prices) && f.prices.length ? f.prices : [{ amount: Number(f.amount), currency: f.currency || cur }])
+        .map(p => ({ amount: Number(p.amount), currency: p.currency || out.faceCur }));
       const face = convert(Number(f.amount), out.faceCur, cur, rates);
       if (!(face > 0)) { out.noRate = true; continue; }
+      /* several prices (15.2): the multiplier against the dearest and the
+         cheapest; the score stays on the price in use (picked, else the dearest) */
+      const hiFace = f.range && f.range.hi ? convert(Number(f.range.hi.amount), f.range.hi.currency || out.faceCur, cur, rates) : null;
+      const loFace = f.range && f.range.lo ? convert(Number(f.range.lo.amount), f.range.lo.currency || out.faceCur, cur, rates) : null;
+      const ranged = hiFace > 0 && loFace > 0 && hiFace !== loFace;
+      const rangeOf = x => (ranged ? [x / hiFace, x / loFace] : null);
 
       const sell = sellPrice(p25, margin.pct, cut);
       out.mult = sell / face;
+      out.range = rangeOf(sell);
       const base = baseScore(out.mult);
       const adj = {
         profit: r2(profitAdj(sell, face, cur, rates, caps.profit)),
@@ -203,7 +233,7 @@
         const lmult = lsell / face;
         const lbase = baseScore(lmult);
         const ladj = { profit: profitAdj(lsell, face, cur, rates, caps.profit), demand: adj.demand, competition: adj.competition };
-        listings[String(r.id)] = Object.assign({ mult: lmult }, finalScore(lbase, ladj));
+        listings[String(r.id)] = Object.assign({ mult: lmult, range: rangeOf(lsell) }, finalScore(lbase, ladj));
       }
     }
 
@@ -262,7 +292,7 @@
     }
     const m = (e && e.margin) || {};
     return {
-      v: 1, score: e ? e.score : null, plus: !!(e && e.plus), state: e ? e.state : 'review',
+      v: 2, score: e ? e.score : null, plus: !!(e && e.plus), state: e ? e.state : 'review',
       priced: e ? e.priced : 0, of: e ? e.of : 0,
       margin: { pct: m.pct, from: m.from, n: m.n || 0, at: m.at === undefined ? null : m.at },
       sections
@@ -317,14 +347,43 @@
 
   const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   /* "Margin 20% · from 3 team listings · viagogo cut 10%" */
-  function marginLine(m, settings) {
+  /* the margin line in its parts: the drawer puts a box where pct is */
+  function marginParts(m, settings) {
     const pct = x => `${Math.round((Number(x) || 0) * 100)}%`;
     const cut = settings && Number.isFinite(settings.cut) ? settings.cut : 0.10;
     let from = '';
-    if (m && m.from === 'measured') from = ` · from ${m.n} team listing${m.n === 1 ? '' : 's'}`;
+    if (m && m.from === 'set') {
+      from = ' · set on this PC';
+      if (m.measured !== null && m.measured !== undefined) from += m.n === 1 ? ` · your listing measures ${pct(m.measured)}` : ` · your ${m.n} listings measure ${pct(m.measured)}`;
+    } else if (m && m.from === 'measured') from = ` · from ${m.n} of your listings`;
     else if (m && m.from === 'snapshot' && m.at) { const d = new Date(m.at); from = ` · from the ${d.getDate()} ${MONTHS[d.getMonth()]} scan`; }
     else from = ' (default)';
-    return `Margin ${pct(m && m.pct)}${from} · viagogo cut ${pct(cut)}`;
+    return { pct: pct(m && m.pct), from, cut: `viagogo cut ${pct(cut)}` };
+  }
+  function marginLine(m, settings) {
+    const p = marginParts(m, settings);
+    return `Margin ${p.pct}${p.from} · ${p.cut}`;
+  }
+
+  /* how a listing's multiplier is made, a line each, for its tooltip:
+   * shown + margin = listed, less the cut = to the seller, ÷ face = x.
+   * money(n, currency) formats; rates as convert's -> [string] */
+  function multWhy({ price, currency, margin, cut, face, faceCur, rates }, money) {
+    const pct = x => `${Math.round((Number(x) || 0) * 100)}%`;
+    const listed = listedPrice(price, margin);
+    const sell = sellPrice(price, margin, cut);
+    const out = [
+      `${money(price, currency)} shown + ${pct(margin)} margin = ${money(listed, currency)} listed`,
+      `less viagogo's ${pct(cut)} cut = ${money(sell, currency)} to the seller`
+    ];
+    if (!(Number(face) > 0)) { out.push('no face value: no multiplier'); return out; }
+    const fc = faceCur || currency;
+    const f = convert(Number(face), fc, currency, rates);
+    if (!(f > 0)) { out.push(`÷ face ${money(Number(face), fc)}: no rate today, no multiplier`); return out; }
+    const m = sell / f;
+    const mt = 'x' + (m < 1.1 ? m.toFixed(2) : m.toFixed(1));
+    out.push(fc === currency ? `÷ face ${money(Number(face), fc)} = ${mt}` : `÷ face ${money(Number(face), fc)} (${money(f, currency)}) = ${mt}`);
+    return out;
   }
 
   /* A sector's price (sectorPriceOf's answer, in the worker and the app) as
@@ -341,6 +400,45 @@
     return { amount: top, currency: p.currency, split: !!(p.range && Number(p.range[0]) !== Number(p.range[1])) };
   }
 
+  /* Every price a sector is known to have (sectorPriceOf's answer), as the
+   * prices panel's labels: the price list's, the site's (a range: both
+   * ends), under a learned row the site's beside it; never what was paid.
+   * -> [{ amount, currency }] */
+  function knownPricesOf(price) {
+    const p = price && price.source === 'learned' ? price.site : price;
+    if (!p || !FACE_SOURCES.includes(p.source) || !(Number(p.amount) > 0)) return [];
+    const out = [{ amount: Number(p.amount), currency: p.currency }];
+    for (const x of p.range || []) {
+      if (Number(x) > 0 && !out.some(o => o.amount === Number(x))) out.push({ amount: Number(x), currency: p.currency });
+    }
+    return out;
+  }
+
+  /* A section's face value for the score (15.2, 15.3): the price put in
+   * (picked: { amount, currency, from: 'here' | 'team' }), else the dearest
+   * of the prices it is known to have. prices: each once, dearest first (the
+   * labels); range: the cheapest and the dearest, when there are several.
+   * -> { amount, currency, split, picked, from, prices, range } | null */
+  function sectionFace(known, picked) {
+    const seen = new Set(), prices = [];
+    for (const p of known || []) {
+      if (!p || !(Number(p.amount) > 0)) continue;
+      const id = `${p.currency}|${Number(p.amount)}`;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      prices.push({ amount: Number(p.amount), currency: p.currency });
+    }
+    prices.sort((a, b) => b.amount - a.amount);
+    const one = prices.length && prices.every(p => p.currency === prices[0].currency);
+    const range = one && prices.length > 1 ? { lo: prices[prices.length - 1], hi: prices[0] } : null;
+    const split = prices.length > 1;
+    if (picked && Number(picked.amount) > 0) {
+      return { amount: Number(picked.amount), currency: picked.currency, split, picked: true, from: picked.from || 'here', prices, range };
+    }
+    if (!prices.length) return null;
+    return { amount: prices[0].amount, currency: prices[0].currency, split, picked: false, from: 'auto', prices, range };
+  }
+
   /* The prices panel's currency when the event has none: the venue's country
    * (the currencies Seat Tracker converts), else EUR. */
   const COUNTRY_CURRENCY = { AL: 'ALL', RS: 'RSD', GB: 'GBP', US: 'USD' };
@@ -348,7 +446,7 @@
     return COUNTRY_CURRENCY[String(country || '').trim().toUpperCase()] || 'EUR';
   }
 
-  SK.score = { text, marginLine, CURVE, sellPrice, baseScore, band, convert, marginOf, event, demandOf, demandFromLastSales, snapshotOf, parsePriceList, parseAmount, currencyOfCountry, faceOfPrice };
+  SK.score = { text, marginLine, marginParts, multWhy, listedPrice, CURVE, sellPrice, baseScore, band, convert, marginOf, event, demandOf, demandFromLastSales, snapshotOf, parsePriceList, parseAmount, currencyOfCountry, faceOfPrice, knownPricesOf, sectionFace };
 
   if (typeof module === 'object' && module.exports) module.exports = SK;
 })(globalThis);

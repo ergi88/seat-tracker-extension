@@ -47,7 +47,8 @@ async function saveSettingsFor(userId, changes) {
   if (Object.keys(parts.device).length && userId === m.meId) {
     await withLocal(s => patch({ deviceSettings: deepMerge(s.deviceSettings || {}, parts.device) }), ['deviceSettings']);
   }
-  if (Object.keys(parts.team).length) await Remote.saveTeam(deepMerge(m.team || {}, parts.team));
+  /* a vgScore stored before × (1 + margin) is brought over first (core/settings.js) */
+  if (Object.keys(parts.team).length) await Remote.saveTeam(deepMerge(SK.settings.teamUpgraded(m.team || {}), SK.settings.patchUpgraded(parts.team)));
   if (Object.keys(parts.user).length) {
     await Remote.saveProfile(userId, { settings: deepMerge(SK.settings.userPart((m.profiles[userId] || {}).settings || {}), parts.user) });
   }
@@ -1432,6 +1433,7 @@ const HANDLERS = {
   setSectorPrice: msg => me().then(() => setSectorPrice(msg)),
   keepViagogoSector: msg => me().then(() => keepViagogoSector(msg)),
   savePricesForTeam: msg => me().then(m => savePricesForTeam(msg, m.meId)),
+  saveViagogoFaces: msg => me().then(m => saveViagogoFaces(msg, m.meId)),
   setStagePin: msg => me().then(() => setStagePin(msg)),
   cartHold: msg => noteCartHold(msg),
   sweepListings: msg => me().then(m => sweepListings(msg, m.meId)),

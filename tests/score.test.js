@@ -24,9 +24,11 @@ const r2 = n => Math.round(n * 100) / 100;
 
 /* ---------------- Task 1: sell price, curve, margin, settings ---------------- */
 
-test('sell price: listed back from the margin, then the cut', () => {
-  assert.equal(S.sellPrice(80, 0.20, 0.10), 90);
-  assert.equal(r2(S.sellPrice(85, 0.15, 0.10)), 90);
+test('sell price: the shown price plus the margin is what it is listed at, less the cut (owner, 2026-12-13)', () => {
+  assert.equal(S.listedPrice(80, 0.25), 100, 'shown $80 at 25%: listed $100');
+  assert.equal(r2(S.listedPrice(80, 0.20)), 96, 'shown $80 at 20%: listed $96 (× (1 + margin), never ÷ (1 − margin))');
+  assert.equal(S.sellPrice(80, 0.25, 0.10), 90);
+  assert.equal(r2(S.sellPrice(80, 0.20, 0.10)), 86.4);
 });
 
 test('curve: every point, between them, 100+', () => {
@@ -53,44 +55,72 @@ test('convert: same currency as is, through lek otherwise, no rate is null', () 
   assert.equal(S.convert(NaN, 'USD', 'USD', {}), null);
 });
 
-test('margin: median of team listings found in the scan', () => {
-  const rows = [{ id: 'a', price: 80, currency: 'USD' }, { id: 'b', price: 74, currency: 'USD' }, { id: 'c', price: 90, currency: 'USD' }, { id: 'x', price: 50, currency: 'USD' }];
+test('margin: median of your own listings found in the scan', () => {
+  const rows = [{ id: 'a', price: 80, currency: 'USD', mine: true }, { id: 'b', price: 74, currency: 'USD', mine: true }, { id: 'c', price: 90, currency: 'USD', mine: true }, { id: 'x', price: 50, currency: 'USD', mine: true }];
   const teamListings = ['a', 'b', 'c'].map(listingId => ({ listingId, price: 100, currency: 'USD' }));
-  assert.deepEqual(S.marginOf({ rows, teamListings, rates: {}, kind: 'in|USD', snapshots: [], settings: DEF }), { pct: 0.2, from: 'measured', n: 3, at: null });
+  assert.deepEqual(S.marginOf({ rows, teamListings, rates: {}, kind: 'in|USD', snapshots: [], settings: DEF }), { pct: 0.25, from: 'measured', n: 3, at: null }, 'listed 100 shown at 80, 74 and 90: 25%, 35%, 11%');
 });
 
-test('margin: a match outside 0–50% is skipped', () => {
-  const m = S.marginOf({ rows: [{ id: 'a', price: 40, currency: 'USD' }, { id: 'b', price: 120, currency: 'USD' }], teamListings: [{ listingId: 'a', price: 100, currency: 'USD' }, { listingId: 'b', price: 100, currency: 'USD' }], rates: {}, kind: 'in|USD', snapshots: [], settings: DEF });
+test('margin: a match outside 0–100% is skipped', () => {
+  const m = S.marginOf({ rows: [{ id: 'a', price: 40, currency: 'USD', mine: true }, { id: 'b', price: 120, currency: 'USD', mine: true }], teamListings: [{ listingId: 'a', price: 100, currency: 'USD' }, { listingId: 'b', price: 100, currency: 'USD' }], rates: {}, kind: 'in|USD', snapshots: [], settings: DEF });
   assert.equal(m.from, 'default');
-  assert.equal(m.pct, 0.15);
+  assert.equal(m.pct, 0.25);
 });
 
 test('margin: other currency converted, no rate skipped', () => {
-  const rows = [{ id: 'a', price: 80, currency: 'USD' }];
+  const rows = [{ id: 'a', price: 80, currency: 'USD', mine: true }];
   const teamListings = [{ listingId: 'a', price: 10000, currency: 'ALL' }];
-  assert.equal(S.marginOf({ rows, teamListings, rates: { USD: 100 }, kind: 'in|USD', snapshots: [], settings: DEF }).pct, 0.2);
+  assert.equal(S.marginOf({ rows, teamListings, rates: { USD: 100 }, kind: 'in|USD', snapshots: [], settings: DEF }).pct, 0.25);
   assert.equal(S.marginOf({ rows, teamListings, rates: {}, kind: 'in|USD', snapshots: [], settings: DEF }).from, 'default');
 });
 
 test('margin: newest snapshot of the same kind, else the default', () => {
   const snapshots = [
-    { at: 1, kind: 'in|USD', margin: { pct: 0.22, from: 'measured' } },
-    { at: 2, kind: 'in|USD', margin: { pct: 0.18, from: 'measured' } },
-    { at: 4, kind: 'in|USD', margin: { pct: 0.15, from: 'default' } },
-    { at: 3, kind: 'out|USD', margin: { pct: 0.3, from: 'measured' } }
+    { at: 1, v: 2, kind: 'in|USD', margin: { pct: 0.22, from: 'measured' } },
+    { at: 2, v: 2, kind: 'in|USD', margin: { pct: 0.18, from: 'measured' } },
+    { at: 4, v: 2, kind: 'in|USD', margin: { pct: 0.15, from: 'default' } },
+    { at: 3, v: 2, kind: 'out|USD', margin: { pct: 0.3, from: 'measured' } }
   ];
   assert.deepEqual(S.marginOf({ rows: [], teamListings: [], rates: {}, kind: 'in|USD', snapshots, settings: DEF }), { pct: 0.18, from: 'snapshot', n: 0, at: 2 });
-  assert.deepEqual(S.marginOf({ rows: [], teamListings: [], rates: {}, kind: 'in|EUR', snapshots, settings: DEF }), { pct: 0.15, from: 'default', n: 0, at: null });
+  assert.deepEqual(S.marginOf({ rows: [], teamListings: [], rates: {}, kind: 'in|EUR', snapshots, settings: DEF }), { pct: 0.25, from: 'default', n: 0, at: null });
+  /* a scan stored before the formula changed (v1) measured 20% as 1 − shown ÷ listed: the same listing is 25% now */
+  const old = [{ at: 6, kind: 'in|USD', margin: { pct: 0.2, from: 'measured' } }];
+  assert.deepEqual(S.marginOf({ rows: [], teamListings: [], rates: {}, kind: 'in|USD', snapshots: old, settings: DEF }), { pct: 0.25, from: 'snapshot', n: 0, at: 6 });
+});
+
+test('margin: viagogo shows prices relative to you, so only your own listings count; a teammate\'s never does', () => {
+  /* the owner's case: yours $90 shown as $72 (72 × 1.25: 25%), a teammate's $80 shown as $74 (8%) */
+  const rows = [{ id: 'mine', price: 72, currency: 'USD', mine: true }, { id: 'sead', price: 74, currency: 'USD', mine: false }];
+  const teamListings = [{ listingId: 'mine', price: 90, currency: 'USD' }, { listingId: 'sead', price: 80, currency: 'USD' }];
+  assert.deepEqual(S.marginOf({ rows, teamListings, rates: {}, kind: 'in|USD', snapshots: [], settings: DEF }), { pct: 0.25, from: 'measured', n: 1, at: null });
+  const theirs = S.marginOf({ rows: [rows[1]], teamListings, rates: {}, kind: 'in|USD', snapshots: [{ at: 5, v: 2, kind: 'in|USD', margin: { pct: 0.21, from: 'measured' } }], settings: DEF });
+  assert.deepEqual(theirs, { pct: 0.21, from: 'snapshot', n: 0, at: 5 }, 'none of yours: the last one measured on the event');
 });
 
 test('margin: the team default follows the setting', () => {
-  const settings = SK.settings.normalize({ vgScore: { margin: 0.25 } }).vgScore;
-  assert.equal(S.marginOf({ rows: [], teamListings: [], rates: {}, kind: 'in|USD', snapshots: [], settings }).pct, 0.25);
+  const settings = SK.settings.normalize({ vgScore: { margin: 0.3, f: 2 } }).vgScore;
+  assert.equal(S.marginOf({ rows: [], teamListings: [], rates: {}, kind: 'in|USD', snapshots: [], settings }).pct, 0.3);
+});
+
+test('margin: one set on this PC beats the measured one, which still comes back beside it', () => {
+  const rows = [{ id: 'mine', price: 72, currency: 'USD', mine: true }];
+  const teamListings = [{ listingId: 'mine', price: 90, currency: 'USD' }];
+  assert.deepEqual(S.marginOf({ rows, teamListings, rates: {}, kind: 'in|USD', snapshots: [], settings: DEF, override: 0.22 }),
+    { pct: 0.22, from: 'set', n: 1, at: null, measured: 0.25 });
+  assert.deepEqual(S.marginOf({ rows: [], teamListings: [], rates: {}, kind: 'in|USD', snapshots: [], settings: DEF, override: 0.22 }),
+    { pct: 0.22, from: 'set', n: 0, at: null, measured: null }, 'none of yours in the scan: nothing measured');
+  assert.equal(S.marginOf({ rows, teamListings, rates: {}, kind: 'in|USD', snapshots: [], settings: DEF, override: null }).from, 'measured', 'cleared: measured again');
+  assert.equal(S.marginOf({ rows, teamListings, rates: {}, kind: 'in|USD', snapshots: [], settings: DEF, override: -1 }).from, 'measured', 'not a margin: ignored');
 });
 
 test('team settings: vgScore defaults, clamps, a team key', () => {
-  assert.deepEqual(SK.settings.normalize({}).vgScore, { margin: 0.15, cut: 0.10, adjProfit: 8, adjDemand: 8, adjCompetition: 6 });
-  assert.equal(SK.settings.normalize({ vgScore: { margin: 0.9 } }).vgScore.margin, 0.5);
+  assert.deepEqual(SK.settings.normalize({}).vgScore, { margin: 0.25, cut: 0.10, adjProfit: 8, adjDemand: 8, adjCompetition: 6, f: 2 }, 'the default margin is 25%, as × (1 + margin) (owner, 2026-12-13)');
+  assert.equal(SK.settings.normalize({ vgScore: { margin: 1.5, f: 2 } }).vgScore.margin, 1);
+  /* saved before the formula changed (no f): the same margin as × (1 + margin) */
+  assert.equal(SK.settings.normalize({ vgScore: { margin: 0.2 } }).vgScore.margin, 0.25, '20% as ÷ (1 − margin) is 25% now');
+  assert.equal(SK.settings.normalize({ vgScore: { margin: 0.15 } }).vgScore.margin, 0.1765);
+  assert.equal(SK.settings.normalize({ vgScore: { margin: 0.25, f: 2 } }).vgScore.margin, 0.25, 'saved with the new formula: as is');
+  assert.equal(SK.settings.normalize({ vgScore: { cut: 0.12 } }).vgScore.margin, 0.25, 'no margin saved: the default');
   assert.equal(SK.settings.normalize({ vgScore: { cut: -1 } }).vgScore.cut, 0);
   assert.equal(SK.settings.normalize({ vgScore: { adjProfit: 50 } }).vgScore.adjProfit, 20);
   assert.equal(SK.settings.normalize({ vgScore: { adjDemand: 'x' } }).vgScore.adjDemand, 8);
@@ -107,11 +137,11 @@ let seq = 0;
 const row = (label, price, qty, extra) => Object.assign({ id: 'r' + (++seq), k: label, label, price, currency: 'USD', qtyMin: qty, qtyMax: qty, sold: false, mine: false }, extra || {});
 const storeOf = rows => SK.market.storeOf({ eventId: '1', at: NOW, complete: true, rows });
 const ZERO = { margin: 0.15, cut: 0.10, adjProfit: 0, adjDemand: 0, adjCompetition: 0 };
-/* margin 20% and cut 10%: a scanned 80 sells for 90 */
+/* margin 25% and cut 10%: a scanned 80 is listed at 100 and sells for 90 */
 const ctx = (faces, extra) => Object.assign({
   faceOf: s => faces[s.label] || null,
   rates: { USD: 100, EUR: 110 },
-  margin: { pct: 0.2, from: 'measured', n: 3, at: null },
+  margin: { pct: 0.25, from: 'measured', n: 3, at: null },
   settings: DEF, demand: {}, scanCurrency: 'USD'
 }, extra || {});
 const usd = amount => ({ amount, currency: 'USD', split: false });
@@ -256,7 +286,7 @@ test('unpriced when no section has a face value', () => {
 
 test('the margin the event was scored with comes back with it', () => {
   const e = S.event(storeOf(e106()), ctx({ E106: usd(45) }));
-  assert.deepEqual(e.margin, { pct: 0.2, from: 'measured', n: 3, at: null });
+  assert.deepEqual(e.margin, { pct: 0.25, from: 'measured', n: 3, at: null });
 });
 
 test('a listing: own multiplier and profit, section demand and competition', () => {
@@ -308,7 +338,8 @@ test('snapshot keeps only what the app needs', () => {
   assert.deepEqual(snap.sections, { E106: { score: 88.13, mult: 2, face: 45, faceCur: 'USD' } });
   assert.equal(snap.score, 88.13);
   assert.equal(snap.state, 'scored');
-  assert.deepEqual(snap.margin, { pct: 0.2, from: 'measured', n: 3, at: null });
+  assert.deepEqual(snap.margin, { pct: 0.25, from: 'measured', n: 3, at: null });
+  assert.equal(snap.v, 2, 'stored with the × (1 + margin) formula');
   assert.equal(S.snapshotOf(S.event(storeOf([]), ctx({}))).state, 'review');
 });
 
@@ -338,8 +369,11 @@ test('a score in words: whole numbers, or 100+', () => {
 });
 
 test('the margin line, as the owner wrote it', () => {
-  assert.equal(S.marginLine({ pct: 0.2, from: 'measured', n: 3, at: null }, DEF), 'Margin 20% · from 3 team listings · viagogo cut 10%');
-  assert.equal(S.marginLine({ pct: 0.2, from: 'measured', n: 1, at: null }, DEF), 'Margin 20% · from 1 team listing · viagogo cut 10%');
+  assert.equal(S.marginLine({ pct: 0.25, from: 'measured', n: 3, at: null }, DEF), 'Margin 25% · from 3 of your listings · viagogo cut 10%', 'only the scanner\'s own listings measure it (15.1)');
+  assert.equal(S.marginLine({ pct: 0.25, from: 'measured', n: 1, at: null }, DEF), 'Margin 25% · from 1 of your listings · viagogo cut 10%');
+  assert.equal(S.marginLine({ pct: 0.22, from: 'set', n: 2, at: null, measured: 0.2441 }, DEF), 'Margin 22% · set on this PC · your 2 listings measure 24% · viagogo cut 10%');
+  assert.equal(S.marginLine({ pct: 0.22, from: 'set', n: 0, at: null, measured: null }, DEF), 'Margin 22% · set on this PC · viagogo cut 10%');
+  assert.deepEqual(S.marginParts({ pct: 0.22, from: 'set', n: 1, at: null, measured: 0.25 }, DEF), { pct: '22%', from: ' · set on this PC · your listing measures 25%', cut: 'viagogo cut 10%' });
   assert.equal(S.marginLine({ pct: 0.18, from: 'snapshot', n: 0, at: new Date(2026, 11, 4, 15).getTime() }, DEF), 'Margin 18% · from the 4 Dec scan · viagogo cut 10%');
   assert.equal(S.marginLine({ pct: 0.15, from: 'default', n: 0, at: null }, DEF), 'Margin 15% (default) · viagogo cut 10%');
   assert.equal(S.marginLine({ pct: 0.15, from: 'default', n: 0, at: null }, Object.assign({}, DEF, { cut: 0.12 })), 'Margin 15% (default) · viagogo cut 12%');
@@ -381,4 +415,74 @@ test('faceOfPrice: a typed or site price is a face value, a learned one falls th
   assert.equal(F({ amount: 3200, currency: 'ALL', source: 'paid', range: null }), null);
   assert.equal(F(null), null);
   assert.equal(F({ amount: 0, currency: 'ALL', source: 'list' }), null);
+});
+
+test('several prices: multipliers as a range against the cheapest and the dearest, the score on the price in use', () => {
+  /* 80 sells for 90; prices 40, 60 and 90: the owner picked the middle one */
+  const f = { amount: 60, currency: 'USD', split: true, picked: true, from: 'here', range: { lo: { amount: 40, currency: 'USD' }, hi: { amount: 90, currency: 'USD' } },
+    prices: [{ amount: 90, currency: 'USD' }, { amount: 60, currency: 'USD' }, { amount: 40, currency: 'USD' }] };
+  const e = S.event(storeOf(e106()), ctx({ E106: f }));
+  const s = e.sections.E106;
+  assert.equal(s.face, 60, 'the score uses the price put in');
+  assert.equal(s.mult, 1.5);
+  assert.equal(s.picked, true);
+  assert.equal(s.from, 'here', 'where the price in use came from');
+  assert.deepEqual(s.prices.map(p => p.amount), [90, 60, 40], 'every known price, for the labels');
+  assert.deepEqual(s.range.map(x => Math.round(x * 1000) / 1000), [1, 2.25], 'against the dearest (90) and the cheapest (40)');
+  const l = e.listings.l60;
+  assert.equal(Math.round(l.mult * 1000) / 1000, Math.round((60 * 1.25 * 0.9 / 60) * 1000) / 1000);
+  assert.deepEqual(l.range.map(x => Math.round(x * 1000) / 1000), [Math.round(67.5 / 90 * 1000) / 1000, Math.round(67.5 / 40 * 1000) / 1000]);
+  /* one price: no range */
+  const one = S.event(storeOf(e106()), ctx({ E106: usd(45) }));
+  assert.equal(one.sections.E106.range, null);
+  assert.equal(one.listings.l60.range, null);
+  assert.equal(one.sections.E106.picked, false);
+  assert.equal(one.sections.E106.from, 'auto');
+  assert.deepEqual(one.sections.E106.prices.map(p => [p.amount, p.currency]), [[45, 'USD']], 'a single price is its own label');
+  assert.deepEqual(S.event(storeOf(e106()), ctx({})).sections.E106.prices, [], 'no face value: no label');
+});
+
+test('knownPricesOf: every price a sector is known to have, as labels (a range\'s both ends; under a learned row, the site\'s)', () => {
+  const K = S.knownPricesOf;
+  assert.deepEqual(K({ amount: 3000, currency: 'ALL', source: 'list', range: null }).map(p => p.amount), [3000]);
+  assert.deepEqual(K({ amount: 2500, currency: 'ALL', source: 'site', range: [2000, 2500] }).map(p => p.amount), [2500, 2000]);
+  assert.deepEqual(K({ amount: 3200, currency: 'ALL', source: 'learned', site: { amount: 2500, currency: 'ALL', source: 'site', range: null } }).map(p => p.amount), [2500]);
+  assert.deepEqual(K({ amount: 3200, currency: 'ALL', source: 'paid' }), []);
+  assert.deepEqual(K(null), []);
+});
+
+test('sectionFace: the price put in, else the dearest; every known price a label; a range when there are several', () => {
+  const known = [{ amount: 40, currency: 'USD' }, { amount: 165, currency: 'USD' }, { amount: 90, currency: 'USD' }, { amount: 90, currency: 'USD' }];
+  const auto = S.sectionFace(known, null);
+  assert.equal(auto.amount, 165, 'nothing put in: the dearest, as before');
+  assert.equal(auto.picked, false);
+  assert.equal(auto.from, 'auto');
+  assert.equal(auto.split, true);
+  assert.deepEqual(auto.prices.map(p => p.amount), [165, 90, 40], 'each price once, dearest first');
+  assert.deepEqual([auto.range.lo.amount, auto.range.hi.amount], [40, 165]);
+  const mid = S.sectionFace(known, { amount: 90, currency: 'USD', from: 'team' });
+  assert.equal(mid.amount, 90, 'the middle one, put in by the owner');
+  assert.equal(mid.picked, true);
+  assert.equal(mid.from, 'team');
+  assert.deepEqual([mid.range.lo.amount, mid.range.hi.amount], [40, 165]);
+  const one = S.sectionFace([{ amount: 50, currency: 'EUR' }], null);
+  assert.equal(one.split, false);
+  assert.equal(one.range, null);
+  const typed = S.sectionFace([], { amount: 70, currency: 'EUR', from: 'here' });
+  assert.deepEqual([typed.amount, typed.currency, typed.picked, typed.from, typed.range], [70, 'EUR', true, 'here', null]);
+  assert.equal(S.sectionFace([], null), null);
+});
+
+test('multWhy: how a listing\'s multiplier is made, for its tooltip (owner, 2026-12-13)', () => {
+  const money = (n, c) => `${c} ${Math.round(n * 100) / 100}`;
+  const lines = S.multWhy({ price: 80, currency: 'USD', margin: 0.25, cut: 0.10, face: 50, faceCur: 'USD', rates: {} }, money);
+  assert.deepEqual(lines, [
+    'USD 80 shown + 25% margin = USD 100 listed',
+    'less viagogo\'s 10% cut = USD 90 to the seller',
+    '÷ face USD 50 = x1.8'
+  ]);
+  const other = S.multWhy({ price: 16, currency: 'USD', margin: 0.25, cut: 0.10, face: 1045, faceCur: 'ALL', rates: { USD: 83.33 } }, money);
+  assert.equal(other[2], '÷ face ALL 1045 (USD 12.54) = x1.4', 'a face in another currency, converted');
+  assert.equal(S.multWhy({ price: 80, currency: 'USD', margin: 0.25, cut: 0.10, face: null, rates: {} }, money)[2], 'no face value: no multiplier');
+  assert.equal(S.multWhy({ price: 80, currency: 'USD', margin: 0.25, cut: 0.10, face: 1000, faceCur: 'RSD', rates: {} }, money)[2], '÷ face RSD 1000: no rate today, no multiplier');
 });

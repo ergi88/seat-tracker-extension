@@ -722,10 +722,42 @@ async function learnViagogo({ eventKey, key, section, sectorId }) {
   if (name && !events.includes(name)) events.push(name);
   const secKey = SK.viagogo.sectionKey(section);
   if (secKey && sectorId && (ev.sectors || []).some(s => String(s.id) === String(sectorId))) sectors[secKey] = String(sectorId);
-  const next = { events: events.slice(-30), sectors };
-  if (JSON.stringify(next) === JSON.stringify({ events: was.events || [], sectors: was.sectors || {} })) return { changed: false };
+  if (JSON.stringify({ events: events.slice(-30), sectors }) === JSON.stringify({ events: was.events || [], sectors: was.sectors || {} })) return { changed: false };
+  /* the rest of what the event remembers (the team's section prices) stays */
+  const next = Object.assign({}, was, { events: events.slice(-30), sectors });
   await Remote.patchEvent(eventKey, { extra: Object.assign({}, ev.extra, { viagogo: next }) });
   return { changed: true };
+}
+
+/* Save for team per section, from the viagogo prices panel on an event with a
+ * ticket site (docs/plans/listing-score.md 15.3): the face value the team
+ * scores a viagogo section with, kept with the event as
+ * extra.viagogo.faces[sectionKey] = { amount, currency, label, by, at }.
+ * The site's prices and the price list are left alone. A face at 0, empty or
+ * not a number drops the section's (back to the automatic price). extra is
+ * written whole: take the newest first.
+ * -> { changed, faces } */
+async function saveViagogoFaces({ eventKey, currency, faces }, userId) {
+  try { await Remote.pull(); } catch (e) { /* use what this PC has */ }
+  const m = await model();
+  const ev = m.events[eventKey];
+  if (!ev) throw new Error('That event no longer exists.');
+  const was = (ev.extra && ev.extra.viagogo) || {};
+  const next = Object.assign({}, was.faces);
+  for (const f of faces || []) {
+    const label = String((f && f.label) || '').trim().slice(0, 80);
+    const key = SK.viagogo.sectionKey(label);
+    if (!key) continue;
+    const amount = Math.round(Number(f.amount) * 100) / 100;
+    if (!(amount > 0)) { delete next[key]; continue; }
+    const cur = String((f && f.currency) || currency || '').toUpperCase();
+    const old = next[key];
+    if (old && old.amount === amount && old.currency === cur) continue;
+    next[key] = { amount, currency: cur, label, by: userId || null, at: Date.now() };
+  }
+  if (JSON.stringify(next) === JSON.stringify(was.faces || {})) return { changed: false, faces: next };
+  await Remote.patchEvent(eventKey, { extra: Object.assign({}, ev.extra, { viagogo: Object.assign({}, was, { faces: next }) }) });
+  return { changed: true, faces: next };
 }
 
 /* ================================================================== */

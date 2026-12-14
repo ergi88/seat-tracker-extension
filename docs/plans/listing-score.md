@@ -385,3 +385,68 @@ Built in both working trees on 2026-12-06 and not committed. In this order:
    under Events → Under review with its venue sections and prices; **Passed** on its page folds it
    to the end of Under review.
 7. Settings → viagogo score (popup or app): the defaults read 15 / 10 / 8 / 8 / 6.
+
+## 15. Changes after first use (owner, 2026-12-12), branch `ergi`
+
+What the owner saw: VIP A scored 22 (x0.46 against $165, "the dearest of the section's prices") while
+his own tickets there make x2.0; and the margin read 13.75%, the median of his listing ($90 shown as
+$72, 20%) and a teammate's ($80 shown as $74, 7.5%). His own measure is most of the time 20%.
+
+1. **Margin from your own listings (owner).** viagogo's display price is relative to the viewer, so
+   the margin is measured only on the scanner's own listings in the scan (rows viagogo marks "Your
+   listing", matched to their real price). None in the scan: the last margin measured on this event
+   (same kind of scan); else the default, now **20%** (owner). Teammates' listings no longer count.
+   This replaces 4.2's "any team listing seen in the scan counts".
+2. **Several prices for one section (owner).** Every price a section is known to have (the price
+   list, the ticket site's price or range, a face code's entries) shows as a label. Listings and the
+   section show their multiplier as a **range** against the cheapest and the dearest
+   (`x0.46–x1.9`). The **score uses the price you put in**: a label picked or a price typed (the middle
+   of three, say); until then, the dearest, as before.
+3. **Prices editable on every event (owner).** The prices panel lists every section with listings,
+   each with the price in use filled in and its known prices as labels; any can be changed. **Use
+   here** keeps a change on this PC; **Save for team** keeps it **for the whole team, per viagogo
+   section**, with the event (`events.extra.viagogo.faces`), and the drawer and the app score with
+   it. The ticket site's prices and the event's price list stay as they are (owner). A box put back
+   to the automatic price drops the change. Order for the score: Use here, then the team's, then the
+   automatic price.
+4. **Builder's calls.** A hand-made event keeps 6's Save for team (its price list is its face values:
+   venue sections and prices); the team's per-section prices are for events with a ticket site. The
+   range is shown whenever a section has several prices, picked or not; the colour and the score
+   follow the price in use. A label in another currency than the panel's fills its box converted at
+   the day's rate.
+   - Save for team sends only the boxes you typed in or clicked a label for, and the prices kept on
+     this PC; a box left at its automatic price sends nothing (a face code's price is this PC's own
+     until you pick or type it). "Back to automatic" for the team means the event's own price (price
+     list, else the site's), never a face code's.
+   - Use here keeps only the boxes that differ from the team's price, else the automatic one.
+   - The margin line reads `from 3 of your listings`.
+   - The app has no price editor: it scores with the team's per-section prices and shows them (the
+     price in use, why, the known prices as labels, the range). Editing stays in the drawer, where the
+     scan is.
+   - The app read the remembered viagogo sections from a field app events never had (`ev.viagogo`);
+     it now reads `extra.viagogo` for both the sections and the team's prices.
+
+## 16. The listed price, the margin box, the buy link (owner, 2026-12-13), branch `ergi`
+
+1. **One formula: shown × (1 + margin) (owner).** A listing shown at `p` is listed at
+   `p × (1 + margin)`, and the seller gets that less viagogo's cut. This replaces `p ÷ (1 − margin)`
+   in 4.1 and 4.2 everywhere (score, measured margin, app). A margin is measured as
+   `listed ÷ shown − 1` (your $90 shown at $72 is 25%), kept when 0–100%. The default is **25%**,
+   which gives the same results as the old 20%.
+   - Builder's call: margins stored before the change are read as the same margin under the new
+     formula, `m ÷ (1 − m)`. That covers a scan's stored margin (`summary.score.v` below 2) and team
+     settings saved without `vgScore.f: 2`. Both savers (the worker and the app) bring the stored
+     settings over before merging a field, and mark it `f: 2`.
+2. **The listed price after every multiplier (owner).** Every listing, yours and other sellers', in
+   both layouts and on the app's scans page: `$80 x1.8 ($100)`. The tooltip gives the breakdown:
+   `$80 shown + 25% margin = $100 listed`, `less viagogo's 10% cut = $90 to the seller`,
+   `÷ face $50 = x1.8`, then the range when there is one, the listing's score, and the margin line.
+   (`SK.score.listedPrice`, `SK.score.multWhy`.)
+3. **The margin box (owner).** The drawer's margin line holds the margin in a box. A margin typed
+   there is kept on this PC for every event (`ui.vgMargin`). It beats the measured one, which the
+   line still shows ("set on this PC · your 2 listings measure 24%"). **Auto**, an empty box, or the
+   margin it would be anyway lets it go. Teammates and the app are unaffected; a scan stored with it
+   keeps it as `from: 'set'`.
+4. **The buy link (owner: "if event is known").** On the stage line of the event this viagogo page is
+   linked to: **Buy on eBileta ↗** (the ticket site's event page), or **Buy tickets ↗** (a hand-made
+   event's ticket link), in a new tab. There is no link for a guessed event or one with no address.

@@ -105,7 +105,7 @@
      * default margin a scan shows under the listed price (a $100 listing
      * shows as $85), viagogo's cut, and the most each adjustment moves a
      * score by */
-    vgScore: { margin: 0.15, cut: 0.10, adjProfit: 8, adjDemand: 8, adjCompetition: 6 }
+    vgScore: { margin: 0.25, cut: 0.10, adjProfit: 8, adjDemand: 8, adjCompetition: 6, f: 2 }
   };
 
   function fxOverrideOf(v) {
@@ -142,15 +142,36 @@
     return Math.round(Math.min(hi, Math.max(lo, n)) * 10000) / 10000;
   }
 
+  /* the margin is shown × (1 + margin) since 2026-12-13 (f: 2); one saved
+     before (no f) was 1 − shown ÷ listed: the same margin now is m ÷ (1 − m) */
   function vgScoreOf(v) {
     const d = DEFAULTS.vgScore, x = v && typeof v === 'object' ? v : {};
+    let margin = x.margin;
+    const old = Number(margin);
+    if (x.f !== 2 && margin !== null && margin !== '' && margin !== undefined && Number.isFinite(old) && old >= 0 && old < 1) margin = old / (1 - old);
     return {
-      margin: frac(x.margin, d.margin, 0, 0.5),
+      margin: frac(margin, d.margin, 0, 1),
       cut: frac(x.cut, d.cut, 0, 0.5),
       adjProfit: num(x.adjProfit, d.adjProfit, 0, 20),
       adjDemand: num(x.adjDemand, d.adjDemand, 0, 20),
-      adjCompetition: num(x.adjCompetition, d.adjCompetition, 0, 20)
+      adjCompetition: num(x.adjCompetition, d.adjCompetition, 0, 20),
+      f: 2
     };
+  }
+
+  /* before a change is merged into the team's settings: a vgScore stored
+     before × (1 + margin) has its margin brought over (teamUpgraded), and a
+     vgScore change is marked as made with it (patchUpgraded) */
+  function teamUpgraded(team) {
+    const t = team && typeof team === 'object' ? team : {};
+    const v = t.vgScore;
+    if (!v || typeof v !== 'object' || v.f === 2) return t;
+    const margin = v.margin === undefined || v.margin === null || v.margin === '' ? {} : { margin: vgScoreOf(v).margin };
+    return Object.assign({}, t, { vgScore: Object.assign({}, v, margin, { f: 2 }) });
+  }
+  function patchUpgraded(patch) {
+    if (!patch || !patch.vgScore || typeof patch.vgScore !== 'object') return patch;
+    return Object.assign({}, patch, { vgScore: Object.assign({}, patch.vgScore, { f: 2 }) });
   }
 
   function pick(v, allowed, dflt) { return allowed.includes(v) ? v : dflt; }
@@ -307,6 +328,7 @@
   }
 
   SK.settings = {
+    teamUpgraded, patchUpgraded,
     NOTIFY_TYPES, DEFAULTS, normalize, panelOn, badgesOn, notifyType, showsHere, helperPages,
     TEAM_KEYS, DEVICE_KEYS, scopeOf, splitChanges,
     teamPart: raw => partOf(raw, 'team'),

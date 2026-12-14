@@ -880,7 +880,7 @@ const READ = `window.__t = {
       const shown = ins.map(i => i.value);
       set(ins[0], '20'); set(ins[1], '12.5'); set(ins[3], '30');
       return shown; })()`);
-    expect(!!vgFields && vgFields.join(',') === '15,10,8,8,6', 'the viagogo score block shows the defaults (margin %, cut %, three weights)', vgFields);
+    expect(!!vgFields && vgFields.join(',') === '25,10,8,8,6', 'the viagogo score block shows the defaults (margin %, cut %, three weights)', vgFields);
     const vgSaved = await until(() => t.eval(`(() => { const m = (window.__log || []).filter(x => x.type === 'saveSettings' && x.changes && x.changes.vgScore); return m.length === 3 ? JSON.stringify(m.map(x => x.changes.vgScore)) : null; })()`), 3000);
     expect(vgSaved === '[{"margin":0.2},{"cut":0.125},{"adjDemand":20}]',
       'the percentages are saved as fractions, a weight is held to 0-20, and each save sends only its own field', vgSaved);

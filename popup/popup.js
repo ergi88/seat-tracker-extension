@@ -1460,16 +1460,18 @@
     const vs = group('viagogo score', 'vgscore', 'Shared with the team: how the drawer and the app score viagogo listings against face value.');
     const sv = s.vgScore || {};
     const keep = (key, value) => save({ vgScore: { [key]: value } });
+    /* the margin can be up to 100% (shown + margin = listed), the cut up to 50% */
     const pctInput = key => {
+      const top = key === 'margin' ? 100 : 50;
       const input = ui.el('input');
       input.type = 'number';
       input.min = '0';
-      input.max = '50';
+      input.max = String(top);
       input.step = '0.5';
       input.value = String(Math.round((Number(sv[key]) || 0) * 1000) / 10);
       input.addEventListener('change', () => {
         const n = Number(String(input.value).replace(',', '.'));
-        if (input.value !== '' && Number.isFinite(n)) keep(key, Math.min(50, Math.max(0, n)) / 100);
+        if (input.value !== '' && Number.isFinite(n)) keep(key, Math.min(top, Math.max(0, n)) / 100);
       });
       return input;
     };
