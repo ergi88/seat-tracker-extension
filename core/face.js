@@ -133,7 +133,10 @@
    *      ("210 Left" keeps only the left ones) when that leaves any;
    *   5. the same digits ("210" vs "E210") — only when that is one sector,
    *      since "103" may be N103 or S103.
-   * -> { code, codes, how: 'picked' | 'none' | 'matched' | 'split' | 'digits' | '' } */
+   * named: what the team's section names list maps the section to, as codes
+   * (SK.names.resolve; docs/plans/stubhub.md D10): tried after this PC's own
+   * pick and before any rule — the codes the face read has, in its spelling.
+   * -> { code, codes, how: 'picked' | 'none' | 'listed' | 'matched' | 'split' | 'digits' | '' } */
 
   const NOISE = /\b(TRIBINA|TRIBINE|TRIBUNA|TRIBUNE|STAND|SECTOR|SECTION|SEKTOR|SEKTORI|BLOCK|BLOK|ZONE|ZONA|AREA)\b/g;
   const NOISE_WORDS = new Set(['TRIBINA', 'TRIBINE', 'TRIBUNA', 'TRIBUNE', 'STAND', 'SECTOR', 'SECTION', 'SEKTOR', 'SEKTORI', 'BLOCK', 'BLOK', 'ZONE', 'ZONA', 'AREA', 'THE', 'OF']);
@@ -161,7 +164,7 @@
     return { core, digits: core.replace(/\D/g, ''), extra };
   }
 
-  function match(face, label, manual) {
+  function match(face, label, manual, named) {
     const key = SK.util.normKey(label);
     const out = (codes, how) => ({ code: codes.length === 1 ? codes[0] : '', codes, how });
     if (manual && Object.prototype.hasOwnProperty.call(manual, key)) {
@@ -170,6 +173,11 @@
     }
     /* one sector can be several entries (one per price category): match on its code */
     const codes = [...new Set(face.sectors.map(x => x.code))];
+    if (Array.isArray(named) && named.length) {
+      const N = SK.util.normKey;
+      const listed = [...new Set(named.map(c => codes.find(x => N(x) === N(c))).filter(Boolean))];
+      if (listed.length) return out(listed, 'listed');
+    }
     const sectors = codes.map(c => ({ id: c, code: c, name: c }));
     const hit = SK.resolveSector ? SK.resolveSector(face.site, label, sectors) : {};
     if (hit.sector) return out([hit.sector.code], 'matched');

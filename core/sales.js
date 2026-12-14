@@ -66,14 +66,14 @@
     const id = digits(x.SaleId || x.saleId || x.Id);
     if (id.length < 4) return null;
     const { section, row } = sectionParts(x);
-    const when = str(x.EventDate || x.EventDateLocal || x.EventDateUTC || '', 40);
+    const when = SK.util.to24h(str(x.EventDate || x.EventDateLocal || x.EventDateUTC || '', 40));
     const sold = str(x.SaleDate || x.saleDate || '', 40);
     const status = str(x.Status || '', 30);
     return {
       id,
       listingId: digits(x.ListingId || x.listingId) || null,
       vgEventId: digits(x.EventId || x.eventId),
-      title: str(x.EventDescription || x.EventName || '', 200),
+      title: SK.util.to24h(str(x.EventDescription || x.EventName || '', 200)),
       when,
       venue: str(x.VenueDescription || x.VenueName || x.Venue || '', 120).replace(/\bnull\b,?\s*/g, '').replace(/,\s*,/g, ','),
       section, row,

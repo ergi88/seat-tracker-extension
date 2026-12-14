@@ -107,7 +107,7 @@ const STUB = `(() => {
 })();`;
 
 const FILES = ['core/util.js', 'core/rules.js', 'core/registry.js', 'core/settings.js', 'core/profit.js', 'core/help.js',
-  'sites/ebileta.js', 'sites/efinity.js', 'sites/posttick.js', 'core/viagogo.js', 'core/market.js', 'core/sales.js', 'core/lastsales.js', 'core/team.js',
+  'sites/ebileta.js', 'sites/efinity.js', 'sites/posttick.js', 'core/names.js', 'core/viagogo.js', 'core/market.js', 'core/sales.js', 'core/lastsales.js', 'core/team.js',
   'ui/components.js', 'ui/lastsalewatch.js', 'content/shell.js', '@fast', 'content/sites/viagogo-lastsale.js', 'content/sites/viagogo.js'];
 /* the refresh, sped up from minutes to a second and a half */
 const FAST = 'SK.lastSales.nextDelay = () => 1500;';

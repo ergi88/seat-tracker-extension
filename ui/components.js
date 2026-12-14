@@ -28,6 +28,21 @@
     return n;
   }
 
+  /* A platform's section name as it is shown everywhere (owner 2026-12-11,
+   * docs/plans/sector-short-names.md S7): its short name ("General
+   * Admission" -> GA, "Section 104" -> 104), the name itself as the tooltip.
+   * secText: the short name alone, for a line of text; secEl: an element
+   * with it, its title the full name (and `title`, when given, after it). */
+  const secShown = name => (SK.names && SK.names.display ? SK.names.display(name) : { text: String(name == null ? '' : name), title: '' });
+  const secText = name => secShown(name).text || String(name == null ? '' : name);
+  function secEl(tag, cls, name, title) {
+    const d = secShown(name);
+    const n = el(tag, cls, d.text || String(name == null ? '' : name));
+    const t = [d.title, title].filter(Boolean).join(' · ');
+    if (t) n.title = t;
+    return n;
+  }
+
   /* false once the extension was reloaded, updated or removed: a script still
    * running in an open tab is then an orphan, and every chrome.* call throws */
   function alive() {
@@ -416,7 +431,9 @@
       const one = el('span', 'team-one' + (t.stale ? ' stale' : ''));
       one.append(el('b', null, t.owner), el('span', null, P.formatMoney(t.price, t.currency)));
       if (t.tickets) one.append(el('span', 'm', `${t.tickets}`));
-      one.title = `${t.owner} lists ${t.section || 'this section'}${t.row ? ` row ${t.row}` : ''} at ${P.formatMoney(t.price, t.currency)}`
+      /* the team's StubHub listings are in the team's prices too (docs/plans/stubhub.md F8) */
+      if (t.market === 'stubhub') one.append(el('span', 'm sh', 'SH'));
+      one.title = `${t.owner} lists ${t.section ? secText(t.section) : 'this section'}${t.row ? ` row ${t.row}` : ''} at ${P.formatMoney(t.price, t.currency)}`
         + `${t.tickets ? ` · ${t.tickets} tickets` : ''} · read ${U.ago(t.seenAt)}${t.stale ? ' — old, check with them' : ''}`;
       line.append(one);
     }
@@ -672,7 +689,7 @@
     } else if (p && p.missing === 'rate' && p.payoutL !== undefined) {
       row('Profit', `waiting for the ${p.currency} rate`);
     }
-    for (const t of r.teamPrices || []) row(`Team · ${t.owner}`, `${P.formatMoney(t.price, t.currency)} · ${t.tickets} listed`);
+    for (const t of r.teamPrices || []) row(`Team · ${t.owner}`, `${P.formatMoney(t.price, t.currency)} · ${t.tickets} listed${t.market === 'stubhub' ? ' · StubHub' : ''}`);
     if (L) {
       const typed = (p.manualRates || []).length ? ` (typed: ${p.manualRates.join(', ')})` : '';
       box.append(el('div', 'mnote', `read on viagogo ${U.ago(L.seenAt)}${p.rateDay ? ` · rates of ${p.rateDay}${typed}` : ''}`));
@@ -840,11 +857,13 @@
     const top = el('div', 'top');
     top.append(el('span', 'num', l.num ? '#' + l.num : sh ? String(l.id).replace(/^sh:/i, '') : l.id));
     if (sh) {
-      const m = el('span', 'pill market-sh', 'StubHub');
+      /* the platform chip (docs/plans/stubhub.md phase 3, F3) */
+      const m = el('span', 'pill market-sh', 'SH');
       m.title = 'A StubHub listing, typed in the app: change it there (and on StubHub)';
       top.append(m);
     }
-    const sec = el('span', 'sec', l.code || l.section || '?');
+    /* its sector's code; with none, the section by its short name (code falls back to it) */
+    const sec = el('span', 'sec', l.code && l.code !== l.section ? l.code : l.section ? secText(l.section) : l.code || '?');
     sec.title = l.section ? `${sh ? 'StubHub' : 'viagogo'} section ${l.section}` : '';
     top.append(sec);
     /* it holds tickets shared with teammates (they may list them too) */
@@ -1424,7 +1443,7 @@
       const here = s ? (st.teamPrices || []).filter(t => t.eventKey === ev.key && String(t.sectorId) === String(s.id) && /^(active|pending|live)/i.test(t.status || 'active')) : [];
       teamNote.hidden = !here.length;
       teamNote.textContent = here.length
-        ? `Team lists ${s.code} at ${here.map(t => `${SK.profit.formatMoney(t.price, t.currency)} (${t.owner}, ${t.tickets})`).join(' · ')}`
+        ? `Team lists ${s.code} at ${here.map(t => `${SK.profit.formatMoney(t.price, t.currency)} (${t.owner}, ${t.tickets})${t.market === 'stubhub' ? ' · StubHub' : ''}`).join(' · ')}`
         : '';
     };
     const picker = sectorPicker(ev, d.sec, (text, sector) => {
@@ -1598,6 +1617,63 @@
   }
 
   /* the event's "Features: Watch seats — you, Ana · Last sale — Aldo" line, or null */
+  /* Pick sectors (docs/plans/listing-scans.md D7), in the drawer and the
+   * popup: an event's sectors as ticks, grouped by stand when its venue has
+   * them (a stand's tick ticks its sectors).
+   * o: { sectors: [{ code, name }], stands: { <code>: stand }
+   *      (SK.listScan.standsOf), picked: a Set of codes, changed in place,
+   *      cls?: the list's class (its stands: cls + '-stand'),
+   *      onChange?(picked) } */
+  function sectorChecklist(o) {
+    const picked = o.picked;
+    const cls = o.cls || 'sector-checklist';
+    const list = el('div', cls);
+    const groups = new Map();
+    for (const s of o.sectors || []) {
+      const g = (o.stands || {})[s.code] || '';
+      if (!groups.has(g)) groups.set(g, []);
+      groups.get(g).push(s);
+    }
+    const order = [...groups.keys()].sort((a, b) => (a === '') - (b === '') || a.localeCompare(b, 'en', { numeric: true }));
+    const ticks = [];
+    const heads = [];
+    const sync = () => {
+      for (const t of ticks) t.input.checked = picked.has(t.code);
+      for (const h of heads) h.input.checked = h.codes.every(c => picked.has(c));
+    };
+    const changed = () => { sync(); if (o.onChange) o.onChange(picked); };
+    const tickBox = () => { const c = el('input'); c.type = 'checkbox'; return c; };
+    for (const g of order) {
+      const secs = groups.get(g);
+      if (order.length > 1) {
+        const head = el('label', cls + '-stand');
+        const c = tickBox();
+        const codes = secs.map(s => s.code);
+        c.addEventListener('change', () => {
+          for (const code of codes) { if (c.checked) picked.add(code); else picked.delete(code); }
+          changed();
+        });
+        heads.push({ input: c, codes });
+        head.append(c, el('b', null, g || 'No stand'));
+        list.append(head);
+      }
+      for (const s of secs) {
+        const l = el('label');
+        const c = tickBox();
+        c.addEventListener('change', () => {
+          if (c.checked) picked.add(s.code); else picked.delete(s.code);
+          changed();
+        });
+        ticks.push({ input: c, code: s.code });
+        l.append(c, el('span', null, s.code));
+        if (s.name && s.name !== s.code) l.append(el('span', 'm', s.name));
+        list.append(l);
+      }
+    }
+    sync();
+    return list;
+  }
+
   function featuresLine(ev) {
     const who = ev && ev.features && ev.features.who;
     return who ? el('div', 'event-features', who) : null;
@@ -1717,6 +1793,52 @@
     return box;
   }
 
+  /* Shorten names (docs/plans/sector-short-names.md S9): the venue's section
+   * codes the short-name rule changes ("Section 101" -> "101", "Floor
+   * General Admission" -> GA), with everything on them, after the
+   * database's preview; nothing changes until Apply. Shown only when a code
+   * would change (SK.layouts.toShorten).
+   * o: { keep: an object kept across re-renders (the preview stays on it),
+   *      redraw(), onDone() } */
+  function shortenBox(ctx, venue, o) {
+    const L = SK.layouts;
+    const keep = o.keep;
+    const box = el('div', 'shorten wide');
+    const p = keep.shorten && venue && keep.shorten.venueId === venue.id ? keep.shorten : null;
+    const todo = L && venue ? L.toShorten(venue) : [];
+    if (!p) {
+      if (!todo.length) return box;
+      const b = button('Shorten names', 'ghost mini', () => busy(b, async () => {
+        keep.shorten = { venueId: venue.id, answer: await send('venueShorten', { venueId: venue.id, dry: true }), stale: false };
+        o.redraw();
+      }, ctx), `${U.plural(todo.length, 'section code')} of ${venue.name} can be shorter ("${todo[0].from}" → "${todo[0].to}"): see what changes first`);
+      box.append(b);
+      return box;
+    }
+    const t = L.shortenText(p.answer);
+    const close = () => { keep.shorten = null; o.redraw(); };
+    box.append(el('strong', null, `Shorten ${venue.name}'s names`));
+    if (p.stale) box.append(el('div', 'note warn', 'The venue changed since that preview: this is the new one.'));
+    if (!t.lines.length) {
+      box.append(el('div', 'note', 'Nothing to shorten: every code is short already.'), button('Close', 'ghost mini', close));
+      return box;
+    }
+    const list = el('ul', 'shorten-list');
+    for (const line of t.lines) list.append(el('li', null, line));
+    box.append(list, el('div', 'note', t.moves), el('div', 'note', t.note));
+    const apply = button('Apply', 'primary', () => busy(apply, async () => {
+      const r = await send('venueShorten', { venueId: venue.id, dry: false, sig: p.answer.sig });
+      if (r.stale) { keep.shorten = { venueId: venue.id, answer: r, stale: true }; o.redraw(); return; }
+      keep.shorten = null;
+      ctx.notice(`${venue.name}: ${U.plural(r.pairs.length, 'section code')} shortened.`);
+      await o.onDone();
+    }, ctx));
+    const row = el('div', 'row');
+    row.append(apply, button('Cancel', 'ghost', close));
+    box.append(row);
+    return box;
+  }
+
   /* The New event / Edit event form (docs/plans/events-venues.md 2.2): type,
    * the type's fields, title (built from them until one is typed), venue,
    * day and time (the venue's local time), status, viagogo and StubHub
@@ -1806,7 +1928,8 @@
         }));
       } else if (venue && !d.venueSearch) {
         vbox.append(el('b', null, E.venueLabel(venue)), el('span', 'note', venue.tz),
-          button('Change', 'ghost mini', () => { d.venueSearch = true; draw(); }));
+          button('Change', 'ghost mini', () => { d.venueSearch = true; draw(); }),
+          shortenBox(ctx, venue, { keep: d, redraw: draw, onDone: () => ctx.refresh(true) }));
       } else {
         vbox.append(venuePicker(st, {
           onPick: v => { d.venueId = v.id; d.venueSearch = false; draw(); },
@@ -2180,11 +2303,11 @@
   SK.ui = {
     alive, requestMatches, searchInput, matchSectors, connectionNote, retrySync, recentError, profitChip, moneyBox, calculator, priceCalculator, teamLine, messageBox,
     updateRequiredOf, updateRequiredCard, updateNowButton,
-    el, send, applyTheme, typingIn, statusClass, eventOf, siteOf, sectorIn,
+    el, secText, secEl, send, applyTheme, typingIn, statusClass, eventOf, siteOf, sectorIn,
     button, dot, labelled, checkbox, numberInput, textInput, segmented, busy,
     helpButton, openHelp, priceChips, fieldBox, sectorPicker, requestCard, requestList, addForm, sectorCard, sectorLabel, sectorHintText,
     listingCard, listingGroups, forgetListingsButton, listingTotals, listingStateHint, trackToggle, sortRequests, sortListings,
     stagePill, stageCounts, vitalBanner,
-    linkChips, venuePicker, venueForm, eventForm, featuresForm, featuresLine
+    linkChips, venuePicker, venueForm, shortenBox, eventForm, featuresForm, featuresLine, sectorChecklist
   };
 })(globalThis);

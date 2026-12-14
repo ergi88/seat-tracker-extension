@@ -234,7 +234,7 @@ async function openTab(b) {
 
 
 const FILES = ['core/util.js', 'core/rules.js', 'core/registry.js', 'core/settings.js', 'core/profit.js', 'core/help.js',
-  'sites/ebileta.js', 'sites/efinity.js', 'sites/posttick.js', 'core/viagogo.js', 'core/market.js', 'core/sales.js', 'core/stages.js', 'core/team.js',
+  'sites/ebileta.js', 'sites/efinity.js', 'sites/posttick.js', 'core/names.js', 'core/viagogo.js', 'core/market.js', 'core/sales.js', 'core/stages.js', 'core/team.js',
   'ui/components.js', 'content/shell.js', 'content/sites/viagogo.js'];
 const R = `(() => { const h = document.getElementById('sk-host-viagogo'); return h && h.shadowRoot; })()`;
 const text = (t, sel) => t.eval(`(() => { const r = ${R}; const n = r && r.querySelector(${JSON.stringify(sel)}); return n ? n.innerText : null; })()`);

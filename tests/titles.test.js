@@ -65,3 +65,51 @@ test('eventInfo prefers what was saved on the event', () => {
 test('the name keeps the site\'s own dashes', () => {
   assert.equal(split('Albania – Serbia - November 14, 2026, 8:45 PM - Air Albania Stadium').name, 'Albania – Serbia');
 });
+
+/* ---------------- the 24-hour clock (2026-12-11) ------------------- */
+
+test('to24h: a 12-hour time a site wrote reads on the 24-hour clock, the rest is kept', () => {
+  const t = SK.util.to24h;
+  assert.equal(t('Shqiperi - Finlande - November 12, 2026, 8:45 PM - Air Albania Stadium'),
+    'Shqiperi - Finlande - November 12, 2026, 20:45 - Air Albania Stadium');
+  assert.equal(t('Max Amini - 01/04/2027 7:00 PM - Düsseldorf - Germany'), 'Max Amini - 01/04/2027 19:00 - Düsseldorf - Germany');
+  assert.equal(t('Sat, 26 Sep • 8:45 PM'), 'Sat, 26 Sep • 20:45');
+  assert.equal(t('Tuesday, October 13, 2026, 1:43 PM'), 'Tuesday, October 13, 2026, 13:43');
+  assert.equal(t('9 pm'), '21:00');
+  assert.equal(t('8:45PM'), '20:45');
+  assert.equal(t('12 PM'), '12:00', 'noon');
+  assert.equal(t('12 AM'), '00:00', 'midnight');
+  assert.equal(t('12:30 a.m.'), '00:30');
+  assert.equal(t('7:05 am'), '07:05');
+  assert.equal(t('20:45 PM'), '20:45', 'an hour past 12 loses its PM');
+  assert.equal(t('0:15 AM'), '00:15');
+  assert.equal(t('at 9 PM.'), 'at 21:00.', 'the sentence keeps its full stop');
+  for (const same of ['20:45', 'Thu, 15 Oct • 18:45', '27.11.2026', 'Section 2 AMBASADOR', 'Row 101 PM2', '25 PM', '8:65 PM', '2026-12-15 19:30', ''])
+    assert.equal(t(same), same, same);
+  assert.equal(t(null), '');
+  assert.equal(t(undefined), '');
+});
+
+test('to24h: what it gives still splits into the same day and time', () => {
+  for (const title of ['Shqiperi - Finlande - November 12, 2026, 8:45 PM - Air Albania Stadium',
+    'Max Amini - 27.11.2026 - 9:30 PM - Pallati i Kongreseve, Tirana', 'Max Amini - 01/11/2027 5:30 PM - Hamburg - Germany']) {
+    const a = split(title), b = split(SK.util.to24h(title));
+    assert.deepEqual(b, a, title);
+  }
+});
+
+test('fmtClock and fmtTime are on the 24-hour clock in any language', () => {
+  const at = new Date(2026, 10, 12, 20, 5).getTime();
+  assert.equal(SK.util.fmtClock(at), '20:05');
+  assert.match(SK.util.fmtTime(at), /20:05/);
+  assert.doesNotMatch(SK.util.fmtTime(at), /[AP]M/i);
+  assert.equal(new Date(at).toLocaleTimeString('en-US', SK.util.CLOCK), '20:05', 'even where the language says 8:05 PM');
+  assert.equal(SK.util.fmtClock(new Date(2026, 10, 12, 0, 30).getTime()), '00:30', 'midnight is 00, not 24');
+});
+
+test('readHM: a time typed into a time box, on the 24-hour clock', () => {
+  const r = SK.util.readHM;
+  for (const [typed, hm] of [['20:45', '20:45'], ['20.45', '20:45'], ['2045', '20:45'], ['945', '09:45'], ['7:05', '07:05'],
+    ['20', '20:00'], ['0', '00:00'], ['8pm', '20:00'], ['8:45 PM', '20:45'], [' 23:59 ', '23:59']]) assert.equal(r(typed), hm, typed);
+  for (const bad of ['24:00', '7:5', '2460', 'abc', '', null]) assert.equal(r(bad), null, String(bad));
+});

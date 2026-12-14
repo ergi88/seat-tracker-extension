@@ -378,3 +378,17 @@ test('shared tickets sold: always on, at the top priority', () => {
   const def = SK.settings.notifyType('sharedSold');
   assert.deepEqual([def.priority, def.locked, def.tags[0]], [5, true, 'rotating_light']);
 });
+
+test('take it off, H5: a StubHub listing read down to no more than its unsold tickets no longer has the sold one; viagogo is as before', () => {
+  const tickets = four({ t1: { saleId: 'S1' }, t2: { saleId: 'sh:900' } });
+  const x = (sh, v) => run({
+    purchases: byId([purchase('p1')]), tickets: byId(tickets),
+    listings: byId([listing('V1', { tickets: v }), listing('sh:77', { tickets: sh, market: 'stubhub' })]),
+    sales: byId([{ id: 'S1', userId: ME, listingId: 'V1', tickets: 1 }, { id: 'sh:900', userId: ME, listingId: 'sh:77', tickets: 1, market: 'stubhub' }]),
+    links: ['t1', 't2', 't3', 't4'].flatMap(t => [{ listingId: 'V1', ticketId: t }, { listingId: 'sh:77', ticketId: t }])
+  });
+  assert.deepEqual(T.takeOff(x(2, 4)).map(a => a.key), ['takeoff:t2:V1'], 'StubHub lists 2: just t3 and t4, the unsold ones: lowered, it stops');
+  assert.deepEqual(T.takeOff(x(3, 4)).map(a => a.key), ['takeoff:t1:sh:77', 'takeoff:t2:V1'], '3 is more than the 2 unsold: one sold may still be on it');
+  assert.deepEqual(T.takeOff(x(4, 2)).map(a => a.key), ['takeoff:t1:sh:77', 'takeoff:t2:V1'], 'the viagogo count never stops it: a read of viagogo says Sold');
+  assert.deepEqual(T.takeOff(x(null, 4)).map(a => a.key), ['takeoff:t1:sh:77', 'takeoff:t2:V1'], 'no count known: still the alarm');
+});

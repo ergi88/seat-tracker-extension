@@ -338,6 +338,27 @@ test('a venue is deleted only while no event is at it', async () => {
   });
 });
 
+test('Shorten names: the database\'s preview, then the change with its sig and a full pull; a stale one pulls nothing', async () => {
+  const calls = [];
+  const pairs = [{ from: 'Section 101', to: '101', merge: false }];
+  const stubs = {
+    pull: async opts => { calls.push(['pull', !!(opts && opts.full)]); return {}; },
+    renameVenueSections: async (id, dry, sig) => { calls.push(['rename', id, dry, sig || null]); return { dry, stale: sig === 'old', sig: 's1', pairs, counts: {} }; }
+  };
+  await withWorker(fakeModel(), stubs, async () => {
+    const preview = await W.shortenVenue('air-albania', true);
+    assert.equal(preview.sig, 's1');
+    assert.deepEqual(calls, [['rename', 'air-albania', true, null]], 'a preview changes nothing and pulls nothing');
+    calls.length = 0;
+    await W.shortenVenue('air-albania', false, 'old');
+    assert.deepEqual(calls, [['rename', 'air-albania', false, 'old']], 'stale: nothing moved, nothing to pull');
+    calls.length = 0;
+    await W.shortenVenue('air-albania', false, 's1');
+    assert.deepEqual(calls, [['rename', 'air-albania', false, 's1'], ['pull', true]], 'done: a full pull brings everything that moved');
+    await assert.rejects(W.shortenVenue('nowhere', true), /That venue no longer exists/);
+  });
+});
+
 test('the phone commands leave hand-made events out of scans and requests', () => {
   const src = fs.readFileSync(path.join(ROOT, 'bg/commands.js'), 'utf8');
   assert.ok(/purpose !== 'get' && !m\.events\[key\]\.site/.test(src), 'event=<n> of a hand-made event is refused for scan, prices, add, set');

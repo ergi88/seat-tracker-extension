@@ -441,8 +441,8 @@ const LastSaleScan = (() => {
       .some(t => t.vgEventId === id);
     const e = Object.assign({}, list[id] || {});
     const c = change || {};
-    if (c.title) e.title = String(c.title).slice(0, 200);
-    if (c.when) e.when = String(c.when).slice(0, 80);
+    if (c.title) e.title = SK.util.to24h(String(c.title).slice(0, 200));
+    if (c.when) e.when = SK.util.to24h(String(c.when).slice(0, 80));
     if (c.on === true) { if (auto) delete e.mode; else e.mode = 'add'; }
     if (c.on === false) { if (auto) e.mode = 'off'; else delete e.mode; }
     if ('every' in c) { if (Number(c.every) > 0) e.every = Math.max(L.SCAN_MIN_EVERY, Math.round(Number(c.every))); else delete e.every; }

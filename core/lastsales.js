@@ -184,7 +184,7 @@
   /* what a page sends, cleaned -> sale | null */
   function clean(x) {
     if (!x) return null;
-    const title = String(x.title || '').trim().slice(0, 200);
+    const title = SK.util.to24h(String(x.title || '').trim().slice(0, 200));
     const section = String(x.section || '').trim().slice(0, 40);
     const tickets = num(x.tickets);
     const price = num(x.price);
@@ -194,7 +194,7 @@
       vgKey: vgKeyOf(title), title, section, row: String(x.row || '').trim().slice(0, 20),
       tickets: Math.round(tickets), price: Math.round(price * 100) / 100,
       currency: /^[A-Z]{3}$/.test(cur) ? cur : '',
-      when: String(x.when || '').trim().slice(0, 80),
+      when: SK.util.to24h(String(x.when || '').trim().slice(0, 80)),
       vgEventId: /^\d{5,}$/.test(String(x.vgEventId || '')) ? String(x.vgEventId) : '',
       /* the listing it sold from: only viagogo's own answer has it, the toast on the page does not */
       listingId: /^\d{4,}$/.test(String(x.listingId || '')) ? String(x.listingId) : ''
@@ -343,6 +343,29 @@
 
   /* "Today · 6 Nov · 20 tickets · 5 sales" */
   const dayLine = (g, now) => `${dayLabel(g.at, now)} · ${g.tickets} ticket${g.tickets === 1 ? '' : 's'} · ${g.sales.length} sale${g.sales.length === 1 ? '' : 's'}`;
+
+  /* The day an event is on, short: "Sat 26 Sep" (a year only when it is not
+   * this one). ymd: "2026-09-26"; anything else (viagogo's own date text,
+   * "Sat, 26 Sep") is kept as it is, without its commas. */
+  function eventDay(ymd, now) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(ymd || '').trim());
+    if (!m) return String(ymd || '').replace(/,/g, '').replace(/\s+/g, ' ').trim();
+    const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+    const year = new Date(now || Date.now()).getFullYear();
+    return `${DAY_ABBR[d.getUTCDay()]} ${+m[3]} ${MONTH_ABBR[+m[2] - 1]}${+m[1] !== year ? ` ${m[1]}` : ''}`;
+  }
+
+  /* A sale's event as the Last sales and Just sold lists name it (owner
+   * 2026-12-11): "Max Amini · Sat 26 Sep", its name and day, no #number.
+   * The tracked event's (eventTitle, eventDate "YYYY-MM-DD"), else viagogo's
+   * own title and date text (title, when). '' with no name. */
+  function eventLine(sale, now) {
+    const s = sale || {};
+    const name = String(s.eventTitle || s.title || '').trim();
+    if (!name) return '';
+    const day = eventDay(s.eventTitle ? s.eventDate || s.when : s.when, now);
+    return day ? `${name} · ${day}` : name;
+  }
 
   /* Is this sale one of `ev`'s? ev: { vgEventId?, eventKey?, title?, when? }.
    * The viagogo event ID first, then the tracked event, then the name (and the
@@ -601,7 +624,7 @@
 
   SK.lastSales = {
     isSellPage, pipelineIdOf, eventIdIn, eventIdOnPage, vgKeyOf, parseToast, readToast, whenNear, isBlockPage,
-    clean, fingerprint, sectionKey, compare, PRICE_DRIFT, KEEP_CURRENCY, dollarsWith, inDollars, sameEvent, forEvent, priceSplit, priceText, byDay, dayLabel, dayLine, nextDelay, EVERY, DEFAULT_EVERY, MIN_GAP_MS, BLOCK_PAUSE_MS,
+    clean, fingerprint, sectionKey, compare, PRICE_DRIFT, KEEP_CURRENCY, dollarsWith, inDollars, sameEvent, forEvent, priceSplit, priceText, byDay, dayLabel, dayLine, eventDay, eventLine, nextDelay, EVERY, DEFAULT_EVERY, MIN_GAP_MS, BLOCK_PAUSE_MS,
     sellUrl, isLoginPage, isPastWhen, scanPlan, scanTargets, nextTarget, scanQueue, requestsPerHour, eventIdFrom, EVENT_EVERY, RESULT_TEXT, SOURCE_TEXT, BY_TEXT, scanGap, SCAN_GAP_MS, SCAN_MIN_EVERY,
     recentSoldUrl, parseRecentSold, sessionsFrom, SESSION_KEY, isBotAnswer, SESSION_FRESH_MS
   };

@@ -49,7 +49,7 @@ test('every status, every page, in viagogo\'s own words', () => {
 test('one item reads exactly as its card does', () => {
   assert.deepEqual(V.listingFromApi(ITEM), {
     id: '14289737262', status: 'Active', title: 'KF Egnatia vs FC Midtjylland - European Club Conference',
-    venue: 'Air Albania Stadium (Arena Kombëtare), Tirana, Albania', when: 'Thu, 15 Oct • 6:45 PM',
+    venue: 'Air Albania Stadium (Arena Kombëtare), Tirana, Albania', when: 'Thu, 15 Oct • 18:45',   // 24-hour clock
     currency: 'USD', price: 50, payout: 540, tickets: 12, section: 'E105', row: '',
     performance: '', vgEventId: '161959641', uploaded: null
   });

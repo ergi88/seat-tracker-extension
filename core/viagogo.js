@@ -124,20 +124,21 @@
     return { score, words, dated, rejected: false };
   }
 
-  /* the viagogo event numbers an event's links hold (SK.events.vgIdsOf;
-   * here too, for the pages that load this file alone) */
-  const linkedIds = ev => ((ev && Array.isArray(ev.links)) ? ev.links : [])
-    .filter(l => l && l.market === 'viagogo' && /^\d{5,}$/.test(String(l.id || ''))).map(l => String(l.id));
-  const isLinked = ev => linkedIds(ev).length > 0;
+  /* the viagogo (or StubHub) event numbers an event's links hold
+   * (SK.events.vgIdsOf; here too, for the pages that load this file alone) */
+  const linkedIds = (ev, market) => ((ev && Array.isArray(ev.links)) ? ev.links : [])
+    .filter(l => l && l.market === (market || 'viagogo') && /^\d{5,}$/.test(String(l.id || ''))).map(l => String(l.id));
+  const isLinked = (ev, market) => linkedIds(ev, market).length > 0;
 
   /* The event whose viagogo links hold this viagogo event, or null (plan
    * 2.7: a viagogo event belongs to one event; the database keeps it so).
+   * market 'stubhub': by the StubHub links (docs/plans/stubhub.md C1).
    * events: a list or { key: event } */
-  function eventOfVg(events, vgEventId) {
+  function eventOfVg(events, vgEventId, market) {
     const id = String(vgEventId || '').replace(/\D/g, '');
     if (id.length < 5) return null;
     const list = Array.isArray(events) ? events : Object.values(events || {});
-    return list.find(ev => linkedIds(ev).includes(id)) || null;
+    return list.find(ev => linkedIds(ev, market).includes(id)) || null;
   }
 
   /* Which tracked event a viagogo listing (sale, last sale, page) is on.
@@ -146,9 +147,10 @@
    * listing with no viagogo number is guessed among all of them.
    * -> { key, how } or null when it is not clear */
   function pickEvent(listing, events) {
-    const exact = listing && listing.vgEventId ? eventOfVg(events, listing.vgEventId) : null;
+    const market = (listing && listing.market) || 'viagogo';
+    const exact = listing && listing.vgEventId ? eventOfVg(events, listing.vgEventId, market) : null;
     if (exact) return { key: exact.key, how: 'linked' };
-    if (listing && listing.vgEventId) events = events.filter(ev => !isLinked(ev));
+    if (listing && listing.vgEventId) events = events.filter(ev => !isLinked(ev, market));
     const key = listingKey(listing);
     const remembered = events.filter(e => e.viagogo && Array.isArray(e.viagogo.events) && e.viagogo.events.includes(key));
     if (remembered.length === 1) return { key: remembered[0].key, how: 'remembered' };
@@ -166,15 +168,26 @@
   /* ---------------- which sector ---------------------------------- */
 
   /* -> { code, how }: how is remembered | matched | pick (filter the list) |
-   *    waiting (sectors not loaded yet) | no event */
-  function sectorFor(ev, section) {
+   *    waiting (sectors not loaded yet) | no event, and from the section
+   *    names list (SK.names, docs/plans/stubhub.md):
+   *      zone  a tribune: { code: '', codes: [its sectors' codes] }, no one sector
+   *      off   marked Not a section (parking, a package): { code: '' }
+   * The list comes first (the event's own name, then its venue's: ev.names,
+   * SK.names.attach): one code is matched. Then today's rules. */
+  function sectorFor(ev, section, market) {
     const raw = String(section || '').trim();
     if (!raw) return { code: '', how: '' };
     if (!ev) return { code: raw, how: 'no event' };
     const sectors = ev.sectors || [];
     if (!sectors.length) return { code: raw, how: 'waiting' };
 
-    const learned = ev.viagogo && ev.viagogo.sectors && ev.viagogo.sectors[sectionKey(raw)];
+    /* market: whose name it is (StubHub's drawer, docs/plans/stubhub.md phase 2) */
+    const named = SK.names && ev.names ? SK.names.resolve(ev, raw, market || 'viagogo') : null;
+    if (named && named.how === 'off') return { code: '', how: 'off' };
+    if (named && named.how === 'zone') return { code: '', codes: named.codes, how: 'zone' };
+    if (named) return { code: named.codes[0], how: 'matched' };
+
+    const learned = (!market || market === 'viagogo') && ev.viagogo && ev.viagogo.sectors && ev.viagogo.sectors[sectionKey(raw)];
     const known = learned && sectors.find(s => String(s.id) === String(learned));
     if (known) return { code: known.code, how: 'remembered' };
 
@@ -548,12 +561,28 @@
     return /^\d+$/.test(sprite) ? { sprite, zone: (p.get('ticketClasses') || '').split(',')[0].trim() } : null;
   }
 
-  /* the event page URL with one section selected, or none */
+  /* every section picked, from the URL: viagogo takes several at once
+   * (docs/plans/listing-scans.md section 2.5) -> [sprite] */
+  function selectedSectionsOf(loc) {
+    const p = new URLSearchParams((loc && loc.search) || '');
+    const out = [];
+    for (const x of (p.get('sections') || '').split(',')) {
+      const sprite = x.trim();
+      if (/^\d+$/.test(sprite) && !out.includes(sprite)) out.push(sprite);
+    }
+    return out;
+  }
+
+  /* the event page URL with a section selected, several (a list), or none.
+   * The commas stay as they are, as the map writes them. */
   function sectionUrl(loc, section) {
+    const list = (Array.isArray(section) ? section : section ? [section] : []).filter(s => s && /^\d+$/.test(String(s.sprite || '')));
+    const zones = [];
+    for (const s of list) if (s.zone && !zones.includes(String(s.zone))) zones.push(String(s.zone));
     const u = new URL(loc.href);
-    u.searchParams.set('sections', section ? section.sprite : '');
-    u.searchParams.set('ticketClasses', section ? section.zone : '');
-    return u.toString();
+    u.searchParams.set('sections', list.map(s => s.sprite).join(','));
+    u.searchParams.set('ticketClasses', zones.join(','));
+    return u.toString().replace(/([?&](?:sections|ticketClasses)=[^&#]*)/g, m => m.replace(/%2C/gi, ','));
   }
 
   /* name, start and venue from the page's SportsEvent ld+json, else the header */
@@ -585,6 +614,34 @@
       out.push({ sprite, zone: shape ? shape.getAttribute('eid') : '', label });
     }
     return out;
+  }
+
+  /* The map's number, and the event's layout (docs/plans/listing-scans.md
+   * D30, T3): every section
+   * of the map, keyed by the map's number. The page carries the number in
+   * its preload links (.../geojson/e1/887225.geojson) and its inline data
+   * ("svgMapUrl": ".../SvgV2/887225.svg"); with neither, SK.layouts.clean
+   * keys it by a hash of its section IDs. The zone stays '': viagogo's zone
+   * IDs are not stable (plan section 2.5).
+   * -> { market, layoutId, label: '', sections: [[id, name, '']] } or null */
+  function mapNumberOf(doc) {
+    for (const l of doc.querySelectorAll('link[href*="/geojson/"], link[href*="SvgV2"], img[src*="SvgV2"]')) {
+      const m = /\/(?:geojson\/[^/]*\/|SvgV2\/)(\d+)\.(?:geojson|svg)/i.exec(l.getAttribute('href') || l.getAttribute('src') || '');
+      if (m) return m[1];
+    }
+    for (const s of doc.querySelectorAll('script:not([src])')) {
+      const t = s.textContent || '';
+      if (t.indexOf('SvgV2') < 0) continue;
+      const m = /SvgV2\\?\/(\d+)\.svg/.exec(t);
+      if (m) return m[1];
+    }
+    return '';
+  }
+  /* -> the layout as above, or null when the page has no map */
+  function readLayout(doc) {
+    const sections = readSections(doc).map(s => [s.sprite, s.label, '']);
+    if (!sections.length) return null;
+    return { market: 'viagogo', layoutId: mapNumberOf(doc), label: '', sections };
   }
 
   /* Signed out, a row carries no listing ID: the card itself is the row then */
@@ -829,9 +886,9 @@
     return {
       id,
       status: str(x.Status, 30),
-      title: str(x.EventDescription, 200),
+      title: SK.util.to24h(str(x.EventDescription, 200)),
       venue: [x.VenueDescription, x.City, x.Country].map(v => str(v, 80)).filter(v => v && v !== 'null').join(', '),
-      when: str(x.EventDateSimplifiedStr || x.EventDateStr, 60),
+      when: SK.util.to24h(str(x.EventDateSimplifiedStr || x.EventDateStr, 60)),   // "Thu, 15 Oct • 18:45"
       currency,
       price: amount(x.PricePerTicket),
       payout,
@@ -848,7 +905,7 @@
 
   SK.viagogo = {
     listingDiffs, worstDiff, lastChange,
-    isEventPage, eventIdOf, selectedSectionOf, sectionUrl, readEventInfo, readSections, readRows, isMineLabel, rowCount, firstRowSig, showMoreButton, listFooter,
+    isEventPage, eventIdOf, selectedSectionOf, selectedSectionsOf, sectionUrl, readEventInfo, readSections, mapNumberOf, readLayout, readRows, isMineLabel, rowCount, firstRowSig, showMoreButton, listFooter,
     listFilters,
     isListingsPage, isPricePage, readListingCards, parseListingCard, listingStatus, LISTING_STATUSES,
     paginationOf, currentPage, arrowDead, sweepUrl, sweepReady, SWEEP_TABS,

@@ -60,7 +60,7 @@ test('links: viagogo /E- and EventID=, a bare number, StubHub /event/, nothing e
   assert.match(E.parseLink('https://www.viagogo.com/Concert-Tickets').error, /event number/);
   assert.match(E.parseLink('https://www.stubhub.com/event/1', 'viagogo').error, /StubHub link, not viagogo/);
   assert.equal(E.linkUrl({ market: 'viagogo', id: '161600003', url: '' }), 'https://www.viagogo.com/E-161600003');
-  assert.equal(E.linkUrl({ market: 'stubhub', id: '9', url: '' }), 'https://www.stubhub.com/event/9');
+  assert.equal(E.linkUrl({ market: 'stubhub', id: '9', url: '' }), 'https://www.stubhub.ie/event/9/');
 });
 
 const NOW = Date.UTC(2027, 0, 10, 12);

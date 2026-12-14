@@ -49,8 +49,11 @@ const Remote = (() => {
   const forOf = r => ({ forUser: r.for_user || null, forName: r.for_name || '' });
   /* a listing or sale is StubHub's when it says so (or, before the schema re-run, by its "sh:" ID) */
   const marketOf = (market, id) => (market === 'stubhub' || /^sh:/i.test(String(id || '')) ? 'stubhub' : 'viagogo');
-  /* the team's prices are viagogo's (schema.sql team_prices) */
-  const teamPrice = (m, r) => { if (marketOf(r.market, r.listing_id) === 'viagogo') m.teamPrices[r.listing_id] = toTeamPrice(r); };
+  /* the team's prices: viagogo's, and StubHub's read on My listings (schema.sql
+   * team_prices, docs/plans/stubhub.md H8); one typed in the app is not a price */
+  const teamPrice = (m, r) => {
+    if (marketOf(r.market, r.listing_id) === 'viagogo' || (r.seen_by && r.seen_by !== 'app')) m.teamPrices[r.listing_id] = toTeamPrice(r);
+  };
 
   const toListing = r => ({
     id: r.listing_id, userId: r.user_id, eventKey: r.event_key || null, sectorId: r.sector_id || null, vgEventId: r.vg_event_id || '',
@@ -65,8 +68,9 @@ const Remote = (() => {
     buyPrice: numOr(r.buy_price), buyCurrency: r.buy_currency || 'ALL',
     /* viagogo's PreDelivered: tickets uploaded (null: not read yet, or a database without the column) */
     uploaded: r.uploaded === true ? true : r.uploaded === false ? false : null,
-    /* viagogo (read here), or StubHub (typed by hand in the app, "sh:<number>") */
-    market: marketOf(r.market, r.listing_id),
+    /* viagogo (read here), or StubHub ("sh:<number>": typed in the app, or
+     * read on My listings since phase 4, sh_event_id its StubHub event) */
+    market: marketOf(r.market, r.listing_id), shEventId: r.sh_event_id || '',
     ...forOf(r)
   });
 
@@ -80,7 +84,9 @@ const Remote = (() => {
     /* viagogo's SaleDate with its time, as viagogo wrote it; '' when not kept */
     soldAt: r.sold_at ? String(r.sold_at) : '',
     buyPrice: numOr(r.buy_price), buyCurrency: r.buy_currency || 'ALL', seenAt: time(r.seen_at),
-    market: marketOf(r.market, r.sale_id),
+    /* 'app': typed there; else the PC that read it (a StubHub one since phase 4) */
+    seenBy: r.seen_by || '',
+    market: marketOf(r.market, r.sale_id), shEventId: r.sh_event_id || '',
     /* a teammate's sale of shared tickets (shared_sales): how many tickets it
      * names, theirs you do not see too, so it is never a false "maybe"; and
      * its lek from their deposit, once the money is in their bank */
@@ -103,7 +109,9 @@ const Remote = (() => {
     row: r.row_label || '', status: r.status || '', currency: r.currency || '', price: numOr(r.price), tickets: numOr(r.tickets),
     seenAt: time(r.seen_at),
     /* not there before the schema re-run: '' */
-    vgEventId: r.vg_event_id || '', title: r.title || '', when: r.event_when || ''
+    vgEventId: r.vg_event_id || '', title: r.title || '', when: r.event_when || '',
+    /* phase 4: StubHub's listings join the team's prices, flagged */
+    market: marketOf(r.market, r.listing_id), shEventId: r.sh_event_id || ''
   });
 
   const toState = r => ({
@@ -196,6 +204,9 @@ const Remote = (() => {
     const x = SK.features.normalize(r);
     if (x.userId && x.eventKey) (m.features = m.features || {})[SK.features.rowKey(x.userId, x.eventKey)] = x;
   };
+
+  /* one section name (core/names.js), keyed by its id */
+  const putName = (m, r) => { const x = SK.names.fromRow(r); if (x.id) (m.sectionNames = m.sectionNames || {})[x.id] = x; };
 
   const toScanMeta = r => ({ at: time(r.scanned_at), summary: r.summary || {}, by: r.scanned_by || '' });
   const toLease = r => ({ deviceId: r.device_id, userId: r.user_id, expiresAt: time(r.expires_at) });
@@ -318,7 +329,12 @@ const Remote = (() => {
      * read by the team. Small: fetched whole, so a row that went with its
      * event or a Merge goes here too */
     { name: 'eventFeatures', table: 'event_features', optional: true,
-      replace: (m, rows) => { m.features = {}; for (const r of rows || []) putFeature(m, r); } }
+      replace: (m, rows) => { m.features = {}; for (const r of rows || []) putFeature(m, r); } },
+    /* optional: the team's section names (2026-12-05, docs/plans/stubhub.md
+     * phase 1, core/names.js); a deleted one goes (idCol) */
+    { name: 'sectionNames', table: 'section_names', ts: 'updated_at', optional: true, clear: m => { m.sectionNames = {}; },
+      put: (m, r) => { putName(m, r); },
+      idCol: 'id', keep: (m, ids) => { for (const k of Object.keys(m.sectionNames || {})) if (!ids.has(k)) delete m.sectionNames[k]; } }
   ];
   const specOf = name => SPECS.find(s => s.name === name);
 
@@ -332,6 +348,7 @@ const Remote = (() => {
     for (const [id, p] of Object.entries(m.purchases || {})) if ((p.eventKey && !m.events[p.eventKey]) || !(m.accounts || {})[p.accountId]) delete m.purchases[id];
     for (const key of Object.keys(m.sectorPrices || {})) if (!m.events[key]) delete m.sectorPrices[key];
     for (const [k, f] of Object.entries(m.features || {})) if (!m.events[f.eventKey]) delete m.features[k];
+    for (const [id, n] of Object.entries(m.sectionNames || {})) if ((n.eventKey && !m.events[n.eventKey]) || (n.venueId && !(m.venues || {})[n.venueId])) delete m.sectionNames[id];
     if (m.depositSales) m.depositSales = m.depositSales.filter(k => (m.deposits || {})[k.depositId]);
     for (const [id, r] of Object.entries(m.reservations || {})) if (!m.listings[r.listingId]) delete m.reservations[id];
     for (const [id, t] of Object.entries(m.tickets || {})) if (!(m.purchases || {})[t.purchaseId]) delete m.tickets[id];
@@ -453,9 +470,11 @@ const Remote = (() => {
    * all onto the event (its saved links decide then). purchases: the
    * caller's own lots to move too. A database before phase 2 has no such
    * function: null (nothing is asked, nothing moves). */
-  async function linkEventItems(key, apply, purchases, ids) {
+  async function linkEventItems(key, apply, purchases, ids, shIds) {
     const args = { p_key: key, p_apply: !!apply, p_purchases: purchases || [] };
     if (ids) args.p_ids = ids;
+    /* StubHub's numbers (docs/plans/stubhub.md phase 2), only when there are some */
+    if (shIds && shIds.length) { args.p_ids = ids || []; args.p_sh_ids = shIds; }
     try {
       return await Supa.rpc('link_event_items', args);
     } catch (e) {
@@ -509,6 +528,22 @@ const Remote = (() => {
     if (!r) throw new Error('That venue no longer exists.');
     await applyRows('venues', [r]);
     return toVenue(r);
+  }
+
+  /* schema.sql rename_venue_sections (docs/plans/sector-short-names.md T8):
+   * shorten a venue's section codes, everything that holds them with them.
+   * dry: the preview -> { dry, stale, sig, pairs: [{ from, to, merge }],
+   * counts }; else done, only with the preview's sig (a venue changed since:
+   * stale, and a new preview). A database without the function says so. */
+  async function renameVenueSections(venueId, dry, sig) {
+    try {
+      return await Supa.rpc('rename_venue_sections', { p_venue_id: String(venueId), p_dry: !!dry, p_sig: sig || null });
+    } catch (e) {
+      if (/rename_venue_sections|PGRST202|Could not find the function/i.test((e && e.message) || '')) {
+        throw new Error('The database cannot shorten names yet: run the new supabase/schema.sql in Supabase first.');
+      }
+      return said(e);
+    }
   }
 
   /* the database refuses while an event is at it (events_venue_id_fkey) */
@@ -621,6 +656,7 @@ const Remote = (() => {
     try { out = await post(rows); }
     catch (e) {
       /* a database not updated yet (schema.sql) has no "uploaded": save the rest */
+      if (/sh_event_id/i.test(String(e && e.message))) throw new Error('Run supabase/schema.sql again in Supabase: this database cannot save StubHub listings yet.');
       if (!/uploaded/i.test(String(e && e.message))) throw e;
       out = await post(rows.map(r => { const x = Object.assign({}, r); delete x.uploaded; return x; }));
     }
@@ -640,6 +676,7 @@ const Remote = (() => {
     let out, body = rows;
     for (;;) {
       try { out = await post(body); break; } catch (e) {
+        if (/sh_event_id/i.test(String(e && e.message))) throw new Error('Run supabase/schema.sql again in Supabase: this database cannot save StubHub sales yet.');
         const col = LATE_SALE_COLS.find(c => body.some(r => c in r) && new RegExp(`\\b${c}\\b`, 'i').test(String(e && e.message)));
         if (!col) throw e;
         body = body.map(r => { const rest = Object.assign({}, r); delete rest[col]; return rest; });
@@ -656,15 +693,20 @@ const Remote = (() => {
    * large and only the drawer and the app read them. Listed without their
    * rows or summary (rows: null): the rows of the scans picked to compare
    * come with vgScanRows. */
+  /* StubHub's scans are in the same tables, market 'stubhub' (docs/plans/stubhub.md phase 2) */
   /* with each scan's small summary: the listing score's demand and margin (docs/plans/listing-score.md) */
-  const VG_SCAN_LIST = 'id,user_id,vg_event_id,event_key,name,start_text,scanned_at,signed_in,complete,shown,total,listings,currency,saved_by,created_at,summary';
+  /* and since 7.17.0 what each covered and whether it restarted the event's
+   * scheduled-scan timer (docs/plans/listing-scans.md T7, D23); its rows'
+   * labels come with the rows (vgScanRows: select=*) */
+  const VG_SCAN_LIST = 'id,user_id,market,vg_event_id,event_key,name,start_text,scanned_at,signed_in,complete,shown,total,listings,currency,saved_by,created_at,summary,scope,resets';
+  const mk = market => (market === 'stubhub' ? 'stubhub' : 'viagogo');
   /* -> { answer: save_vg_scan's answer, list: the event's stored scans now } */
   async function saveVgScan(row, replaceId, auto) {
     const answer = await Supa.rpc('save_vg_scan', { p_scan: row, p_replace: replaceId ? Number(replaceId) : null, p_auto: !!auto });
-    return { answer, list: await listVgScans(row.vg_event_id) };
+    return { answer, list: await listVgScans(row.vg_event_id, row.market) };
   }
-  async function listVgScans(vgEventId) {
-    const rows = await Supa.rest('GET', `vg_scans?select=${VG_SCAN_LIST}&${eq('vg_event_id', String(vgEventId))}&order=scanned_at.desc`);
+  async function listVgScans(vgEventId, market) {
+    const rows = await Supa.rest('GET', `vg_scans?select=${VG_SCAN_LIST}&${eq('market', mk(market))}&${eq('vg_event_id', String(vgEventId))}&order=scanned_at.desc`);
     return (rows || []).map(SK.market.scanFromRow);
   }
   /* some saved scans with every listing, by their database ids */
@@ -674,26 +716,91 @@ const Remote = (() => {
     const rows = await Supa.rest('GET', `vg_scans?select=*&${inList('id', ids)}`);
     return (rows || []).map(SK.market.scanFromRow);
   }
-  /* only the event's newest stored scan can go (an undo)
-   * -> { answer: { deleted } | { deleted: false, reason: 'gone' | 'not_newest' }, list } */
-  async function deleteVgScan(dbId, vgEventId) {
-    const answer = await Supa.rpc('delete_vg_scan', { p_id: Number(dbId) });
-    return { answer, list: vgEventId ? await listVgScans(vgEventId) : null };
+  /* any stored scan can go (docs/plans/listing-scans.md D36): next is the
+   * scan whose changes were measured against it, as this PC saw it (null:
+   * none), nextDelta its changes against the scan before (SK.market.redelta)
+   * -> { answer: { deleted, next } | { deleted: false, reason: 'gone' | 'not_newest' | 'changed', next }, list } */
+  async function deleteVgScan(dbId, vgEventId, market, next, nextDelta) {
+    const answer = await Supa.rpc('delete_vg_scan', {
+      p_id: Number(dbId), p_next: next ? Number(next) : null, p_next_delta: nextDelta || null
+    });
+    return { answer, list: vgEventId ? await listVgScans(vgEventId, market) : null };
   }
+  /* which of these pages of one platform someone scanned by hand, so the
+   * schedule may open them (vg_scan_enrolled, D35) -> Set of ids */
+  async function enrolledPages(ids, market) {
+    const list = [...new Set((ids || []).map(String).filter(x => /^\d{5,}$/.test(x)))];
+    const out = new Set();
+    for (let i = 0; i < list.length; i += 150) {
+      const rows = await Supa.rest('GET', `vg_scan_enrolled?select=vg_event_id&${eq('market', mk(market))}&${inList('vg_event_id', list.slice(i, i + 150))}`);
+      for (const r of rows || []) out.add(String(r.vg_event_id));
+    }
+    return out;
+  }
+  /* the newest scan of each of these events of one platform that restarted
+   * its scheduled-scan timer (D23) -> { <id>: { at, by } }; one never
+   * scanned is missing. 500 ids a call. */
+  async function vgScanResets(ids, market) {
+    const list = [...new Set((ids || []).map(String).filter(x => /^\d{5,}$/.test(x)))];
+    const out = {};
+    for (let i = 0; i < list.length; i += 500) {
+      const rows = await Supa.rpc('vg_scan_resets', { p_ids: list.slice(i, i + 500), p_market: mk(market) });
+      for (const r of rows || []) out[String(r.vg_event_id)] = { at: Date.parse(r.scanned_at) || 0, by: r.saved_by || '' };
+    }
+    return out;
+  }
+
+  /* ---------------- the platforms' layouts (docs/plans/listing-scans.md D30) ---
+   * Written only through put_layout; any member reads them. bg/layouts.js
+   * keeps the ones this PC needs. */
+  /* -> put_layout's answer { layout, event, venue, venue_id, sig } */
+  async function putLayout(market, eventId, layout, venueId) {
+    return Supa.rpc('put_layout', { p_market: mk(market), p_event_id: String(eventId), p_layout: layout, p_venue_id: venueId || null });
+  }
+  /* one layout -> SK.layouts.fromRow, or null */
+  async function fetchLayout(market, layoutId) {
+    const r = first(await Supa.rest('GET', `platform_layouts?select=*&${eq('market', mk(market))}&${eq('layout_id', String(layoutId))}`));
+    return r ? SK.layouts.fromRow(r) : null;
+  }
+  /* which layout a platform's event is drawn with -> { layoutId, at } | null */
+  async function eventLayout(market, eventId) {
+    const r = first(await Supa.rest('GET', `platform_event_layouts?select=layout_id,updated_at&${eq('market', mk(market))}&${eq('event_id', String(eventId))}`));
+    return r ? { layoutId: String(r.layout_id), at: Date.parse(r.updated_at) || 0 } : null;
+  }
+  /* a venue's layouts, both platforms, the newest first (the venue form's Fill, D31) */
+  async function venueLayouts(venueId) {
+    if (!venueId) return [];
+    const rows = await Supa.rest('GET', `platform_layouts?select=*&${eq('venue_id', String(venueId))}&order=updated_at.desc&limit=20`);
+    return (rows || []).map(SK.layouts.fromRow);
+  }
+
   /* every team scan stored before the cutoff, by event and time, with its summary */
   async function dueVgScans(cutoffIso, limit) {
-    const rows = await Supa.rest('GET', `vg_scans?select=${VG_SCAN_LIST},summary&scanned_at=lt.${enc(cutoffIso)}&order=vg_event_id.asc,scanned_at.asc&limit=${Number(limit) || 1000}`);
+    const rows = await Supa.rest('GET', `vg_scans?select=${VG_SCAN_LIST}&scanned_at=lt.${enc(cutoffIso)}&order=market.asc,vg_event_id.asc,scanned_at.asc&limit=${Number(limit) || 1000}`);
     return (rows || []).map(SK.market.scanFromRow);
   }
   /* the newest stored scan of each of these viagogo events (Features: Scan
    * reminder) -> { <vg id>: { at, by, userId } }; one never stored is missing */
-  async function latestVgScans(ids) {
+  /* the newest stored scan of each of these events of one platform:
+   * { <latestKey>: { at, by, userId } } (StubHub's keyed "sh-<number>") */
+  async function latestVgScans(ids, market) {
+    const mk = market === 'stubhub' ? 'stubhub' : 'viagogo';
     const list = [...new Set((ids || []).map(String).filter(x => /^\d{5,}$/.test(x)))].slice(0, 200);
     if (!list.length) return {};
-    const rows = await Supa.rpc('vg_scan_latest', { p_ids: list });
+    const rows = await Supa.rpc('vg_scan_latest', mk === 'stubhub' ? { p_ids: list, p_market: mk } : { p_ids: list });
     const out = {};
-    for (const r of rows || []) out[String(r.vg_event_id)] = { at: Date.parse(r.scanned_at) || 0, by: r.saved_by || '', userId: r.user_id || null };
+    for (const r of rows || []) out[SK.features.latestKey(mk, r.vg_event_id)] = { at: Date.parse(r.scanned_at) || 0, by: r.saved_by || '', userId: r.user_id || null };
     return out;
+  }
+
+  /* both platforms' newest stored scans of these events (Features: Scan
+   * reminder, the summary's and "events"' market line; docs/plans/stubhub.md
+   * phase 5): one map, keyed by SK.features.latestKey */
+  async function latestMarketScans(events) {
+    const ids = { viagogo: new Set(), stubhub: new Set() };
+    for (const ev of events || []) for (const x of SK.features.marketIds(ev)) ids[x.market].add(x.id);
+    const [vg, sh] = await Promise.all([latestVgScans([...ids.viagogo], 'viagogo'), latestVgScans([...ids.stubhub], 'stubhub')]);
+    return Object.assign({}, vg, sh);
   }
 
   /* ---------------- features per event -------------------------------- */
@@ -707,9 +814,58 @@ const Remote = (() => {
     return r ? SK.features.normalize(r) : null;
   }
 
+  /* ---------------- section names (docs/plans/stubhub.md phase 1) ---- *
+   * Written through the database's functions, each of which reads again the
+   * listings, sales and last sales the name covers (everyone's). The mirror
+   * catches up on the next pull; a mapped row is put in at once. */
+
+  /* what a stored scan saw: [{ label, platform_id, codes }] -> { added, seen, filled } */
+  async function addSectionNames(scope, market, names) {
+    if (!names || !names.length) return { added: 0, seen: 0, filled: 0 };
+    const out = { added: 0, seen: 0, filled: 0 };
+    for (let i = 0; i < names.length; i += 500) {
+      const r = await Supa.rpc('add_section_names', { p_venue: scope.venueId || null, p_event: scope.eventKey || null, p_market: market || 'viagogo', p_names: names.slice(i, i + 500) }).catch(said);
+      for (const k of Object.keys(out)) out[k] += Number(r && r[k]) || 0;
+    }
+    return out;
+  }
+
+  /* map one name: codes (one, several), [] with how 'auto' (not mapped) or
+   * how 'off' (Not a section) -> { row, rematched } */
+  async function mapSectionName(scope, market, label, codes, how, platformId) {
+    const r = await Supa.rpc('map_section_name', {
+      p_venue: scope.venueId || null, p_event: scope.eventKey || null, p_market: market || 'viagogo', p_label: String(label || ''),
+      p_codes: codes || [], p_how: how || 'picked', p_platform: platformId || ''
+    }).catch(said);
+    if (r && r.row) await mutateMirror(m => { putName(m, r.row); });
+    return { row: r && r.row ? SK.names.fromRow(r.row) : null, rematched: (r && r.rematched) || null };
+  }
+
+  async function dropSectionName(id) {
+    const r = await Supa.rpc('drop_section_name', { p_id: Number(id) }).catch(said);
+    await mutateMirror(m => { if (m.sectionNames) delete m.sectionNames[String(id)]; });
+    return r || { deleted: false };
+  }
+
+  /* every stored scan's summary (no rows) and every daily record's, for the
+   * one-time build of the lists: [{ vgEventId, eventKey, summary }] */
+  async function allScanSummaries() {
+    const out = [];
+    for (const table of ['vg_scans', 'vg_scan_days']) {
+      for (let from = 0; ; from += 1000) {
+        const rows = await Supa.rest('GET', `${table}?select=market,vg_event_id,event_key,summary&summary=not.is.null&order=vg_event_id&offset=${from}&limit=1000`);
+        for (const r of rows || []) out.push({ market: mk(r.market), vgEventId: String(r.vg_event_id || ''), eventKey: r.event_key || null, summary: r.summary });
+        if (!rows || rows.length < 1000) break;
+      }
+    }
+    return out;
+  }
+
   /* one event's UTC day into its daily record -> compact_vg_day's answer */
-  async function compactVgDay(vgEventId, day, dbIds, summary) {
-    return Supa.rpc('compact_vg_day', { p_event: String(vgEventId), p_day: day, p_ids: (dbIds || []).map(Number), p_summary: summary });
+  async function compactVgDay(vgEventId, day, dbIds, summary, market) {
+    const args = { p_event: String(vgEventId), p_day: day, p_ids: (dbIds || []).map(Number), p_summary: summary };
+    if (mk(market) === 'stubhub') args.p_market = 'stubhub';
+    return Supa.rpc('compact_vg_day', args);
   }
 
   /* a sale the "just sold" toast showed: a new one, or the same seen again */
@@ -973,6 +1129,7 @@ const Remote = (() => {
   /* ---------------- alerts and commands ----------------------------- */
 
   async function insertAlert(row) {
+    row = Object.assign({}, row, { title: SK.util.to24h(row.title), message: SK.util.to24h(row.message) });   // as the table keeps it
     return first(await Supa.rest('POST', 'alerts', { body: [row], prefer: 'return=representation' }));
   }
 
@@ -1061,10 +1218,12 @@ const Remote = (() => {
 
   return {
     pull, toEvent, toRequest, toVenue,
-    insertEvent, createEvent, patchEvent, deleteEvent, linkEventItems, mergeIntoSiteEvent, insertVenue, patchVenue, deleteVenue,
+    insertEvent, createEvent, patchEvent, deleteEvent, linkEventItems, mergeIntoSiteEvent, insertVenue, patchVenue, deleteVenue, renameVenueSections,
     insertRequest, insertRequests, patchRequest, insertAccount, insertPurchases, insertTickets, insertReservation, confirmReservation, deleteReservation, deleteRequest, deleteRequests, saveListings, patchListing, patchListings, deleteListings, saveSales, patchSales,
-    patchTickets, unlinkTickets, shareSell, shareUnlink, insertSale, insertLastSale, patchLastSale, saveVgScan, listVgScans, vgScanRows, deleteVgScan, dueVgScans, compactVgDay, latestVgScans, saveFx, fxNewest,
+    patchTickets, unlinkTickets, shareSell, shareUnlink, insertSale, insertLastSale, patchLastSale, saveVgScan, listVgScans, vgScanRows, deleteVgScan, dueVgScans, compactVgDay, latestVgScans, latestMarketScans, vgScanResets, enrolledPages, saveFx, fxNewest,
+    putLayout, fetchLayout, eventLayout, venueLayouts,
     saveFeatures,
+    addSectionNames, mapSectionName, dropSectionName, allScanSummaries,
     baselineState, casState, resetState, forgetRequest,
     saveScans, fetchScans, saveHealth,
     claimLease, releaseLease, readLease,

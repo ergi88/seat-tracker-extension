@@ -418,3 +418,16 @@ test('scanPlan: every viagogo event an upcoming event links joins, with no listi
   assert.ok(plan.on.find(x => x.vgEventId === '161600003').when.includes('20:45'));
   assert.equal(L.SOURCE_TEXT.event, 'an event links it');
 });
+
+test("a sale's event as the lists name it: its name and day, no #number (owner 2026-12-11)", () => {
+  const now = new Date(2026, 11, 11).getTime();
+  assert.equal(L.eventDay('2026-09-26', now), 'Sat 26 Sep');
+  assert.equal(L.eventDay('2027-03-25', now), 'Thu 25 Mar 2027', 'another year says so');
+  assert.equal(L.eventDay('Sat, 26 Sep', now), 'Sat 26 Sep', "viagogo's own date text, without its comma");
+  assert.equal(L.eventDay('', now), '');
+  assert.equal(L.eventLine({ eventNum: 18, eventTitle: 'Max Amini', eventDate: '2026-12-20', title: 'Max Amini Tickets', when: 'Sun, 20 Dec' }, now), 'Max Amini · Sun 20 Dec');
+  assert.equal(L.eventLine({ eventTitle: 'Max Amini', eventDate: '', when: 'Sun, 20 Dec' }, now), 'Max Amini · Sun 20 Dec', "no day on the event: viagogo's");
+  assert.equal(L.eventLine({ eventTitle: '', title: 'Albania vs Belarus - Nations League', when: 'Sat, 26 Sep' }, now), 'Albania vs Belarus - Nations League · Sat 26 Sep', "not matched: viagogo's title and date");
+  assert.equal(L.eventLine({ title: 'Albania vs Finland', when: '' }, now), 'Albania vs Finland');
+  assert.equal(L.eventLine({}, now), '');
+});

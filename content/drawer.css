@@ -989,6 +989,35 @@
 .dr-features { flex: none; margin: 0 14px 6px; max-height: 50vh; overflow: auto; font-size: 12px; }
 .dr-features .features-form { margin: 0; background: var(--panel, #fff); }
 
+/* ---------------- the Sections tab: the team's section names ----------- *
+ * (docs/plans/stubhub.md phase 1, core/names.js) */
+.dr-bar button.warnchip { background: var(--lowbg); color: var(--low); border-color: transparent; font-size: 11.5px; }
+.dr-names { display: grid; gap: 6px; font-size: 12px; }
+.dr-names h4 { margin: 8px 0 0; font-size: 12px; font-weight: 600; }
+.dr-names .m { color: var(--muted); font-size: 11.5px; }
+.dr-names-intro { margin: 0; color: var(--muted); }
+.dr-name-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.dr-name { padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; }
+.dr-name-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.dr-name-codes { color: var(--ink); }
+.dr-name-btns { margin-left: auto; display: flex; flex-wrap: wrap; gap: 4px; }
+.dr-names-table { border-collapse: collapse; width: 100%; }
+.dr-names-table th, .dr-names-table td { text-align: left; padding: 3px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.dr-names-table th { font-weight: 600; color: var(--muted); font-size: 11px; }
+.dr-names-table td.n { text-align: right; font-variant-numeric: tabular-nums; }
+.dr-names-table tr.none td:first-child { color: var(--muted); }
+.dr-names-table button.linkish { border: 0; background: none; padding: 0; color: var(--accent); cursor: pointer; font: inherit; }
+.dr-names-table button.linkish:hover { text-decoration: underline; }
+.dr-pick { display: grid; gap: 6px; margin-top: 6px; padding: 8px 10px; border: 1px dashed var(--line); border-radius: 8px; background: var(--soft); }
+.dr-pick-head { font-weight: 600; }
+.dr-pick-filter { width: 100%; font-size: 12px; }
+.dr-pick-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 2px 10px; max-height: 220px; overflow: auto; }
+.dr-pick-list label { display: flex; align-items: center; gap: 5px; cursor: pointer; }
+.dr-pick-list label[hidden] { display: none; }
+.dr-pick-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.dr-pick-foot > .m { flex: 1 1 160px; }
+.dr-pick-only { display: flex; align-items: center; gap: 4px; }
+
 /* ---------------- the listing score (docs/plans/listing-score.md) ---------------- */
 .sc-bad { color: var(--bad); }
 .sc-ok { color: var(--low); }
@@ -1050,3 +1079,19 @@
 .dr-margin-line .mini { margin-left: 4px; }
 .dr-stage-line .m { color: var(--muted); }
 .dr-stage-line .lane-passed, .dr-stage-line .lane-review { color: var(--muted); }
+
+/* listing scans (docs/plans/listing-scans.md 5.4): the scope next to Scan,
+ * Pick sectors…, Automatic scans, a stored scan's scope, the scope line */
+.dr-bar .dr-scope { max-width: 210px; font-size: 12px; padding: 3px 4px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: inherit; }
+.dr-bar .dr-stored { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.dr-scope-pick { flex: none; margin: 0 14px 6px; font-size: 12px; }
+.dr-scope-pick .dr-pick-list-stand { grid-column: 1 / -1; margin-top: 4px; }
+.dr-auto { flex: none; display: grid; gap: 3px; margin: 0 14px 6px; padding: 6px 9px; border-radius: 6px; font-size: 12px; background: var(--soft, #f3f4f6); }
+.dr-auto-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.dr-auto-head .m { flex: 1 1 160px; color: var(--muted); }
+.dr-auto select { font-size: 12px; padding: 2px 4px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: inherit; }
+.dr-auto-state.m { color: var(--muted); }
+.dr-auto-state.warn { color: var(--low); }
+.dr-auto-state.err { color: var(--bad, #b91c1c); }
+.dr-scope-chip { padding: 0 6px; border-radius: 999px; font-size: 10.5px; background: var(--accent-soft); color: var(--accent); white-space: nowrap; }
+.dr-scope-line { margin: 0 0 6px; font-size: 12px; color: var(--muted); }
