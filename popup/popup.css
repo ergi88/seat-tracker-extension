@@ -167,6 +167,11 @@ details.adv > summary { font-size: 11px; color: var(--muted); cursor: pointer; }
 /* Updates: the bar under the header when a newer Seat Tracker is shared, and the section */
 .update-bar { display: flex; align-items: center; gap: 6px; padding: 6px 10px; background: var(--soft); border-left: 3px solid var(--warn, #c98a00); font-size: 12px; }
 .update-bar .txt { font-weight: 600; }
+.whats-new-line { border-left-color: var(--accent, #2f6fdf); }
+.wn-card .wn-head { font-weight: 600; }
+.wn-card .wn-where { margin-right: 4px; }
+.wn-card .wn-fixed { margin-top: 4px; }
+.wn-card .wn-all { display: inline-block; margin-top: 4px; font-size: 12px; }
 .up-steps { margin: 4px 0 6px; padding-left: 18px; font-size: 11.5px; line-height: 1.45; }
 .up-pcs { display: grid; gap: 2px; margin: 8px 0 4px; }
 .up-pc { display: flex; align-items: baseline; gap: 6px; font-size: 11.5px; }

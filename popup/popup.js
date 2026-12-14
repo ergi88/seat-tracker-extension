@@ -102,6 +102,59 @@
     if (!force && ui.typingIn(document)) { dirty = true; return; }
     render();
     if (ctx.state.auth.signedIn) loadListScan();
+    loadWhatsNew();
+  }
+
+  /* WHAT'S NEW (docs/plans/whats-new-and-notes.md §5): the worker's list (the
+   * team's and this copy's); offline, this copy's own changelog */
+  let whatsNew = null;
+  async function loadWhatsNew() {
+    try {
+      whatsNew = await ui.send('whatsNew');
+    } catch (e) {
+      whatsNew = { list: SK.whatsnew.listOf({ bundled: [SK.changelog] }), installed: SK.update.installed(), seen: null };
+    }
+    renderWhatsNewLine();
+    if (ctx.state && ctx.state.auth.signedIn) renderUpdate();
+  }
+
+  function seenWhatsNew() {
+    if (whatsNew) whatsNew.seen = whatsNew.installed;
+    renderWhatsNewLine();
+    return ui.send('seenWhatsNew').catch(() => {});
+  }
+
+  /* "Updated to 7.18.0 · What's new": once, after an update (never on a first install) */
+  function renderWhatsNewLine() {
+    const bar = $('whatsNewLine');
+    bar.textContent = '';
+    bar.hidden = !(whatsNew && SK.whatsnew.unseen(whatsNew.seen, whatsNew.installed));
+    if (bar.hidden) return;
+    bar.append(ui.el('span', 'txt', `Updated to ${whatsNew.installed}`), ui.el('span', 'spacer'),
+      ui.button("What's new", 'mini primary', () => { seenWhatsNew(); ui.send('openPage', { path: 'help/help.html#whats-new' }).catch(() => {}); }, 'What changed in this version and the ones before'),
+      ui.button('×', 'mini', () => { seenWhatsNew(); }, "Don't show again"));
+  }
+
+  /* the extension's newest version, in Updates: each change with where and who, and the bugs fixed in it */
+  function whatsNewCard() {
+    const e = whatsNew && (whatsNew.list || []).find(x => x.product === 'extension');
+    if (!e) return null;
+    const W = SK.whatsnew;
+    const card = ui.el('div', 'ls-card wn-card');
+    card.append(ui.el('p', 'ls-line wn-head', `What's new · ${W.heading(e)}`));
+    for (const it of e.items || []) {
+      const p = ui.el('p', 'ls-line');
+      p.append(ui.el('span', 'pill wn-where', W.whereLabel(it.where)), document.createTextNode(it.text + (it.by ? ` · by ${it.by}` : '')));
+      card.append(p);
+    }
+    if ((e.fixed || []).length) {
+      card.append(ui.el('p', 'ls-line wn-fixed', 'Fixed from Notes: ' + e.fixed.map(n => n.text + (n.by ? ` (${n.by})` : '')).join(' · ')));
+    }
+    const all = ui.el('a', 'wn-all', 'All changes');
+    all.href = chrome.runtime.getURL('help/help.html#whats-new');
+    all.addEventListener('click', ev => { ev.preventDefault(); ui.send('openPage', { path: 'help/help.html#whats-new' }).catch(() => {}); });
+    card.append(all);
+    return card;
   }
 
   function render() {
@@ -1526,6 +1579,8 @@
     }
     if (row.childNodes.length) card.append(row);
     box.append(card);
+    const wn = whatsNewCard();
+    if (wn) box.append(wn);
 
     if (u.pending) {
       const steps = ui.el('ol', 'up-steps');

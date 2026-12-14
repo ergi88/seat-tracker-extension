@@ -14,7 +14,7 @@
 'use strict';
 
 importScripts(
-  'core/util.js', 'core/events.js', 'core/names.js', 'core/features.js', 'core/rules.js', 'core/registry.js', 'core/settings.js', 'core/config.js', 'core/viagogo.js', 'core/stubhub.js', 'core/profit.js', 'core/team.js', 'core/market.js', 'core/sales.js', 'core/stages.js', 'core/whose.js', 'core/ticketalerts.js', 'core/lastsales.js', 'core/face.js', 'core/update.js', 'core/layouts.js', 'core/listscan.js',
+  'core/util.js', 'core/events.js', 'core/names.js', 'core/features.js', 'core/rules.js', 'core/registry.js', 'core/settings.js', 'core/config.js', 'core/viagogo.js', 'core/stubhub.js', 'core/profit.js', 'core/team.js', 'core/market.js', 'core/sales.js', 'core/stages.js', 'core/whose.js', 'core/ticketalerts.js', 'core/lastsales.js', 'core/face.js', 'core/update.js', 'core/whatsnew.js', 'core/changelog.js', 'core/layouts.js', 'core/listscan.js',
   'sites/ebileta.js', 'sites/efinity.js', 'sites/posttick.js',
   'bg/net.js', 'bg/store.js', 'bg/supabase.js', 'bg/remote.js',
   'bg/events.js', 'bg/alerts.js', 'bg/notify.js', 'bg/commands.js', 'bg/importer.js', 'bg/fx.js', 'bg/lastsalescan.js', 'bg/scandays.js', 'bg/names.js', 'bg/stubhub.js',
@@ -273,6 +273,8 @@ async function doTick() {
     }
     try { await Fx.ensureFresh(); } catch (e) { /* rates not read now: tried again in an hour */ }
     try { await Remote.heartbeat(device, m.meId); } catch (e) { /* next time */ }
+    /* this version's changelog, into the team's What's new (once per version) */
+    try { await publishChangelog(); } catch (e) { /* next tick */ }
     if (ticks++ % 4 === 0) { try { await Remote.fetchDevices(); } catch (e) { /* next time */ } }
     await showNewAlerts(res.alerts);
     await remindUpdate();
@@ -536,6 +538,7 @@ if (chrome.permissions && chrome.permissions.onAdded) {
   chrome.permissions.onRemoved.addListener(() => { StubHub.sync().catch(() => {}); });
 }
 chrome.runtime.onInstalled.addListener(boot);
+chrome.runtime.onInstalled.addListener(details => { onFirstInstall(details).catch(() => {}); });
 chrome.runtime.onStartup.addListener(boot);
 boot();
 
@@ -1230,8 +1233,47 @@ async function ownRequest(id) {
   return r;
 }
 
+/* ---------------- What's new (docs/plans/whats-new-and-notes.md §4, §5) */
+
+/* Send this version's changelog to the team's database once: the first PC on
+ * a new version adds it, every later one adds nothing (changelog_add). A
+ * failed send is not marked, so the next tick tries again. */
+async function publishChangelog() {
+  const installed = SK.update.installed();
+  const { changelogSent } = await chrome.storage.local.get('changelogSent');
+  if (changelogSent === installed) return { sent: false };
+  await Supa.rpc('changelog_add', { p_product: 'extension', p_entries: SK.changelog.entries });
+  await chrome.storage.local.set({ changelogSent: installed });
+  return { sent: true };
+}
+
+/* the whole list: the team's (both products) and this copy's own, with the
+ * shared notes fixed in each version and their writer's name */
+function whatsNewList(m) {
+  const notes = Object.values(m.notes || {}).map(n => ({
+    kind: n.kind, text: n.text, status: n.status, fixedIn: n.fixedIn, by: ((m.profiles || {})[n.userId] || {}).displayName || ''
+  }));
+  return SK.whatsnew.listOf({ rows: Object.values(m.changelog || {}), bundled: [SK.changelog], notes });
+}
+
+async function setSeenVersion(version) {
+  const { ui } = await chrome.storage.local.get('ui');
+  await chrome.storage.local.set({ ui: Object.assign({}, ui, { seenVersion: version }) });
+}
+
+/* a first install shows no "Updated to …": what it runs counts as seen */
+async function onFirstInstall(details) {
+  if (!details || details.reason !== 'install') return;
+  await setSeenVersion(SK.update.installed());
+}
+
 const HANDLERS = {
   state: msg => buildState(msg),
+  whatsNew: async () => {
+    const [m, { ui }] = await Promise.all([model(), chrome.storage.local.get('ui')]);
+    return { list: whatsNewList(m), installed: SK.update.installed(), seen: (ui && ui.seenVersion) || null };
+  },
+  seenWhatsNew: () => setSeenVersion(SK.update.installed()),
 
   /* the popup's Updates section: require the version this PC runs on every PC,
    * or take it back. Only from a copy installed from the Chrome Web Store: then

@@ -2116,6 +2116,66 @@ console.log('\n== Wembley Stadium filled from StubHub (2026-12-11)');
   await db.query(`delete from public.venues where id = 'vwem'`);
 }
 
+console.log('\n== the changelog (docs/plans/whats-new-and-notes.md §4)');
+{
+  const entry = v => JSON.stringify([{ version: v, date: '2026-12-15', items: [{ type: 'feature', where: 'extension', by: 'Ergi', text: 'x' }] }]);
+  ok((await as(A, `select public.changelog_add('extension', $1::jsonb) n`, [entry('7.18.0')])).rows[0].n === 1, 'a member adds a version');
+  ok((await as(A, `select public.changelog_add('extension', $1::jsonb) n`, [entry('7.18.0')])).rows[0].n === 0, 'the same version again adds nothing');
+  ok((await as(B, `select public.changelog_add('extension', $1::jsonb) n`, [JSON.stringify(JSON.parse(entry('7.18.0')).concat(JSON.parse(entry('7.17.0'))))])).rows[0].n === 1,
+    'another PC sends the whole list: only the missing version is added');
+  ok((await as(B, `select * from public.changelog where product = 'extension'`)).rows.length === 2, 'every member reads it');
+  ok(/not_member/.test(await fails(X, `select public.changelog_add('extension', $1::jsonb)`, [entry('7.19.0')])), 'a stranger adds nothing');
+  ok((await as(X, `select * from public.changelog`)).rows.length === 0, 'and reads nothing');
+  ok(/product/.test(await fails(A, `select public.changelog_add('web', $1::jsonb)`, [entry('1.0.0')])), 'only extension or app');
+  ok(/version/.test(await fails(A, `select public.changelog_add('app', $1::jsonb)`, [entry('7.x')])), 'a version like 7.18.0 only');
+  ok(/date/.test(await fails(A, `select public.changelog_add('app', $1::jsonb)`, [entry('1.0.0').replace('2026-12-15', '15 Dec')])), 'a real date only');
+  ok(/items/.test(await fails(A, `select public.changelog_add('app', '[{"version":"1.0.0","date":"2026-12-15","items":[]}]'::jsonb)`)), 'a version with no items is refused');
+  ok((await fails(A, `insert into public.changelog (product, version, released, items) values ('app', '9.9.9', '2026-12-15', '[]')`)) !== '', 'nobody writes the table straight');
+  ok((await fails(A, `update public.changelog set items = '[]'`)) !== '' && (await fails(A, `delete from public.changelog`)) !== ''
+    && (await db.query(`select count(*)::int n from public.changelog`)).rows[0].n === 2, 'a released entry never changes or goes');
+}
+
+console.log('\n== notes (docs/plans/whats-new-and-notes.md §6)');
+{
+  const fp = async uid => (await as(uid, `select public.sync_status() ->> 'notes' n`)).rows[0].n;
+  const bug = (await as(A, `insert into public.notes (kind, body, assignee, page, app_version) values ('bug', 'Labels overlap', $1, '#/vg', '1.0.0') returning id, user_id`, [B])).rows[0];
+  ok(bug.user_id === A, 'a note is its writer\'s');
+  ok((await as(B, `select * from public.notes where id = $1`, [bug.id])).rows.length === 1, 'a shared note: every member reads it');
+  ok((await as(X, `select * from public.notes`)).rows.length === 0, 'a stranger reads none');
+  await as(B, `update public.notes set status = 'done', fixed_in = 'extension 7.18.0' where id = $1`, [bug.id]);
+  const done = (await db.query(`select status, fixed_in, done_by, done_at from public.notes where id = $1`, [bug.id])).rows[0];
+  ok(done.status === 'done' && done.fixed_in === 'extension 7.18.0' && done.done_by === B && done.done_at, 'another member marks it done, fixed in a version; who and when kept', done);
+  await as(B, `update public.notes set status = 'open', fixed_in = null where id = $1`, [bug.id]);
+  const reopened = (await db.query(`select done_by, done_at from public.notes where id = $1`, [bug.id])).rows[0];
+  ok(reopened.done_by === null && reopened.done_at === null, 'reopened: who and when cleared', reopened);
+  await as(B, `update public.notes set assignee = $2 where id = $1`, [bug.id, A]);
+  ok((await one1(`select assignee from public.notes where id = '${bug.id}'`)).assignee === A, 'another member reassigns it');
+  ok(/only the writer/.test(await fails(B, `update public.notes set body = 'x' where id = $1`, [bug.id])), 'only the writer changes its text');
+  ok(/only the writer/.test(await fails(B, `update public.notes set kind = 'idea' where id = $1`, [bug.id])), 'or its kind');
+  ok((await as(B, `delete from public.notes where id = $1 returning 1`, [bug.id])).rows.length === 0, 'only the writer deletes it');
+  ok(/member/.test(await fails(A, `update public.notes set assignee = $2 where id = $1`, [bug.id, X])), 'assigned to members only');
+  ok((await fails(A, `insert into public.notes (kind, body) values ('bug', '   ')`)) !== '', 'an empty note is refused');
+  ok((await fails(A, `insert into public.notes (kind, body) values ('todo', 'x')`)) !== '', 'an unknown kind is refused');
+  ok((await fails(A, `insert into public.notes (user_id, kind, body) values ($1, 'idea', 'x')`, [B])) !== '', 'nobody writes a note as someone else');
+
+  const bBefore = await fp(B), aBefore = await fp(A);
+  const mine = (await as(A, `insert into public.notes (kind, body) values ('personal', 'Call the bank') returning id`)).rows[0];
+  ok((await as(B, `select * from public.notes where id = $1`, [mine.id])).rows.length === 0, 'a personal note: nobody else reads it');
+  ok(await fp(B) === bBefore && await fp(A) !== aBefore, 'not even its count in sync_status', { bBefore, b: await fp(B) });
+  ok((await as(B, `update public.notes set status = 'done' where id = $1 returning 1`, [mine.id])).rows.length === 0, 'nor marks it done');
+  ok((await as(B, `delete from public.notes where id = $1 returning 1`, [mine.id])).rows.length === 0, 'nor deletes it');
+  ok(/personal/.test(await fails(A, `update public.notes set assignee = $2 where id = $1`, [mine.id, B])), 'a personal note is never assigned');
+  ok(/personal/.test(await fails(A, `insert into public.notes (kind, body, assignee) values ('personal', 'x', $1)`, [B])), 'not even when written');
+  await as(A, `update public.notes set kind = 'personal' where id = $1`, [bug.id]);
+  ok((await one1(`select assignee from public.notes where id = '${bug.id}'`)).assignee === null, 'a shared note made personal loses its assignee');
+  ok((await as(B, `select * from public.notes where id = $1`, [bug.id])).rows.length === 0, 'and the others no longer see it');
+  ok((await as(A, `delete from public.notes where id = $1 returning 1`, [bug.id])).rows.length === 1, 'its writer deletes it');
+  const before = JSON.stringify((await db.query(`select id, kind, body from public.notes order by id`)).rows);
+  await db.exec(SCHEMA);
+  ok(JSON.stringify((await db.query(`select id, kind, body from public.notes order by id`)).rows) === before
+    && (await db.query(`select count(*)::int n from public.changelog`)).rows[0].n === 2, 'running schema.sql again keeps the notes and the changelog');
+}
+
 console.log('\n== cascades');
 await as(A, `insert into public.scans (event_key, sector_id, scan) values ('ebileta:2153', '1637', '{}')`);
 await as(A, `insert into public.event_health (event_key, data) values ('ebileta:2153', '{}')`);

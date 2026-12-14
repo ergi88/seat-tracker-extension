@@ -188,6 +188,12 @@ const STUB = `(() => {
             return { dry: false, stale: false, sig: 's3', pairs: now, counts };
           },
           keepApart: () => { window.__apart = true; return { changed: true }; },
+          /* What's new (docs/plans/whats-new-and-notes.md §5): the list, this copy, the last one shown */
+          whatsNew: () => ({ installed: '7.18.0', seen: window.__seen === undefined ? '7.18.0' : window.__seen, list: [
+            { product: 'extension', version: '7.18.0', date: '2026-12-15', fixed: [{ kind: 'bug', text: 'Labels overlap', by: 'Aldo' }],
+              items: [{ type: 'feature', where: 'extension', by: 'Ergi', text: 'A margin box in the drawer.' }, { type: 'feature', where: 'database', by: 'Ergi', text: 'Notes tables.' }] },
+            { product: 'app', version: '1.0.0', date: '2026-12-15', fixed: [], items: [{ type: 'feature', where: 'app', by: 'Ergi', text: 'Notes button.' }] }] }),
+          seenWhatsNew: () => { window.__seen = '7.18.0'; return true; },
           /* Features per event: what the worker stores, so the next state shows it */
           saveFeatures: () => {
             if (msg.features) window.__ticks[msg.eventKey] = Object.assign({}, window.__ticks[msg.eventKey], msg.features);
@@ -1070,6 +1076,36 @@ const READ = `window.__t = {
     await sleep(200);
     console.log('  screenshot:', await t.shot('popup-shared.png'));
     expect(t.errors.length === 0, 'nothing thrown', t.errors);
+
+    /* What's new (docs/plans/whats-new-and-notes.md §5): the newest version in Updates, and "Updated to …" once */
+    console.log('\n== What\'s new');
+    await t.eval(`(() => { window.__seen = '7.17.0'; window.__sent = []; document.getElementById('updateBox').open = true; document.getElementById('muteBtn').click(); return true; })()`);
+    await t.eval(`(() => { [...document.querySelectorAll('#muteMenu button')].find(b => b.textContent === '30 min').click(); return true; })()`);
+    const wnLine = await until(() => t.eval(`(() => { const b = document.getElementById('whatsNewLine'); return b && !b.hidden ? b.textContent : null; })()`), 3000);
+    expect(!!wnLine && /Updated to 7\.18\.0/.test(wnLine) && /What's new/.test(wnLine), 'a newer copy than the last one shown says "Updated to 7.18.0 · What\'s new"', wnLine);
+    const wnCard = await t.eval(`(() => { const c = document.querySelector('#update .wn-card'); return c ? c.textContent : null; })()`);
+    expect(!!wnCard && /What's new · Extension 7\.18\.0 · 15 Dec/.test(wnCard) && /ExtensionA margin box in the drawer\. · by Ergi/.test(wnCard)
+      && /DatabaseNotes tables\./.test(wnCard) && /Fixed from Notes/.test(wnCard) && /Labels overlap/.test(wnCard) && !/Notes button/.test(wnCard),
+      'Updates shows the extension\'s newest version: each change with where and who, and the bugs fixed in it', wnCard);
+    const wnAll = await t.eval(`(() => { const a = [...document.querySelectorAll('#update .wn-card a')].find(x => x.textContent === 'All changes'); return a ? a.getAttribute('href') : null; })()`);
+    expect(!!wnAll && wnAll.endsWith('help/help.html#whats-new'), 'All changes goes to the help page\'s What\'s new', wnAll);
+    await t.eval(`(() => { [...document.querySelectorAll('#whatsNewLine button')].find(b => b.textContent === "What's new").click(); return true; })()`);
+    const wnGone = await until(() => t.eval(`document.getElementById('whatsNewLine').hidden || null`), 3000);
+    const wnSent = await t.eval(`window.__sent.map(m => m.type + (m.path ? ':' + m.path : ''))`);
+    expect(!!wnGone && wnSent.includes('seenWhatsNew') && wnSent.includes('openPage:help/help.html#whats-new'),
+      'pressing it opens What\'s new and the line goes for good', wnSent);
+    await t.eval(`(() => { window.__seen = null; document.getElementById('muteBtn').click(); return true; })()`);
+    await t.eval(`(() => { [...document.querySelectorAll('#muteMenu button')].find(b => b.textContent === '30 min').click(); return true; })()`);
+    await sleep(300);
+    expect(await t.eval(`document.getElementById('whatsNewLine').hidden`), 'nothing shown yet (a first install): no line');
+    await t.eval(`(() => { window.__seen = '7.17.0'; document.getElementById('muteBtn').click(); return true; })()`);
+    await t.eval(`(() => { [...document.querySelectorAll('#muteMenu button')].find(b => b.textContent === '30 min').click(); return true; })()`);
+    const wnBack = await until(() => t.eval(`document.getElementById('whatsNewLine').hidden ? null : true`), 3000);
+    expect(!!wnBack, 'after another update, it shows again', await t.eval(`({ seen: window.__seen, menu: document.getElementById('muteMenu').textContent, line: document.getElementById('whatsNewLine').outerHTML })`));
+    await t.eval(`(() => { [...document.querySelectorAll('#whatsNewLine button')].find(b => b.textContent === '×').click(); return true; })()`);
+    expect(!!(await until(() => t.eval(`document.getElementById('whatsNewLine').hidden && window.__seen === '7.18.0' || null`), 3000)),
+      '× puts it away for good too', await t.eval(`({ seen: window.__seen, hidden: document.getElementById('whatsNewLine').hidden, html: document.getElementById('whatsNewLine').outerHTML, sent: window.__sent.map(m => m.type).slice(-5) })`));
+    await t.eval(`(() => { window.__seen = undefined; return true; })()`);
 
     /* the platform filter (docs/plans/stubhub.md phase 3): once a StubHub listing is there */
     console.log('\n== viagogo and StubHub listings');

@@ -19,3 +19,18 @@ This repo is paired with `../seat-tracker-app` (same parent folder). The two rep
 - **Their rules apply in their repo.** seat-tracker-app has its own CLAUDE.md, other .md files, graphify folder and mandatory graphify rules. When you work in seat-tracker-app, follow its rules, not this repo's.
 - **No acting on your own.** Don't read or change seat-tracker-app unless the user has allowed it.
 - **Ask before every change.** Every update must happen in both repos. Before you make one, in either repo, stop and ask the user for permission.
+
+## Versions and changes (mandatory)
+
+- Never change the version on a branch (manifest.json in the extension, package.json in the app).
+- Every change adds one note to changes/ in the repo it changes:
+  changes/<who>-<short-name>.md with front matter type (feature|fix), where
+  (extension|app|both|database) and by, then one to three plain sentences about what someone
+  using Seat Tracker sees. Database changes are noted in the extension with where: database.
+  A change in both repos gets a note in each. The tests fail without one.
+- Only the releaser makes a release, on main: ./release.sh (extension) or npm run release (app).
+  It picks the version from the notes (any feature: minor, only fixes: patch, --major by hand),
+  writes the changelog entry, deletes the notes and commits. Never edit core/changelog.js or
+  src/changelog.json by hand.
+- The app's requests must never say seat-tracker-extension/ in X-Client-Info: the database
+  would judge the app's version against the extension's required version.

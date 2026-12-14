@@ -4363,6 +4363,137 @@ returns void language sql as $$
   delete from public.leases where name = p_name and device_id = p_device;
 $$;
 
+-- ------------------------------------------------- what's new and notes
+-- docs/plans/whats-new-and-notes.md §4 and §6 (2026-12-14).
+--
+-- changelog: every released version of the extension and the app, with what
+-- changed and where. Each copy ships its own changelog (core/changelog.js,
+-- src/changelog.json) and sends it through changelog_add; the first device on
+-- a new version adds it, every later call adds nothing. A released entry never
+-- changes. Members read it; nobody writes the table straight.
+create table if not exists public.changelog (
+  product  text not null check (product in ('extension', 'app')),
+  version  text not null,
+  released date not null,
+  items    jsonb not null,                 -- [{ type, where, by, text }]
+  added_by uuid default auth.uid(),
+  added_at timestamptz not null default now(),
+  primary key (product, version)
+);
+alter table public.changelog enable row level security;
+drop policy if exists changelog_read on public.changelog;
+create policy changelog_read on public.changelog for select to authenticated using ((select public.is_member()));
+
+create or replace function public.changelog_add(p_product text, p_entries jsonb) returns int
+language plpgsql security definer set search_path = public as $$
+declare
+  e jsonb;
+  n int := 0;
+  k int;
+begin
+  if not public.is_member() then raise exception 'not_member: not on the team'; end if;
+  if coalesce(p_product, '') not in ('extension', 'app') then raise exception 'changelog: the product is extension or app'; end if;
+  if jsonb_typeof(p_entries) is distinct from 'array' then raise exception 'changelog: the entries must be a list'; end if;
+  for e in select x from jsonb_array_elements(p_entries) x loop
+    if coalesce(e ->> 'version', '') !~ '^\d{1,5}(\.\d{1,5}){0,3}$' then
+      raise exception 'changelog: the version "%" is not like 7.18.0', e ->> 'version';
+    end if;
+    if coalesce(e ->> 'date', '') !~ '^\d{4}-\d{2}-\d{2}$' then
+      raise exception 'changelog: the date "%" of % is not like 2026-12-15', e ->> 'date', e ->> 'version';
+    end if;
+    begin
+      perform (e ->> 'date')::date;
+    exception when others then
+      raise exception 'changelog: the date "%" of % is not a real date', e ->> 'date', e ->> 'version';
+    end;
+    if jsonb_typeof(e -> 'items') is distinct from 'array' or jsonb_array_length(e -> 'items') = 0 then
+      raise exception 'changelog: % has no items', e ->> 'version';
+    end if;
+    insert into public.changelog (product, version, released, items)
+      values (p_product, e ->> 'version', (e ->> 'date')::date, e -> 'items')
+      on conflict do nothing;
+    get diagnostics k = row_count;
+    n := n + k;
+  end loop;
+  return n;
+end $$;
+
+-- notes: the app's Notes button. bug, issue and idea notes are the team's;
+-- a personal note is its writer's alone (the rules below, not the app, keep
+-- it so). Anyone assigns a shared note or marks it done (fixed in a version);
+-- only its writer changes its kind or text, or deletes it.
+create table if not exists public.notes (
+  id          uuid primary key default gen_random_uuid(),
+  user_id     uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  kind        text not null check (kind in ('bug', 'issue', 'idea', 'personal')),
+  body        text not null check (length(btrim(body)) between 1 and 4000),
+  assignee    uuid references auth.users (id) on delete set null,
+  status      text not null default 'open' check (status in ('open', 'done')),
+  fixed_in    text,                        -- 'extension 7.18.0' | 'app 1.0.0' | null
+  done_by     uuid references auth.users (id) on delete set null,
+  done_at     timestamptz,
+  page        text,                        -- the app page it was written from (#/event/…)
+  app_version text,
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now()
+);
+create index if not exists notes_assignee on public.notes (assignee) where status = 'open';
+
+create or replace function public.check_note() returns trigger
+language plpgsql set search_path = public as $$
+begin
+  if tg_op = 'UPDATE' then
+    if old.user_id is distinct from auth.uid() and (new.kind is distinct from old.kind or new.body is distinct from old.body
+        or new.page is distinct from old.page or new.app_version is distinct from old.app_version) then
+      raise exception 'notes: only the writer can change that';
+    end if;
+    if new.user_id is distinct from old.user_id or new.created_at is distinct from old.created_at then
+      raise exception 'notes: a note stays its writer''s';
+    end if;
+    if new.kind = 'personal' and old.kind = 'personal' and new.assignee is not null and new.assignee is distinct from old.assignee then
+      raise exception 'notes: a personal note cannot be assigned';
+    end if;
+    if new.kind = 'personal' then new.assignee := null; end if;
+    if new.status is distinct from old.status then
+      new.done_by := case when new.status = 'done' then auth.uid() end;
+      new.done_at := case when new.status = 'done' then now() end;
+    else
+      new.done_by := old.done_by;
+      new.done_at := old.done_at;
+    end if;
+  else
+    if new.kind = 'personal' and new.assignee is not null then
+      raise exception 'notes: a personal note cannot be assigned';
+    end if;
+    new.done_by := case when new.status = 'done' then auth.uid() end;
+    new.done_at := case when new.status = 'done' then now() end;
+  end if;
+  if new.assignee is not null and not exists (select 1 from public.members m where m.user_id = new.assignee) then
+    raise exception 'notes: assign notes to team members only';
+  end if;
+  return new;
+end $$;
+
+drop trigger if exists check_note on public.notes;
+create trigger check_note before insert or update on public.notes for each row execute function public.check_note();
+drop trigger if exists touch on public.notes;
+create trigger touch before update on public.notes for each row execute function public.touch_updated_at();
+
+alter table public.notes enable row level security;
+drop policy if exists notes_read on public.notes;
+drop policy if exists notes_add on public.notes;
+drop policy if exists notes_edit on public.notes;
+drop policy if exists notes_drop on public.notes;
+create policy notes_read on public.notes for select to authenticated
+  using ((select public.is_member()) and (kind <> 'personal' or user_id = auth.uid()));
+create policy notes_add on public.notes for insert to authenticated
+  with check ((select public.is_member()) and user_id = auth.uid());
+create policy notes_edit on public.notes for update to authenticated
+  using ((select public.is_member()) and (kind <> 'personal' or user_id = auth.uid()))
+  with check ((select public.is_member()) and (kind <> 'personal' or user_id = auth.uid()));
+create policy notes_drop on public.notes for delete to authenticated
+  using ((select public.is_member()) and user_id = auth.uid());
+
 -- one small call tells a PC which tables changed since it last looked
 -- ('update' first: an outdated extension is told to update, see check_client)
 create or replace function public.sync_status()
@@ -4421,6 +4552,10 @@ returns jsonb language sql stable as $$
     'eventFeatures', (select concat(max(updated_at), '|', count(*)) from public.event_features),
     -- section names (2026-12-05, docs/plans/stubhub.md phase 1): the team's
     'sectionNames', (select concat(max(updated_at), '|', count(*)) from public.section_names),
+    -- what's new and notes (docs/plans/whats-new-and-notes.md): sync_status runs as
+    -- the caller, so a member's count never includes another member's personal notes
+    'changelog', (select concat(max(added_at), '|', count(*)) from public.changelog),
+    'notes',    (select concat(max(updated_at), '|', count(*)) from public.notes),
     'alerts',   (select coalesce(max(id), 0) from public.alerts where user_id = auth.uid())
   )
 $$;
@@ -4595,6 +4730,7 @@ revoke insert, update, delete on public.held_lots, public.held_tickets, public.h
   public.held_listings, public.held_sales, public.handovers, public.handover_items from authenticated;
 -- and transfer offers only through theirs
 revoke insert, update, delete on public.transfers, public.transfer_offers from authenticated;
+revoke insert, update, delete on public.changelog from authenticated;
 grant usage, select on all sequences in schema public to authenticated;
 grant execute on function public.version_key(text), public.required_update(), public.client_version(),
   public.client_outdated(), public.check_client() to authenticated;
@@ -4632,6 +4768,7 @@ grant execute on function public.offer_transfer(text, text, uuid, text[], int), 
 revoke execute on function public.transfer_check(text, text[], int) from authenticated, anon, public;
 -- features per event: the check of a row, and the newest stored scan per viagogo event
 grant execute on function public.check_event_features(), public.vg_scan_latest(text[], text), public.vg_scan_resets(text[], text) to authenticated;
+grant execute on function public.changelog_add(text, jsonb) to authenticated;
 -- section names: the key, the check, the lookup, and mapping, deleting and
 -- adding names (each reads again what the name covers); the step that does
 -- that reading is theirs alone

@@ -334,7 +334,16 @@ const Remote = (() => {
      * phase 1, core/names.js); a deleted one goes (idCol) */
     { name: 'sectionNames', table: 'section_names', ts: 'updated_at', optional: true, clear: m => { m.sectionNames = {}; },
       put: (m, r) => { putName(m, r); },
-      idCol: 'id', keep: (m, ids) => { for (const k of Object.keys(m.sectionNames || {})) if (!ids.has(k)) delete m.sectionNames[k]; } }
+      idCol: 'id', keep: (m, ids) => { for (const k of Object.keys(m.sectionNames || {})) if (!ids.has(k)) delete m.sectionNames[k]; } },
+    /* optional: What's new (docs/plans/whats-new-and-notes.md §4): every released
+     * version of the extension and the app; entries never change or go */
+    { name: 'changelog', table: 'changelog', ts: 'added_at', optional: true, clear: m => { m.changelog = {}; },
+      put: (m, r) => { (m.changelog = m.changelog || {})[`${r.product} ${r.version}`] = { product: r.product, version: r.version, released: r.released, items: r.items || [] }; } },
+    /* optional: the app's notes (§6), as far as the database lets this member see
+     * them (never another member's personal ones); here for "Fixed from Notes" */
+    { name: 'notes', table: 'notes', ts: 'updated_at', optional: true, clear: m => { m.notes = {}; },
+      put: (m, r) => { (m.notes = m.notes || {})[r.id] = { id: r.id, userId: r.user_id, kind: r.kind, text: r.body, status: r.status, fixedIn: r.fixed_in || null }; },
+      idCol: 'id', keep: (m, ids) => { for (const k of Object.keys(m.notes || {})) if (!ids.has(k)) delete m.notes[k]; } }
   ];
   const specOf = name => SPECS.find(s => s.name === name);
 

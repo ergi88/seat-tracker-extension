@@ -86,6 +86,8 @@ const EMPTY_MIRROR = {
   features: {},        // '<userId>|<eventKey>' -> { userId, eventKey, features: { [key]: bool }, numbers }
   /* section names (2026-12-05, docs/plans/stubhub.md phase 1, core/names.js): the team's */
   sectionNames: {},    // id -> { venueId | eventKey, market, key, label, platformId, codes, how, firstSeen, lastSeen, updatedBy }
+  changelog: {},       // 'extension 7.18.0' -> { product, version, released, items } (What's new)
+  notes: {},           // id -> { id, userId, kind, text, status, fixedIn } (the app's notes, for What's new)
   fingerprints: {}
 };
 

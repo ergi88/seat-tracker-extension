@@ -247,6 +247,14 @@
       ]
     },
 
+    updates: {
+      title: 'Updates',
+      items: [
+        { name: 'What\'s new', text: 'Every version of the extension and the phone app, newest first. Each change says where it is (Extension, App, Both or Database) and who made it; under a version, the bugs and ideas from the app\'s Notes fixed in it. Open it from Updates → All changes, or at the top of the help page. It shows offline too, with the versions this copy knows.' },
+        { name: 'Updated to …', text: 'After Chrome updates Seat Tracker, the popup says "Updated to" the new version once, with What\'s new. × (Don\'t show again) hides it until the next version. A new install says nothing.' }
+      ]
+    },
+
     backup: {
       title: 'Backup',
       items: [
@@ -256,7 +264,7 @@
     }
   };
 
-  const order = ['account', 'requests', 'events', 'features', 'appearance', 'panels', 'scanning', 'money', 'market', 'vgscore', 'notifications', 'phone', 'backup'];
+  const order = ['account', 'requests', 'events', 'features', 'appearance', 'panels', 'scanning', 'money', 'market', 'vgscore', 'notifications', 'phone', 'updates', 'backup'];
 
   SK.help = { sections, order };
 
