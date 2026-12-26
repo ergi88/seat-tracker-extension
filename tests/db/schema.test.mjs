@@ -17,8 +17,20 @@
  * name covers), listing scans (docs/plans/listing-scans.md, 7.17.0: a stand per
  * venue section and Air Albania's filled in, put_layout and the platforms'
  * layouts, a scan's scope and labels, 0 listings with a scope), Wembley
- * filled from StubHub (its blocks, stands, names and layout), and that the
- * file is safe to run again.
+ * filled from StubHub (its blocks, stands, names and layout), the Sphere
+ * likewise (Backstreet Boys' floor, and a second show's joining it), The O2
+ * from StubHub and viagogo (its stands, both sites' names and layouts), a scan
+ * PC per event (docs/plans/scan-devices.md, 7.18.0: devices.scan, a PC's
+ * picks cleared when it is taken off the list), price watch
+ * (docs/plans/price-watch.md, 7.18.0: the comparisons and the price updates,
+ * owner-only, written only through their functions, the refusals, the PC
+ * cleared from Settings, Merge), minimum profit (docs/plans/min-profit.md:
+ * owner-only, only on your own request or listing, gone with it), a past
+ * event's requests deleted 3 days after its day (2026-12-22:
+ * drop_past_requests, the venue's time zone, the lots kept), venue maps
+ * (docs/plans/venue-maps.md, 2026-12-23: every supabase/maps/*.sql run after
+ * this file, venue_maps read by members and written by admins, the drawing
+ * check, venue_seeds), and that the files are safe to run again.
  *
  *   npm install --prefix ~/.cache/seat-tracker-tests @electric-sql/pglite   (once)
  *   node tests/db/schema.test.mjs
@@ -30,9 +42,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 
 const EXT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const SCHEMA = fs.readFileSync(path.join(EXT, 'supabase/schema.sql'), 'utf8');
+/* what the owner runs: schema.sql, then every venue's file (supabase/maps/,
+ * docs/plans/venue-maps.md), so each rerun below runs the venues' too */
+const SCHEMA_ONLY = fs.readFileSync(path.join(EXT, 'supabase/schema.sql'), 'utf8');
+const MAP_FILES = fs.readdirSync(path.join(EXT, 'supabase/maps')).filter(f => f.endsWith('.sql')).sort();
+const SCHEMA = [SCHEMA_ONLY, ...MAP_FILES.map(f => fs.readFileSync(path.join(EXT, 'supabase/maps', f), 'utf8'))].join('\n');
 /* the team list, as team.sql holds it: the example one, with made-up emails */
 const TEAM = fs.readFileSync(path.join(EXT, 'supabase/team.example.sql'), 'utf8');
 
@@ -406,6 +423,12 @@ await db.exec(SCHEMA);
 const pm1b = (await as(A, `select spent_all, spent_auto from public.purchases where id = 'pm1'`)).rows[0];
 ok(Number(pm1b.spent_all) === 19500 && pm1b.spent_auto === false, 'what the bank charged, typed, stays when schema.sql runs again', pm1b);
 ok((await as(B, `select * from public.purchases where id = 'pm1'`)).rows.length === 0, 'a teammate never sees what you spent');
+/* the order's fees, apart from the face value (2026-12-24) */
+ok(Number((await as(A, `select fees from public.purchases where id = 'pm1'`)).rows[0].fees) === 0, 'a lot from before the fees has none: its price is its face value');
+await as(A, `update public.purchases set fees = 5.45 where id = 'pm1'`);
+ok(/purchases_fees_check/.test(await err(as(A, `update public.purchases set fees = -1 where id = 'pm1'`))), 'fees are never below 0');
+await db.exec(SCHEMA);
+ok(Number((await as(A, `select fees from public.purchases where id = 'pm1'`)).rows[0].fees) === 5.45, 'the fees stay when schema.sql runs again');
 
 await as(A, `insert into public.sales (sale_id, user_id, tickets, currency, amount, status) values ('9101', $1, 2, 'USD', 200, 'Complete'), ('9102', $1, 1, 'USD', 100, 'Complete'), ('9103', $1, 1, 'EUR', 90, 'Complete')`, [A]);
 await as(A, `insert into public.deposits (id, user_id, received_on, currency, amount, amount_all, bank) values ('d1', $1, '2026-11-20', 'USD', 295, 24190, 'BKT USD')`, [A]);
@@ -878,6 +901,7 @@ ok((await shareIt(A, 'g1', four, AB)).rows[0].s === 'g1', 'the buyer shares 4 of
 ok((await as(B, 'select id from public.shares')).rows.length === 1 && (await as(X, 'select id from public.shares')).rows.length === 0, 'the member reads the share, a stranger does not');
 const sl = (await as(B, 'select * from public.shared_lots')).rows;
 ok(sl.length === 1 && Number(sl[0].spent_all) === 15000 && !('account_id' in sl[0]) && !('notes' in sl[0]), 'the member sees the lot and what it cost, not its account or notes', sl);
+ok(sl[0].fees !== undefined && Number(sl[0].price) === 3000, 'with its face value and its fees', sl[0]);
 const stB = (await as(B, 'select id from public.shared_tickets order by id')).rows.map(r => r.id);
 ok(stB.join() === four.join(), 'the member sees the 4 shared tickets, not the 5th', stB);
 ok((await as(A, 'select * from public.shared_tickets')).rows.length === 0, 'the buyer reads their own tickets as before, not through the view');
@@ -1033,8 +1057,8 @@ ok(await isMember(OLD), 'the link taken back: every PC counts again');
 
 console.log('\n== venues (2026-12-04)');
 const seeded = (await db.query(`select id, name, city, country, tz, kind, map_id, aliases, sections from public.venues order by id`)).rows;
-const DRAWN = ['air-albania', 'cch-hamburg', 'istanbul-congress-center', 'kongreseve', 'mitsubishi-electric-halle', 'senidah-arena'];
-ok(DRAWN.every(id => seeded.some(v => v.id === id)), 'the six drawn venues are in the table', seeded.map(v => v.id));
+const DRAWN = ['air-albania', 'cch-hamburg', 'istanbul-congress-center', 'kongreseve', 'mitsubishi-electric-halle', 'senidah-arena', 'tonhalle-duesseldorf'];
+ok(DRAWN.every(id => seeded.some(v => v.id === id)), 'the seven drawn venues are in the table', seeded.map(v => v.id));
 const airV = seeded.find(v => v.id === 'air-albania') || {};
 ok(airV.sections && airV.sections.length === 60 && airV.map_id === 'air-albania' && airV.tz === 'Europe/Tirane' && airV.city === 'Tirana'
   && airV.aliases.includes('Air Albania') && airV.sections.some(x => x.code === 'SKYBOX'), 'with their sections (off-map sectors too), drawing, city, time zone and other spellings', airV.sections && airV.sections.length);
@@ -1046,6 +1070,14 @@ ok(senV.name === 'Senidah arena' && senV.tz === 'Europe/Belgrade' && senV.aliase
 const cchV = seeded.find(v => v.id === 'cch-hamburg') || {};
 ok(cchV.map_id === 'cch-hamburg' && cchV.city === 'Hamburg' && cchV.tz === 'Europe/Berlin' && cchV.sections && cchV.sections.length === 11
   && cchV.sections.some(x => x.code === 'Seitenrang Links'), 'Hamburg: both floors\' 11 sections, in Berlin time', cchV);
+const tonV = seeded.find(v => v.id === 'tonhalle-duesseldorf') || {};
+ok(tonV.map_id === 'tonhalle-duesseldorf' && tonV.name === 'Tonhalle Düsseldorf' && tonV.city === 'Düsseldorf' && tonV.tz === 'Europe/Berlin'
+  && tonV.sections && tonV.sections.length === 36 && tonV.sections.some(x => x.code === '3 . Par kett C links')
+  && tonV.sections.some(x => x.code === '3. Parkett A links (Podium)'), 'Tonhalle: its 36 sections as posttick spells them, in Berlin time', tonV);
+/* both Düsseldorf shows' titles end in "Düsseldorf - Germany"; each page names its hall */
+const venueOf = async text => (await db.query('select public.match_venue($1) v', [text])).rows[0].v;
+ok(await venueOf('Tonhalle Düsseldorf') === 'tonhalle-duesseldorf' && await venueOf('Mitsubishi Electric Halle - D.LIVE') === 'mitsubishi-electric-halle'
+  && await venueOf('Düsseldorf, Germany') === null, 'each Düsseldorf hall by the name its page gives; the city alone is neither');
 ok((await as(B, 'select count(*)::int n from public.venues')).rows[0].n === seeded.length
   && (await as(X, 'select count(*)::int n from public.venues')).rows[0].n === 0, 'the team reads the venues; a stranger reads none');
 await as(A, `insert into public.venues (id, name, city, country, sections, aliases) values ('v1', '  Arena Kombetare ', 'Tirana', 'al',
@@ -1191,6 +1223,8 @@ ok(/bad_event: .*date/.test(await addFails(A, game('ev:x', { starts_on: null }))
 ok(/bad_event: .*venue/.test(await addFails(A, game('ev:x', { venue_id: null }))), 'and a venue');
 ok(/bad_event: unknown event type/.test(await addFails(A, game('ev:x', { kind: 'chess' }))), 'an unknown type is refused');
 ok(/bad_event: unknown status/.test(await addFails(A, game('ev:x', { status: 'maybe' }))), 'an unknown status is refused');
+ok(/bad_event: the image link must be a web address/.test(await addFails(A, game('ev:x', { image_url: 'stadium.jpg' }))), 'a picture that is not a web address is refused');
+ok(/bad_event: the image link is too long/.test(await addFails(A, game('ev:x', { image_url: 'https://x.y/' + 'a'.repeat(2000) }))), 'and one too long');
 ok(/events_site_pair|bad_event/.test(await addFails(A, { key: 'ebileta:9', site: 'ebileta', title: 'X' })), 'a ticket site needs its event number');
 ok(/bad_link: only viagogo and StubHub/.test(await addFails(A, game('ev:x', { starts_on: '2027-01-01', links: [{ url: 'https://www.ticketmaster.com/event/123456' }] }))), 'a link that is not viagogo or StubHub is refused');
 ok(/bad_link: .*https/.test(await addFails(A, game('ev:x', { starts_on: '2027-01-01', links: [{ url: 'http://www.viagogo.com/E-1234567' }] }))), 'a link must be https');
@@ -1376,7 +1410,7 @@ console.log('\n== a ticket site on a hand-made event (phase 3)');
 CASTS.sectors = '::jsonb';
 /* the hand-made event, with two people's things on it */
 await addEvent(B, { key: 'ev:30', title: 'Albania vs Italy', venue_id: 'air-albania', starts_on: '2027-09-01', starts_time: '20:45', kind: 'football',
-  details: { home: 'Albania', away: 'Italy' }, status: 'postponed', face_currency: 'EUR', notes: 'Gate 4',
+  details: { home: 'Albania', away: 'Italy' }, status: 'postponed', face_currency: 'EUR', notes: 'Gate 4', image_url: ' https://img.example.com/albania.jpg ',
   ticket_url: 'https://www.ticketmaster.com/event/30', links: [{ market: 'viagogo', id: '300000001' }] });
 /* the eBileta event a PC added for it: same venue, its day and time empty (the slot was taken), its sectors loaded */
 await addEvent(A, { key: 'ebileta:5001', site: 'ebileta', site_id: '5001', title: 'SHQIPERI - ITALI', venue_id: 'air-albania',
@@ -1418,8 +1452,8 @@ const into = (await db.query(`select * , starts_on::text d, starts_time::text t 
 ok((await db.query(`select count(*)::int n from public.events where key = 'ev:30'`)).rows[0].n === 0, 'the hand-made event is gone');
 ok(into.site === 'ebileta' && into.title === 'SHQIPERI - ITALI' && into.kind === 'football' && into.details.home === 'Albania' && into.details.away === 'Italy'
   && into.d === '2027-09-01' && into.t === '20:45:00' && into.status === 'postponed' && into.face_currency === 'EUR' && into.notes === 'Gate 4'
-  && into.ticket_url === 'https://www.ticketmaster.com/event/30',
-  'what the site event lacked comes over: type, fields, day and time (its slot is free now), status, currency, notes, ticket link; the title stays the site\'s', into);
+  && into.ticket_url === 'https://www.ticketmaster.com/event/30' && into.image_url === 'https://img.example.com/albania.jpg',
+  'what the site event lacked comes over: type, fields, day and time (its slot is free now), status, currency, notes, ticket link, picture (trimmed); the title stays the site\'s', into);
 ok(JSON.stringify(into.links.map(l => l.id)) === '["300000002","300000001"]', 'the links are put together, with no link_taken', into.links);
 ok(into.num === n30['ev:30'], 'nothing was on the site event yet: it takes the number people know');
 const numRows = Object.fromEntries((await db.query(`select key, num from public.event_numbers where key in ('ev:30', 'ebileta:5001')`)).rows.map(r => [r.key, r.num]));
@@ -1537,6 +1571,7 @@ ok(hb.lots === 'pf1' && hb.tickets === 'f1,f2,f3' && hb.links === 3 && hb.listin
   'the teammate reads the lot, their 3 tickets (not the one marked "mine"), their links, the listing and its sale that has not said which tickets it took', hb);
 const hl = (await as(B, 'select * from public.held_lots')).rows[0];
 ok(!('account_id' in hl) && !('notes' in hl) && !('order_ref' in hl) && Number(hl.spent_all) === 12000 && hl.for_user === B, 'the lot without its account, order or notes, with what it cost', hl);
+ok(hl.fees !== undefined, 'and its fees', hl);
 ok(Number((await as(B, 'select payout from public.held_listings')).rows[0].payout) === 400, 'the listing with its payout');
 const hc = await heldOf(C);
 ok(!hc.lots && !hc.tickets && !hc.links && !hc.listings && !hc.sales, 'another teammate reads none of it', hc);
@@ -1604,8 +1639,8 @@ ok(/\|3$/.test(ssF.heldTickets) && /\|1$/.test(ssF.heldLots) && /\|1$/.test(ssF.
 
 console.log('\n== transfer: a lot (or some of it) handed to a teammate for good (2026-12-05, phase 2)');
 await as(B, `insert into public.buy_accounts (id, user_id, email) values ('accB', $1, 'aldo.transfers@example.com')`, [B]);
-await as(A, `insert into public.purchases (id, user_id, account_id, event_key, request_id, qty, price, spent_all, notes, order_ref, assigned)
-  values ('pt1', $1, 'accf', 'ebileta:2153', 'ra1', 4, 2500, 10000, 'my note', 'ORD-T', '{"seats": "row T, 1-4"}')`, [A]);
+await as(A, `insert into public.purchases (id, user_id, account_id, event_key, request_id, qty, price, spent_all, notes, order_ref, assigned, fees)
+  values ('pt1', $1, 'accf', 'ebileta:2153', 'ra1', 4, 2500, 10000, 'my note', 'ORD-T', '{"seats": "row T, 1-4"}', 8)`, [A]);
 for (const n of [1, 2, 3, 4]) {
   await as(A, `insert into public.tickets (id, purchase_id, page, row_label, seat, serial, price, file_path, status_pin, pinned_over) values ($1, 'pt1', $2, 'T', $3, $4, 2500, $5, $6, $7)`,
     ['tt' + n, n, String(n), 'TR ' + n, `${A}/tt${n}.pdf`, n === 1 ? 'ready' : null, n === 1 ? 'awaiting_tickets' : null]);
@@ -1648,8 +1683,9 @@ ok((await accept(B, 'tr1', 'accB', 'pB1')).rows[0].l === 'pB1', 'the teammate ac
 const newLot = (await as(B, `select * from public.purchases where id = 'pB1'`)).rows[0] || {};
 ok(newLot.qty === 3 && Number(newLot.spent_all) === 7500 && newLot.account_id === 'accB' && newLot.order_ref === 'ORD-T' && newLot.notes === '' && newLot.request_id === null
   && Number(newLot.price) === 2500 && newLot.event_key === 'ebileta:2153', 'three tickets, three quarters of what it cost, their account, the order number (never the notes)', newLot);
-const oldLot = (await as(A, `select qty, spent_all from public.purchases where id = 'pt1'`)).rows[0];
+const oldLot = (await as(A, `select qty, spent_all, fees from public.purchases where id = 'pt1'`)).rows[0];
 ok(oldLot.qty === 1 && Number(oldLot.spent_all) === 2500, 'the giver\'s lot keeps the rest', oldLot);
+ok(Number(newLot.fees) === 6 && Number(oldLot.fees) === 2, 'the order\'s fees go with the tickets, like what it cost', [newLot.fees, oldLot.fees]);
 const movedT = (await as(B, `select id, purchase_id, status_pin from public.tickets where id like 'tt%' order by id`)).rows;
 ok(movedT.map(t => `${t.id}:${t.purchase_id}`).join() === 'tt1:pB1,tt2:pB1,tt3:pB1' && movedT.every(t => t.status_pin === null), 'the tickets go with it, unpinned', movedT);
 ok((await as(A, `select id from public.tickets where purchase_id = 'pt1'`)).rows.map(r => r.id).join() === 'tt4', 'the giver keeps the ticket on their listing');
@@ -1724,22 +1760,29 @@ await db.exec(SCHEMA);
 ok((await db.query(`select features from public.event_features where event_key = 'ebileta:6001' and user_id = $1`, [A])).rows[0].features.sectorsOpen === false,
   'running schema.sql again ticks nothing: an untick stays');
 
-/* the check: the eight keys, true / false; the numbers in range */
+/* the check: the nine keys, true / false; the numbers in range */
 const putF = (who, key, features, numbers) => as(who, `insert into public.event_features (user_id, event_key, features, numbers) values ($1, $2, $3::jsonb, $4::jsonb)
   on conflict (user_id, event_key) do update set features = excluded.features, numbers = excluded.numbers returning features, numbers`,
   [who, key, JSON.stringify(features), JSON.stringify(numbers || {})]).then(r => r.rows[0]);
 const fA = await putF(A, 'ebileta:6001', { seats: true, lastSale: true, vgSales: 'yes', bogus: true, scanFailing: false }, { vgSalesMin: 7, other: 3, vgPricePct: null });
 ok(Object.keys(fA.features).sort().join() === 'lastSale,scanFailing,seats' && fA.features.seats === true && fA.features.lastSale === true
   && fA.features.scanFailing === false && JSON.stringify(fA.numbers) === '{"vgSalesMin":7}',
-  'only the eight keys, each true or false, and the two numbers are kept (a null number goes back to its default)', fA);
+  'only the nine keys, each true or false, and the three numbers are kept (a null number goes back to its default)', fA);
 ok(/bad_number/.test(await err(putF(A, 'ebileta:6001', {}, { vgPricePct: 101 }))) && /bad_number/.test(await err(putF(A, 'ebileta:6001', {}, { vgSalesMin: 2.5 })))
   && /bad_number/.test(await err(putF(A, 'ebileta:6001', {}, { vgSalesMin: '4' }))) && /bad_number/.test(await err(putF(A, 'ebileta:6001', {}, { vgSalesMin: 0 }))),
   'a number out of range, not whole or not a number is refused: bad_number');
+ok(/bad_number: priceWatchMin must be a whole number from 10 to 30/.test(await err(putF(A, 'ebileta:6001', {}, { priceWatchMin: 9 })))
+  && /bad_number/.test(await err(putF(A, 'ebileta:6001', {}, { priceWatchMin: 31 })))
+  && JSON.stringify((await putF(A, 'ebileta:6001', { priceWatch: true }, { priceWatchMin: 20 })).numbers) === '{"priceWatchMin":20}'
+  && JSON.stringify((await putF(A, 'ebileta:6001', { priceWatch: true }, { priceWatchMin: null })).numbers) === '{}',
+  'Price watch: its interval is 10 to 30 minutes, and null = the person\'s own setting');
+await putF(A, 'ebileta:6001', { seats: true, lastSale: true, scanFailing: false }, { vgSalesMin: 7 });
 const SKF = (await import(pathToFileURL(path.join(EXT, 'core/features.js')).href)).default.features;
 const trigKeys = /array\['seats'[^\]]*\]/.exec(SCHEMA)[0].match(/'([a-zA-Z]+)'/g).map(s => s.slice(1, -1));
 ok(JSON.stringify(trigKeys) === JSON.stringify(SKF.KEYS), 'the trigger keeps the same keys as core/features.js FEATURES', { trigKeys, keys: SKF.KEYS });
-ok(JSON.stringify(Object.fromEntries(Object.entries(SKF.NUMBERS).map(([k, d]) => [k, [d.min, d.max]]))) === '{"vgSalesMin":[1,999],"vgPricePct":[1,100]}'
-  && /'vgSalesMin' then 999 else 100/.test(SCHEMA), 'and the same number limits');
+ok(JSON.stringify(Object.fromEntries(Object.entries(SKF.NUMBERS).map(([k, d]) => [k, [d.min, d.max]]))) === '{"vgSalesMin":[1,999],"vgPricePct":[1,100],"priceWatchMin":[10,30]}'
+  && /lo := case k when 'priceWatchMin' then 10 else 1 end;\s*hi := case k when 'vgSalesMin' then 999 when 'priceWatchMin' then 30 else 100 end/.test(SCHEMA),
+  'and the same number limits');
 
 /* who reads and writes */
 ok((await as(B, `select features from public.event_features where user_id = $1 and event_key = 'ebileta:6001'`, [A])).rows[0].features.seats === true,
@@ -1756,14 +1799,14 @@ ok(/\|\d+$/.test((await as(A, 'select public.sync_status() s')).rows[0].s.eventF
 await addEvent(B, { key: 'ev:61', title: 'Albania vs Andorra', venue_id: 'air-albania', starts_on: '2027-12-12', kind: 'football' });
 await addEvent(A, { key: 'ebileta:6004', site: 'ebileta', site_id: '6004', title: 'SHQIPERI - ANDORRA' });
 await putF(A, 'ev:61', { seats: true, vgSales: true }, { vgSalesMin: 6 });
-await putF(A, 'ebileta:6004', { seats: false, lastSale: true }, { vgSalesMin: 9, vgPricePct: 20 });
+await putF(A, 'ebileta:6004', { seats: false, lastSale: true }, { vgSalesMin: 9, vgPricePct: 20, priceWatchMin: 20 });
 await putF(B, 'ev:61', { vgPrice: true }, { vgPricePct: 15 });
 ok((await merge(A, 'ev:61', 'ebileta:6004')).merged === true, 'merged');
 const fm = Object.fromEntries((await db.query(`select user_id, features, numbers from public.event_features where event_key in ('ev:61', 'ebileta:6004')`)).rows
   .map(r => [r.user_id === A ? 'A' : 'B', r]));
 ok(Object.keys(fm).length === 2 && fm.A.features.seats === true && fm.A.features.lastSale === true && fm.A.features.vgSales === true
-  && fm.A.numbers.vgSalesMin === 6 && fm.A.numbers.vgPricePct === 10,
-  'two rows of one person become one: a box ticked on either stays ticked, each number the lower (a missing one counts as its default)', fm.A);
+  && fm.A.numbers.vgSalesMin === 6 && fm.A.numbers.vgPricePct === 10 && fm.A.numbers.priceWatchMin === 20,
+  'two rows of one person become one: a box ticked on either stays ticked, each number the lower (a missing one counts as its default; a Price watch interval set on one side wins)', fm.A);
 ok(fm.B.features.vgPrice === true && fm.B.numbers.vgPricePct === 15, 'a row on the hand-made event alone moves to the site event', fm.B);
 
 /* Delete event: ticks don't block, and go with it */
@@ -1847,12 +1890,16 @@ console.log('\n== section names (2026-12-05, docs/plans/stubhub.md phase 1)');
 
   /* adding what a scan saw */
   const addSeen = (who, venue, ev, list) => as(who, 'select public.add_section_names($1, $2, $3, $4::jsonb) r', [venue, ev, 'viagogo', JSON.stringify(list)]).then(r => r.rows[0].r);
-  const seen1 = await addSeen(B, 'air-albania', null, [{ label: 'W 101', platform_id: '' }, { label: 'S 103', platform_id: '204', codes: ['N103'] }, { label: ' ', platform_id: '1' }, { label: 'E106', codes: ['E106'] }]);
+  const seen1 = await addSeen(B, 'air-albania', null, [{ label: 'W 101' }, { label: 'S 103', codes: ['N103'] }, { label: ' ' }, { label: 'E106', codes: ['E106'] }]);
   const byKey = async k => (await db.query(`select * from public.section_names where venue_id = 'air-albania' and market = 'viagogo' and name_key = $1`, [k])).rows[0];
   ok(seen1.added === 2 && (await byKey('W101')).how === 'auto' && (await byKey('W101')).codes.length === 0 && (await byKey('E106')).codes[0] === 'E106',
     'a new name is added: matched (codes) or not mapped; an empty one is skipped', seen1);
-  ok(JSON.stringify((await byKey('S103')).codes) === '["S103"]' && (await byKey('S103')).platform_id === '204' && (await byKey('S103')).label === 'S103',
-    'a picked name keeps its codes and label; it gets the platform id it had not', await byKey('S103'));
+  ok(JSON.stringify((await byKey('S103')).codes) === '["S103"]' && (await byKey('S103')).label === 'S103',
+    'a picked name keeps its codes and label', await byKey('S103'));
+  ok(!('platform_id' in (await byKey('S103'))), 'a name keeps no platform id (the column is gone)', Object.keys(await byKey('S103')));
+  ok(Number((await db.query(`select count(*) n from pg_proc where proname = 'map_section_name'`)).rows[0].n) === 1
+    && /does not exist/.test(await fails(A, `select public.map_section_name('air-albania', null, 'viagogo', 'Z', '{E105}', 'picked', '1')`)),
+    'map_section_name takes no platform id any more: one function, the old seven-argument one gone');
   const seen2 = await addSeen(B, 'air-albania', null, [{ label: 'W 101' }, { label: 'E106', codes: ['E106'] }]);
   ok(seen2.added === 0 && seen2.seen === 0, 'seen again the same day: nothing is written', seen2);
 
@@ -2083,12 +2130,12 @@ console.log('\n== Wembley Stadium filled from StubHub (2026-12-11)');
   ok(byCode['Block 101'] === 'Longside Lower' && byCode['106'] === 'Shortside Lower' && byCode['140'] === 'Longside Lower'
     && byCode['201'] === 'Club Level' && byCode['501'] === 'Longside Upper' && byCode['506'] === 'Shortside Upper' && byCode.VIP === '',
     'each block\'s stand is StubHub\'s zone; a section that is no block has none', byCode);
-  const nm = Object.fromEntries((await db.query(`select label, codes, how, platform_id from public.section_names
+  const nm = Object.fromEntries((await db.query(`select label, codes, how from public.section_names
     where venue_id = 'vwem' and market = 'stubhub'`)).rows.map(r => [r.label, r]));
   ok(Object.keys(nm).length === 153 && !nm['Away Fan Section'], 'StubHub\'s 148 block names and 5 zone names are listed; the away fans\' section is left to the team', Object.keys(nm).length);
-  ok(JSON.stringify(nm['Longside Lower 101'].codes) === '["Block 101"]' && nm['Longside Lower 101'].platform_id === '3338279'
+  ok(JSON.stringify(nm['Longside Lower 101'].codes) === '["Block 101"]'
     && JSON.stringify(nm['Shortside Upper 544'].codes) === '["544"]' && nm['Shortside Upper 544'].how === 'auto',
-    'a block\'s name is that block, by the venue\'s own code, with StubHub\'s section ID', nm['Longside Lower 101']);
+    'a block\'s name is that block, by the venue\'s own code', nm['Longside Lower 101']);
   ok(nm['Club Level'].codes.length === 52 && nm['Club Level'].codes[0] === '201' && nm['Longside Lower'].codes.length === 20
     && nm['Longside Lower'].codes[0] === 'Block 101', 'a zone\'s own name is its stand\'s blocks', nm['Longside Lower'].codes);
   ok(JSON.stringify(nm['Club Level 201'].codes) === '["201"]' && nm['Club Level 202'].how === 'off' && nm['Club Level 202'].codes.length === 0,
@@ -2176,6 +2223,687 @@ console.log('\n== notes (docs/plans/whats-new-and-notes.md §6)');
     && (await db.query(`select count(*)::int n from public.changelog`)).rows[0].n === 2, 'running schema.sql again keeps the notes and the changelog');
 }
 
+console.log('\n== Sphere at The Venetian Resort filled from StubHub (2026-12-16)');
+{
+  /* the team's venue, made by hand with two sections of its own and no stand;
+   * a PC already added two StubHub names: one unmapped, one the team marked Not a section */
+  const SPH = 'vmxdv1xbrfsqow';
+  /* the put_layout checks above used Backstreet Boys' real IDs: start without them */
+  await db.query(`delete from public.platform_event_layouts where market = 'stubhub' and event_id = '107524102'`);
+  await db.query(`delete from public.platform_layouts where market = 'stubhub' and layout_id = '1802335'`);
+  await as(A, `insert into public.venues (id, name, sections) values ('${SPH}', 'Sphere at The Venetian Resort', '[{"code":"Section 101"},{"code":"VIP Suite"}]')`);
+  await as(A, `insert into public.section_names (venue_id, market, label, codes, how) values
+    ('${SPH}', 'stubhub', 'Section 102', '{}', 'auto'), ('${SPH}', 'stubhub', 'Riser B', '{}', 'off')`);
+  await db.exec(SCHEMA);
+  const sv = await one1(`select map_id, city, country, kind, tz, aliases, sections from public.venues where id = '${SPH}'`);
+  ok(sv.map_id === 'sphere' && sv.city === 'Las Vegas' && sv.country === 'US' && sv.kind === 'arena' && sv.tz === 'America/Los_Angeles'
+    && JSON.stringify(sv.aliases) === '["Sphere"]',
+    'the venue gets its drawing, Las Vegas, US, arena, Las Vegas time (it had the default zone) and StubHub\'s spelling "Sphere"', sv);
+  const byCode = Object.fromEntries(sv.sections.map(s => [s.code, s.stand || '']));
+  const codes = sv.sections.map(s => s.code);
+  ok(codes.length === 43 && codes[0] === 'Section 101' && codes[1] === 'VIP Suite' && codes[2] === 'GA' && codes[3] === '102'
+    && codes[12] === '201' && codes[40] === '409' && codes[42] === 'Riser B' && !('101' in byCode),
+    'its 42 sections in StubHub\'s order (floor, levels 100-400, risers): the codes it had keep their place ("Section 101" is 101)', codes);
+  ok(byCode['Section 101'] === 'Level 100' && byCode.GA === 'Floor General Admission' && byCode['211'] === 'Level 200'
+    && byCode['301'] === 'Level 300' && byCode['403'] === 'Level 400' && byCode['Riser A'] === 'Risers' && byCode['VIP Suite'] === '',
+    'each section\'s stand is StubHub\'s zone; one StubHub does not sell has none', byCode);
+  const nm = Object.fromEntries((await db.query(`select label, codes, how from public.section_names
+    where venue_id = '${SPH}' and market = 'stubhub'`)).rows.map(r => [r.label, r]));
+  ok(Object.keys(nm).length === 42, 'StubHub\'s 42 section names are listed', Object.keys(nm).length);
+  ok(JSON.stringify(nm['Section 101'].codes) === '["Section 101"]'
+    && JSON.stringify(nm['Floor General Admission'].codes) === '["GA"]'
+    && JSON.stringify(nm['Riser A'].codes) === '["Riser A"]' && JSON.stringify(nm['Section 409'].codes) === '["409"]' && nm['Section 409'].how === 'auto',
+    'each name is its section, by the venue\'s own code', [nm['Section 101'], nm['Floor General Admission']]);
+  ok(JSON.stringify(nm['Section 102'].codes) === '["102"]' && nm['Riser B'].how === 'off' && nm['Riser B'].codes.length === 0,
+    'a name a PC added unmapped is filled; one the team marked stays as it is', [nm['Section 102'], nm['Riser B']]);
+  const sl = await one1(`select venue_id, label, sections, sig from public.platform_layouts where market = 'stubhub' and layout_id = '1802335'`);
+  ok(sl.venue_id === SPH && sl.sections.length === 42
+    && sl.sections.some(s => s[0] === '3503621' && s[1] === 'Floor General Admission' && s[2] === 'Floor General Admission' && s[3] === 'GA')
+    && (await one1(`select layout_id from public.platform_event_layouts where market = 'stubhub' and event_id = '107524102'`)).layout_id === '1802335',
+    'Backstreet Boys\' layout is stored with all 42 IDs and the venue, and the event drawn with it', sl.sections.length);
+  const shows = SCHEMA.match(/v_shows constant jsonb := '(\[[\s\S]*?\])'::jsonb/);
+  const bsb = JSON.parse(shows[1])[0];
+  const same = (await as(B, 'select public.put_layout($1, $2, $3::jsonb, $4) r', ['stubhub', '107524102',
+    JSON.stringify({ id: '1802335', label: sl.label, sections: bsb.sections }), SPH])).rows[0].r;
+  ok(same.layout === 'same' && same.event === 'same' && same.sig === sl.sig, 'a PC on the page writes nothing new: the stored layout is the one put_layout makes', same);
+  /* run again, after the team changed a stand and the time zone and took 404 out */
+  await db.query(`update public.venues set tz = 'America/Phoenix', sections = (select jsonb_agg(case when s ->> 'code' = '102' then s || '{"stand": "Lower"}' else s end)
+    from jsonb_array_elements(sections) s where s ->> 'code' <> '404') where id = '${SPH}'`);
+  await db.query(`update public.section_names set codes = '{103}', how = 'picked' where venue_id = '${SPH}' and label = 'Section 104'`);
+  const snap = async () => JSON.stringify([await one1(`select map_id, city, tz, aliases, sections from public.venues where id = '${SPH}'`),
+    (await db.query(`select label, codes, how from public.section_names where venue_id = '${SPH}' order by label`)).rows,
+    await one1(`select sig, venue_id from public.platform_layouts where market = 'stubhub' and layout_id = '1802335'`)]);
+  const before = await snap();
+  await db.exec(SCHEMA);
+  ok(await snap() === before && before.includes('"Lower"') && before.includes('America/Phoenix')
+    && !JSON.parse(before)[0].sections.some(x => x.code === '404'),
+    'running schema.sql again changes nothing, and keeps what the team set (a stand, the time zone, a section taken out, a name)');
+  /* another show later (one more entry in v_shows): its new floor joins, what is there stays */
+  const more = JSON.parse(shows[1]).concat([{ layout: '1908844', label: 'Endstage - Metallica 2026', events: ['107132084'],
+    sections: [['3503627', 'Floor General Admission', 'General Admission'], ['3503626', 'Snake PIT', 'PIT'], ['3503634', 'Section 101', 'Level 100']] }]);
+  await db.exec(SCHEMA.slice(0, shows.index) + `v_shows constant jsonb := '${JSON.stringify(more)}'::jsonb` + SCHEMA.slice(shows.index + shows[0].length));
+  const sv2 = await one1(`select sections from public.venues where id = '${SPH}'`);
+  const codes2 = sv2.sections.map(s => s.code);
+  ok(codes2.length === 43 && codes2[42] === 'Snake PIT' && sv2.sections[42].stand === 'PIT'
+    && codes2.filter(c => c === 'GA').length === 1 && !codes2.includes('404'),
+    'a second show adds its own floor (Snake PIT, in a new stand), keeps GA once, and does not bring 404 back', codes2.slice(-3));
+  ok((await one1(`select layout_id from public.platform_event_layouts where market = 'stubhub' and event_id = '107132084'`)).layout_id === '1908844'
+    && JSON.stringify((await one1(`select codes from public.section_names where venue_id = '${SPH}' and label = 'Snake PIT'`)).codes) === '["Snake PIT"]',
+    'and its layout, event and names');
+  await db.query(`delete from public.platform_layouts where market = 'stubhub' and layout_id in ('1802335', '1908844')`);
+  await db.query(`delete from public.venues where id = '${SPH}'`);
+}
+
+console.log('\n== The O2 filled from StubHub and viagogo (2026-12-17)');
+{
+  /* the team's venue, made by hand as "The O2" with two sections of its own and no stand; Prague's
+   * O2 Arena, another venue; a PC already added three names: one unmapped, one the team marked
+   * Not a section, and a viagogo lounge unmapped */
+  const O2 = 'vmxdvcgzhi19ej';
+  await as(A, `insert into public.venues (id, name, sections) values ('${O2}', 'The O2', '[{"code":"Block 101"},{"code":"Box 1"}]'),
+    ('vprague', 'O2 Arena', '[{"code":"101"}]')`);
+  await as(A, `insert into public.section_names (venue_id, market, label, codes, how) values
+    ('${O2}', 'stubhub', 'Lower 102', '{}', 'auto'), ('${O2}', 'stubhub', 'Suite 201', '{}', 'off'), ('${O2}', 'viagogo', 'L110', '{}', 'auto')`);
+  await db.exec(SCHEMA);
+  const ov = await one1(`select map_id, city, country, kind, tz, aliases, sections from public.venues where id = '${O2}'`);
+  ok(ov.map_id === 'the-o2' && ov.city === 'London' && ov.country === 'GB' && ov.kind === 'arena' && ov.tz === 'Europe/London'
+    && JSON.stringify(ov.aliases) === '["The O2 Arena"]',
+    'the venue gets its drawing, London, GB, arena, London time (it had the default zone) and StubHub\'s spelling "The O2 Arena"', ov);
+  const prague = await one1(`select map_id, city, aliases from public.venues where id = 'vprague'`);
+  ok(prague.map_id === '' && prague.city === '' && prague.aliases.length === 0, 'Prague\'s O2 Arena is another venue: left as it is', prague);
+  const byCode = Object.fromEntries(ov.sections.map(s => [s.code, s.stand || '']));
+  const codes = ov.sections.map(s => s.code);
+  ok(codes.length === 72 && codes[0] === 'Block 101' && codes[1] === 'Box 1' && codes[2] === 'FS' && codes[3] === '102'
+    && codes[19] === '118' && codes[20] === '401' && codes[41] === '422' && codes[42] === 'A101' && codes[71] === 'The NinetyThird - RES 3'
+    && !('101' in byCode),
+    'its 71 sections in order (the floor, the lower tier, the upper tier, the hospitality): the codes it had keep their place ("Block 101" is 101)', codes);
+  ok(byCode['Block 101'] === 'Lower' && byCode.FS === 'Floor' && byCode['118'] === 'Lower' && byCode['401'] === 'Upper'
+    && byCode['422'] === 'Upper' && byCode['Deck 106'] === 'Premium' && byCode['Suite 347'] === 'Premium' && byCode['Box 1'] === '',
+    'each section\'s stand is Floor, Lower, Upper or Premium; one StubHub does not sell has none', byCode);
+  const names = async mk => Object.fromEntries((await db.query(`select label, codes, how from public.section_names
+    where venue_id = '${O2}' and market = '${mk}'`)).rows.map(r => [r.label, r]));
+  const nm = await names('stubhub');
+  ok(Object.keys(nm).length === 71, 'StubHub\'s 71 section names are listed', Object.keys(nm).length);
+  ok(JSON.stringify(nm['Lower 101'].codes) === '["Block 101"]'
+    && JSON.stringify(nm['Floor Standing'].codes) === '["FS"]'
+    && JSON.stringify(nm['Upper 422'].codes) === '["422"]' && JSON.stringify(nm['Deck 106'].codes) === '["Deck 106"]'
+    && JSON.stringify(nm['The NinetyThird - RES 1'].codes) === '["The NinetyThird - RES 1"]' && nm['Upper 422'].how === 'auto',
+    'each name is its section ("Lower 101" is 101, by the venue\'s own code)', [nm['Lower 101'], nm['Floor Standing']]);
+  ok(JSON.stringify(nm['Lower 102'].codes) === '["102"]' && nm['Suite 201'].how === 'off' && nm['Suite 201'].codes.length === 0,
+    'a name a PC added unmapped is filled; one the team marked stays as it is', [nm['Lower 102'], nm['Suite 201']]);
+  const vn = await names('viagogo');
+  ok(Object.keys(vn).length === 3 && JSON.stringify(vn.L104.codes) === '["Lounge 104"]' && JSON.stringify(vn.L112.codes) === '["Lounge 112"]'
+    && JSON.stringify(vn.L110.codes) === '["Lounge 110"]',
+    'viagogo\'s three lounges are their sections; the one a PC added unmapped is filled', vn);
+  const layout = (mk, lid) => one1(`select venue_id, label, sections, sig from public.platform_layouts where market = '${mk}' and layout_id = '${lid}'`);
+  const evLayout = async (mk, ev) => (await one1(`select layout_id from public.platform_event_layouts where market = '${mk}' and event_id = '${ev}'`)).layout_id;
+  const sl = await layout('stubhub', '467178');
+  ok(sl.venue_id === O2 && sl.label === 'GENERIC Standing' && sl.sections.length === 71
+    && sl.sections.some(s => s[0] === '249516' && s[1] === 'Floor Standing' && s[2] === 'Floor standing' && s[3] === 'FS')
+    && await evLayout('stubhub', '107686213') === '467178',
+    'StubHub\'s layout is stored with all 71 IDs and the venue, and Chase Atlantic\'s event drawn with it', sl.sections.length);
+  const vl = await layout('viagogo', '789025');
+  ok(vl.venue_id === O2 && vl.label === '' && vl.sections.length === 161
+    && vl.sections.some(s => s[0] === '1726656' && s[1] === 'FLOOR STANDING' && s[2] === '' && s[3] === 'FS')
+    && vl.sections.some(s => s[0] === '59070' && s[1] === '102' && s[3] === '102')
+    && await evLayout('viagogo', '162679473') === '789025',
+    'viagogo\'s map is stored with all 161 IDs and the venue, and its Chase Atlantic event drawn with it', vl.sections.length);
+  /* a PC on each page writes nothing new: the stored layouts are the ones put_layout makes */
+  const listOf = name => JSON.parse(SCHEMA.match(new RegExp(`${name} constant jsonb := '(\\[[\\s\\S]*?\\])'::jsonb`))[1]);
+  for (const [mk, ev, id, label, sections, row] of [['stubhub', '107686213', '467178', 'GENERIC Standing', listOf('v_sh'), sl],
+    ['viagogo', '162679473', '789025', '', listOf('v_vg'), vl]]) {
+    const same = (await as(B, 'select public.put_layout($1, $2, $3::jsonb, $4) r', [mk, ev, JSON.stringify({ id, label, sections }), O2])).rows[0].r;
+    ok(same.layout === 'same' && same.event === 'same' && same.sig === row.sig, `${mk}: the page as a PC reads it gives the same layout`, same);
+  }
+  /* run again, after the team changed a stand and the time zone and took 404 out */
+  await db.query(`update public.venues set tz = 'Europe/Dublin', sections = (select jsonb_agg(case when s ->> 'code' = '102' then s || '{"stand": "Front"}' else s end)
+    from jsonb_array_elements(sections) s where s ->> 'code' <> '404') where id = '${O2}'`);
+  await db.query(`update public.section_names set codes = '{103}', how = 'picked' where venue_id = '${O2}' and label = 'Lower 104'`);
+  const snap = async () => JSON.stringify([await one1(`select map_id, city, tz, aliases, sections from public.venues where id = '${O2}'`),
+    (await db.query(`select market, label, codes, how from public.section_names where venue_id = '${O2}' order by market, label`)).rows,
+    (await db.query(`select market, sig, venue_id from public.platform_layouts where venue_id = '${O2}' order by market`)).rows]);
+  const before = await snap();
+  await db.exec(SCHEMA);
+  ok(await snap() === before && before.includes('"Front"') && before.includes('Europe/Dublin')
+    && !JSON.parse(before)[0].sections.some(x => x.code === '404'),
+    'running schema.sql again changes nothing, and keeps what the team set (a stand, the time zone, a section taken out, a name)');
+  await db.query(`delete from public.platform_layouts where (market, layout_id) in (('stubhub', '467178'), ('viagogo', '789025'))`);
+  await db.query(`delete from public.venues where id in ('${O2}', 'vprague')`);
+}
+
+console.log('\n== scan PC per event (docs/plans/scan-devices.md: devices.scan, picks cleared with their PC)');
+{
+  const scanState = JSON.stringify({ viagogo: { on: true, pausedUntil: 0, since: 0 }, stubhub: { on: false, pausedUntil: 0, since: 1765900000000 } });
+  /* the heartbeat, as bg/remote.js sends it (an upsert on the id) */
+  const beat = (who, id, user, scan) => as(who, `insert into public.devices (id, user_id, name, last_seen, version, scan) values ($1, $2, $3, now(), '7.18.0', $4::jsonb)
+    on conflict (id) do update set last_seen = excluded.last_seen, version = excluded.version, scan = excluded.scan`, [id, user, id, scan]);
+  await as(A, `insert into public.devices (id, user_id, name) values ('pc-old', '${A}', 'Old')`);
+  ok(JSON.stringify((await one1(`select scan from public.devices where id = 'pc-old'`)).scan) === '{}', 'a PC that writes no scan state (before 7.18.0) has {}');
+  await beat(A, 'pc-home', A, scanState);
+  await beat(B, 'pc-office', B, '{}');
+  const seen = (await as(B, `select scan from public.devices where id = 'pc-home'`)).rows[0];
+  ok(seen && seen.scan.viagogo.on === true && seen.scan.stubhub.since === 1765900000000, 'the heartbeat stores the scan state, and a teammate reads it', seen);
+  ok((await as(X, 'select * from public.devices')).rows.length === 0, 'a stranger sees no PCs');
+  await beat(A, 'pc-home', A, JSON.stringify({ viagogo: { on: false, pausedUntil: 0, since: 1765900100000 } }));
+  ok((await one1(`select scan from public.devices where id = 'pc-home'`)).scan.viagogo.on === false, 'the next heartbeat replaces it');
+
+  /* three events with picks: one on pc-home only, one on pc-office, one on pc-home and another task's PC */
+  const put = (key, extra) => as(A, `insert into public.events (key, site, site_id, title, extra) values ($1, 'efinity', split_part($1, ':', 2), $1, $2::jsonb)`, [key, JSON.stringify(extra)]);
+  await put('efinity:pick1', { listScan: { every: 180 }, device: { listScan: 'pc-home' }, sweepMin: 30 });
+  await put('efinity:pick2', { device: { listScan: 'pc-office', later: 'pc-home' } });
+  await put('efinity:pick3', { device: { listScan: 'pc-home', later: 'pc-office' } });
+  const extraOf = async key => (await one1(`select extra, updated_at from public.events where key = '${key}'`));
+  const before1 = await extraOf('efinity:pick1');
+  ok(/row-level security|0 rows/.test((await fails(X, `delete from public.devices where id = 'pc-home'`)) || '0 rows')
+    && (await one1(`select count(*)::int n from public.devices where id = 'pc-home'`)).n === 1
+    && (await extraOf('efinity:pick1')).extra.device.listScan === 'pc-home',
+    'a stranger cannot take a PC off, and its picks stay');
+  await new Promise(r => setTimeout(r, 5));
+  await as(B, `delete from public.devices where id = 'pc-home'`);
+  const [e1, e2, e3] = [await extraOf('efinity:pick1'), await extraOf('efinity:pick2'), await extraOf('efinity:pick3')];
+  ok(!('device' in e1.extra) && e1.extra.listScan.every === 180 && e1.extra.sweepMin === 30,
+    'a teammate takes pc-home off: its event loses the pick (and the empty device), its interval and the rest stay', e1.extra);
+  ok(new Date(e1.updated_at) > new Date(before1.updated_at), 'and the event is marked changed, so the PCs and the app sync it');
+  ok(JSON.stringify(e2.extra.device) === '{"listScan":"pc-office"}', "another PC's pick stays; pc-home's pick for another task goes", e2.extra);
+  ok(JSON.stringify(e3.extra.device) === '{"later":"pc-office"}', "pc-home's listScan pick goes, another task's PC stays", e3.extra);
+  await beat(A, 'pc-home', A, scanState);
+  ok(!('device' in (await extraOf('efinity:pick1')).extra), 'the PC coming back (its next heartbeat) is not picked again');
+
+  await db.exec(SCHEMA);
+  ok((await one1(`select scan from public.devices where id = 'pc-home'`)).scan.viagogo.on === true
+    && JSON.stringify((await extraOf('efinity:pick2')).extra.device) === '{"listScan":"pc-office"}',
+    'running schema.sql again keeps the scan states and the picks');
+  for (const k of ['efinity:pick1', 'efinity:pick2', 'efinity:pick3']) await as(A, `select public.delete_event('${k}')`);
+  await db.query(`delete from public.devices where id in ('pc-home', 'pc-office', 'pc-old')`);
+}
+
+console.log('\n== price watch (docs/plans/price-watch.md: comparisons, price updates, the refusals)');
+{
+  await as(A, `insert into public.events (key, site, site_id, title) values ('efinity:pw1', 'efinity', 'pw1', 'Price watch event')`);
+  const lstPW = (who, id, price, market = 'viagogo') => as(who, `insert into public.listings (listing_id, user_id, event_key, vg_event_id, section, price, tickets, currency, status, market)
+    values ($1, $2, 'efinity:pw1', '700000001', 'E106', $3, 2, 'USD', 'Active', $4)`, [id, who, price, market]);
+  await lstPW(A, '14700000001', 125);
+  await lstPW(A, '14700000002', 80);
+  await lstPW(A, 'sh:pw3', 60, 'stubhub');
+  await lstPW(B, '14700000009', 90);
+  const row = (id, extra) => Object.assign({ listing_id: id, own_real: 125, own_shown: 92.4, r: 0.7392, r_from: 'scan', rank: 2, ahead_n: 1,
+    best: { id: '15000000001', shown: 90.1, qty: 4 }, ahead: [{ id: '15000000001', shown: 90.1, qty: 4, mate: '' }],
+    new_ahead: [{ id: '15000000001', shown: 90.1, qty: 4, mate: '' }], first: false, suggest: 119, suggest_shown: 88.1,
+    profit_lek: 4820, alerted: true, device_id: 'pc-pw', currency: 'USD', tickets: 2 }, extra || {});
+  const save = (who, rows, keep) => as(who, `select public.save_price_comparisons($1::jsonb, $2) r`, [JSON.stringify(rows), keep === undefined ? 150 : keep]).then(r => r.rows[0].r);
+  const ask = (who, id, via = 'desktop') => as(who, `select public.request_price_update($1, $2) r`, [id, via]).then(r => r.rows[0].r);
+  const step = (who, id, status, reason = null, back = null) => as(who, `select public.set_price_update($1, $2, $3, $4) r`, [id, status, reason, back]).then(r => r.rows[0].r);
+  const pwSettings = (who, pw) => db.query(`insert into public.profiles (user_id, settings) values ($1, jsonb_build_object('priceWatch', $2::jsonb))
+    on conflict (user_id) do update set settings = public.profiles.settings || jsonb_build_object('priceWatch', $2::jsonb)`, [who, JSON.stringify(pw)]);
+  await as(A, `insert into public.devices (id, user_id, name) values ('pc-pw', '${A}', 'Home laptop')`);
+  await as(B, `insert into public.devices (id, user_id, name) values ('pc-b', '${B}', 'Office')`);
+
+  /* saving a round */
+  const ids1 = await save(A, [row('14700000001'), row('14700000002', { own_real: 80, suggest: 76, suggest_shown: 56 })]);
+  ok(Number(ids1['14700000001']) > 0 && Number(ids1['14700000002']) > 0, 'save_price_comparisons stores a round and gives each listing its row id', ids1);
+  const c1 = (await one1(`select * from public.price_comparisons where id = ${ids1['14700000001']}`));
+  ok(c1.user_id === A && c1.event_key === 'efinity:pw1' && c1.vg_event_id === '700000001' && c1.section === 'E106' && Number(c1.suggest) === 119
+    && c1.r_from === 'scan' && c1.ahead.length === 1 && c1.alerted === true && c1.superseded_at === null,
+    'the row has its listing\'s event, viagogo event and section filled in from the listing', c1);
+  ok(/pw_not_yours/.test(await err(save(B, [row('14700000001')]))), "nobody saves a comparison of someone else's listing");
+  ok(/pw_not_yours/.test(await err(save(A, [row('sh:pw3')]))), 'nor of a StubHub listing');
+  ok(/pw_rows/.test(await err(save(A, { listing_id: '14700000001' }))), 'a round is a list');
+  ok((await as(B, 'select * from public.price_comparisons')).rows.length === 0 && (await as(X, 'select * from public.price_comparisons')).rows.length === 0,
+    "a teammate and a stranger read none of them (owner-only)");
+  ok(/permission denied/.test(await fails(A, `insert into public.price_comparisons (listing_id) values ('14700000001')`))
+    && /permission denied/.test(await fails(A, `update public.price_comparisons set suggest = 1`))
+    && /permission denied/.test(await fails(A, `delete from public.price_comparisons`)),
+    'not even their owner writes them straight: only through the function');
+  ok((await as(A, `select r from public.save_price_comparisons('[{"listing_id":"14700000002","own_real":80,"suggest":"77","r_from":"guess","first":true}]', 150) r`)).rows.length === 1
+    && (await one1(`select suggest, r_from, first from public.price_comparisons where listing_id = '14700000002' and superseded_at is null`)).suggest === null,
+    'a price that is not a number is not stored as one, nor an r_from other than scan / last');
+  ok((await as(A, `select public.sync_status() s`)).rows[0].s.priceComparisons.endsWith('|3'), 'sync status counts your comparisons');
+
+  /* a press */
+  ok(/pw_no_pc/.test(await err(ask(A, ids1['14700000001']))), 'no price watch PC set: refused');
+  await pwSettings(A, { device: 'pc-b' });
+  ok(/pw_no_pc/.test(await err(ask(A, ids1['14700000001']))), "a teammate's PC is not a price watch PC");
+  await pwSettings(A, { device: 'pc-pw', maxDrop: 0.03 });
+  ok(/pw_max_drop/.test(await err(ask(A, ids1['14700000001']))), 'a drop over the max drop is refused (125 -> 119 is 4.8%, the limit 3%)');
+  await pwSettings(A, { device: 'pc-pw' });
+  ok(/pw_not_yours/.test(await err(ask(B, ids1['14700000001']))) && /not_member/.test(await err(ask(X, ids1['14700000001']))),
+    "nobody presses on someone else's comparison");
+  ok(/pw_via/.test(await err(ask(A, ids1['14700000001'], 'email'))), 'a press comes from a desktop, a phone or the app');
+  const j1 = await ask(A, ids1['14700000001'], 'phone');
+  const job = await one1(`select * from public.price_updates where id = ${j1}`);
+  ok(job.status === 'queued' && Number(job.from_price) === 125 && Number(job.to_price) === 119 && job.device_id === 'pc-pw' && job.via === 'phone'
+    && job.listing_id === '14700000001' && job.event_key === 'efinity:pw1',
+    'a press queues a job for the price watch PC, with the prices of the comparison (nobody can pass a price)', job);
+  ok(/pw_busy/.test(await err(ask(A, ids1['14700000001']))), 'a second press while the job is open is refused');
+  ok(/does not exist/.test(await err(as(A, `select public.request_price_update(${ids1['14700000001']}, 'app', 10)`))),
+    'there is no form of the press that takes a price');
+  ok((await as(B, 'select * from public.price_updates')).rows.length === 0, "a teammate reads none of your jobs");
+  ok(/permission denied/.test(await fails(A, `insert into public.price_updates (listing_id, from_price, to_price, via) values ('14700000001', 125, 1, 'app')`))
+    && /permission denied/.test(await fails(A, `update public.price_updates set to_price = 1`)),
+    'nor do you write them straight');
+
+  /* the PC's steps */
+  ok(/pw_not_yours/.test(await err(step(B, j1, 'running'))), "nobody moves someone else's job");
+  ok(await step(A, j1, 'done', null, 119) === false, 'a queued job cannot jump to done');
+  ok(await step(A, j1, 'running') === true && (await one1(`select status, started_at from public.price_updates where id = ${j1}`)).started_at !== null, 'queued -> running');
+  ok(/pw_read_back/.test(await err(step(A, j1, 'done', null, 118))), 'done needs the price read back equal to the new one');
+  ok(/pw_reason/.test(await err(step(A, j1, 'failed', 'Not a word!'))), 'a reason is a short word');
+  const beforeUpd = (await as(A, `select public.sync_status() s`)).rows[0].s.priceUpdates;
+  await new Promise(r => setTimeout(r, 5));
+  ok(await step(A, j1, 'done', null, 119) === true, 'running -> done with the read-back');
+  const done1 = await one1(`select * from public.price_updates where id = ${j1}`);
+  ok(done1.status === 'done' && Number(done1.read_back) === 119 && done1.finished_at !== null && done1.reason === null, 'the job is done, with what was read back', done1);
+  ok((await as(A, `select public.sync_status() s`)).rows[0].s.priceUpdates !== beforeUpd, 'and sync status says the jobs changed');
+  ok(await step(A, j1, 'failed', 'layout') === false, 'a finished job stays finished');
+
+  /* the next round supersedes: the old button expires */
+  const ids2 = await save(A, [row('14700000001', { own_real: 119, suggest: 115, suggest_shown: 85 })]);
+  ok((await one1(`select superseded_at from public.price_comparisons where id = ${ids1['14700000001']}`)).superseded_at !== null
+    && (await one1(`select superseded_at from public.price_comparisons where id = ${ids2['14700000001']}`)).superseded_at === null,
+    "a new comparison supersedes the listing's previous one");
+  ok(/pw_stale/.test(await err(ask(A, ids1['14700000001']))), 'a press on the old one is refused: out of date');
+  ok(/pw_no_suggestion/.test(await err(ask(A, (await save(A, [row('14700000002', { own_real: 80, suggest: 80 })]))['14700000002']))),
+    'a comparison with no lower price is refused');
+
+  /* a job left running is failed after 5 minutes; 6 an hour per PC */
+  const j2 = await ask(A, ids2['14700000001'], 'app');
+  await step(A, j2, 'running');
+  await db.query(`update public.price_updates set started_at = now() - interval '6 minutes' where id = ${j2}`);
+  const ids3 = await save(A, [row('14700000001', { own_real: 119, suggest: 115 })]);
+  const j3 = await ask(A, ids3['14700000001'], 'desktop');
+  const j2row = await one1(`select status, reason from public.price_updates where id = ${j2}`);
+  ok(j3 > j2 && j2row.status === 'failed' && j2row.reason === 'timeout', 'a job its PC left running for 5 minutes fails (timeout) and no longer blocks', j2row);
+  await step(A, j3, 'failed', 'changed');
+  ok((await one1(`select reason from public.price_updates where id = ${j3}`)).reason === 'changed', 'a failure keeps its reason');
+  await db.query(`update public.price_updates set started_at = now() - interval '10 minutes' where device_id = 'pc-pw'`);
+  await db.query(`insert into public.price_updates (user_id, listing_id, device_id, from_price, to_price, via, status, started_at)
+    select '${A}', 'old' || g, 'pc-pw', 10, 9, 'app', 'done', now() - interval '20 minutes' from generate_series(1, 3) g`);
+  const ids4 = await save(A, [row('14700000001', { own_real: 119, suggest: 115 })]);
+  ok(/pw_limit/.test(await err(ask(A, ids4['14700000001']))), 'a PC that made 6 price changes in the last hour is refused');
+  await db.query(`update public.price_updates set started_at = now() - interval '2 hours' where device_id = 'pc-pw'`);
+  ok(Number(await ask(A, ids4['14700000001'])) > 0, 'an hour later it takes one again');
+  await db.query(`update public.price_updates set created_at = now() - interval '31 days' where listing_id like 'old%'`);
+  await step(A, (await one1(`select id from public.price_updates where status = 'queued'`)).id, 'failed', 'pc_offline');
+  await ask(A, ids4['14700000001']);
+  ok((await one1(`select count(*)::int n from public.price_updates where listing_id like 'old%'`)).n === 0, 'jobs are kept 30 days');
+
+  /* pruning */
+  await db.query(`update public.price_comparisons set at = now() - interval '200 minutes' where listing_id = '14700000002'`);
+  await db.query(`update public.price_comparisons set at = now() - interval '160 minutes' where id = ${ids1['14700000001']}`);
+  await save(A, [row('14700000001', { own_real: 119, suggest: 115 })], 150);
+  ok((await one1(`select count(*)::int n from public.price_comparisons where id = ${ids1['14700000001']}`)).n === 0
+    && (await one1(`select count(*)::int n from public.price_comparisons where listing_id = '14700000002'`)).n === 3,
+    "a round prunes its listings' rows older than 10 x the interval; another listing's wait for their own round");
+  await db.query(`update public.price_comparisons set at = now() - interval '6 hours' where listing_id = '14700000002'`);
+  await save(A, [row('14700000001', { own_real: 119, suggest: 115 })], 9999);
+  ok((await one1(`select count(*)::int n from public.price_comparisons where listing_id = '14700000002'`)).n === 0, 'and nothing is kept past 5 hours');
+  ok((await one1(`select count(*)::int n from public.price_updates where comparison_id is null and listing_id = '14700000001'`)).n >= 1,
+    "a job outlives its pruned comparison (the log)");
+
+  /* Settings: taking the price watch PC off the list clears it */
+  await pwSettings(A, { device: 'pc-pw', gap: 3 });
+  await as(A, `delete from public.devices where id = 'pc-pw'`);
+  const pwLeft = (await one1(`select settings from public.profiles where user_id = '${A}'`)).settings.priceWatch;
+  ok(!('device' in pwLeft) && pwLeft.gap === 3, 'taking the price watch PC off the list clears it from Settings, the rest stays', pwLeft);
+  await pwSettings(B, { device: 'pc-b' });
+  await as(A, `insert into public.devices (id, user_id, name) values ('pc-pw', '${A}', 'Home laptop')`);
+  await as(A, `delete from public.devices where id = 'pc-pw'`);
+  ok((await one1(`select settings from public.profiles where user_id = '${B}'`)).settings.priceWatch.device === 'pc-b', "another person's PC stays");
+
+  /* Merge moves them; running the file again keeps them */
+  await addEvent(A, { key: 'ev:pw2', title: 'PW hand-made', venue_id: 'air-albania', starts_on: '2027-12-20', kind: 'football' });
+  await db.query(`update public.price_comparisons set event_key = 'ev:pw2' where listing_id = '14700000001'`);
+  await db.query(`update public.price_updates set event_key = 'ev:pw2' where listing_id = '14700000001'`);
+  await db.query(`update public.listings set event_key = 'ev:pw2' where listing_id like '1470000000%'`);
+  ok((await merge(A, 'ev:pw2', 'efinity:pw1')).merged === true
+    && (await one1(`select count(*)::int n from public.price_comparisons where event_key = 'ev:pw2'`)).n === 0
+    && (await one1(`select count(*)::int n from public.price_comparisons where event_key = 'efinity:pw1'`)).n > 0
+    && (await one1(`select count(*)::int n from public.price_updates where event_key = 'efinity:pw1'`)).n > 0,
+    'Merge moves the comparisons and the jobs to the site event');
+  const nC = (await one1(`select count(*)::int n from public.price_comparisons`)).n, nU = (await one1(`select count(*)::int n from public.price_updates`)).n;
+  await db.exec(SCHEMA);
+  ok((await one1(`select count(*)::int n from public.price_comparisons`)).n === nC && (await one1(`select count(*)::int n from public.price_updates`)).n === nU,
+    'running schema.sql again keeps the comparisons and the jobs');
+  ok(/permission denied/.test(await fails(A, `select public.price_watch_pc('${A}')`)), "the settings lookups are the functions' alone");
+  ok(/permission denied/.test(await fails(null, `select public.save_price_comparisons('[]', 150)`)), 'anonymous: permission denied');
+  await db.exec(`delete from public.price_updates; delete from public.price_comparisons; delete from public.listings where listing_id like '1470000000%'`);
+  await db.query(`update public.profiles set settings = settings - 'priceWatch'`);
+  await db.query(`delete from public.devices where id = 'pc-b'`);
+}
+
+console.log('\n== minimum profit (docs/plans/min-profit.md: owner-only, only on your own request or listing, gone with it)');
+{
+  const setMin = (who, kind, ref, lek, user) => as(who,
+    `insert into public.min_profits (user_id, kind, ref, lek) values ($1, $2, $3, $4)
+     on conflict (user_id, kind, ref) do update set lek = excluded.lek returning lek::float8 lek`, [user || who, kind, ref, lek]);
+  const err = p => p.then(() => '', e => e.message);
+  const mins = who => as(who, 'select kind, ref, lek::float8 lek from public.min_profits order by kind, ref').then(r => r.rows);
+  await addReq(A, 'rm1', A);
+  await addReq(A, 'rm3', A);
+  await addReq(B, 'rm2', B);
+  await as(A, `insert into public.listings (listing_id, user_id, event_key, sector_id, section, price, payout, tickets, currency)
+    values ('14800000001', $1, 'ebileta:2153', '1637', 'E106', 95, 171, 2, 'USD')`, [A]);
+
+  ok((await setMin(A, 'request', 'rm1', 2400.456)).rows[0].lek === 2400.46, 'the owner sets a minimum on their request (kept to the cent)');
+  ok((await setMin(A, 'listing', '14800000001', 3000)).rows[0].lek === 3000, 'and on their listing');
+  await setMin(A, 'request', 'rm3', 1000);
+  ok((await setMin(B, 'request', 'rm2', 500)).rows[0].lek === 500, 'a teammate sets one on their own request');
+  const a0 = await mins(A), b0 = await mins(B);
+  ok(a0.length === 3 && b0.length === 1 && b0[0].ref === 'rm2', 'each sees only their own minimums', { a0, b0 });
+  ok((await as(X, 'select * from public.min_profits')).rows.length === 0, 'a stranger sees none');
+  ok(/permission denied/.test(await fails(null, 'select * from public.min_profits')), 'anonymous: permission denied');
+
+  ok(/min_not_yours/.test(await err(setMin(B, 'request', 'rm1', 1))), "a minimum on a teammate's request is refused (even as one's own row)");
+  ok(/min_not_yours/.test(await err(setMin(B, 'listing', '14800000001', 1))), "and on a teammate's listing");
+  ok(/min_not_yours/.test(await err(setMin(A, 'request', 'no-such-request', 1))), 'and on a request that does not exist');
+  /* the ownership check runs first (min_not_yours); the row rule refuses what gets past it */
+  ok(/row-level security|min_not_yours/.test(await err(setMin(B, 'request', 'rm1', 1, A)))
+    && /row-level security/.test(await err(as(B, `insert into public.min_profits (user_id, kind, ref, lek) values ($1, 'request', 'rm3', 1) on conflict do nothing`, [A])))
+    && (await mins(A)).find(m => m.ref === 'rm1').lek === 2400.46, "nobody writes a row in someone else's name");
+  ok(/min_not_yours|row-level security/.test(await err(setMin(X, 'request', 'rm1', 1)))
+    && /row-level security/.test(await err(as(X, `insert into public.min_profits (user_id, kind, ref, lek) values ($1, 'request', 'rm1', 1) on conflict do nothing`, [A]))), 'a stranger writes nothing');
+  ok(/check/.test(await err(setMin(A, 'request', 'rm1', -1))), 'a negative minimum is refused');
+  ok(/check/.test(await err(as(A, `insert into public.min_profits (kind, ref, lek) values ('ticket', 'rm1', 1)`))), 'only a request or a listing');
+  ok((await as(B, `update public.min_profits set lek = 1 where ref = 'rm1' returning 1`)).rows.length === 0
+    && (await as(B, `delete from public.min_profits where ref = 'rm1' returning 1`)).rows.length === 0
+    && (await mins(A)).find(m => m.ref === 'rm1').lek === 2400.46, "a teammate can neither change nor delete someone else's minimum");
+
+  const before = (await one1(`select updated_at from public.min_profits where ref = 'rm1'`)).updated_at;
+  await setMin(A, 'request', 'rm1', 2500);
+  const after = await one1(`select lek::float8 lek, updated_at from public.min_profits where ref = 'rm1'`);
+  ok(after.lek === 2500 && after.updated_at > before, 'a change is kept and stamped', after);
+  ok((await as(A, `delete from public.min_profits where ref = 'rm3' and kind = 'request' returning 1`)).rows.length === 1, 'the owner clears one (back to x1.3)');
+  await setMin(A, 'request', 'rm3', 1000);
+
+  const st = async who => (await as(who, 'select public.sync_status() s')).rows[0].s.minProfits;
+  ok(/\|3$/.test(await st(A)) && /\|1$/.test(await st(B)), "sync_status counts each person's own", { a: await st(A), b: await st(B) });
+
+  await db.exec(SCHEMA);
+  ok((await mins(A)).length === 3, 'running schema.sql again keeps them');
+
+  ok((await as(B, `delete from public.requests where id = 'rm1' returning 1`)).rows.length === 1
+    && !(await mins(A)).some(m => m.ref === 'rm1'), "a request deleted (here by a teammate) takes its owner's minimum with it");
+  await as(A, `delete from public.listings where listing_id = '14800000001'`);
+  ok(!(await mins(A)).some(m => m.kind === 'listing'), 'a listing deleted takes its minimum with it');
+  await as(B, `delete from public.requests where id = 'rm2'`);
+  /* rm3 stays, for the cascade below */
+}
+
+console.log('\n== expected payout (docs/plans/lot-review.md: the owner\'s, stamped when typed, the giver\'s own on a transfer)');
+{
+  const err = p => p.then(() => '', e => e.message);
+  const lotOf = (who, id) => as(who, `select qty, expect_payout::float8 x, expect_at from public.purchases where id = $1`, [id]).then(r => r.rows[0] || null);
+  await as(A, `insert into public.purchases (id, user_id, account_id, event_key, qty, price, spent_all) values ('pe0', $1, 'accf', 'ebileta:2153', 1, 1000, 1000)`, [A]);
+  const e0 = await lotOf(A, 'pe0');
+  ok(e0.x === null && e0.expect_at === null, 'a lot starts with no expected payout', e0);
+  await as(A, `insert into public.purchases (id, user_id, account_id, event_key, qty, price, spent_all, expect_payout) values ('pe1', $1, 'accf', 'ebileta:2153', 4, 1000, 4000, 8000.456)`, [A]);
+  const e1 = await lotOf(A, 'pe1');
+  ok(e1.x === 8000.46 && e1.expect_at !== null, 'a new lot keeps its expected payout to the cent, stamped', e1);
+  ok(/purchases_expect_payout_min/.test(await err(as(A, `update public.purchases set expect_payout = -1 where id = 'pe1'`))), 'never below 0');
+  await as(A, `update public.purchases set notes = 'n' where id = 'pe1'`);
+  ok(String((await lotOf(A, 'pe1')).expect_at) === String(e1.expect_at), 'another change to the lot leaves its stamp alone');
+  await new Promise(r => setTimeout(r, 5));
+  await as(A, `update public.purchases set expect_payout = 9000 where id = 'pe1'`);
+  const e1b = await lotOf(A, 'pe1');
+  ok(e1b.x === 9000 && e1b.expect_at > e1.expect_at, 'a changed one is stamped again', e1b);
+  await as(A, `update public.purchases set expect_payout = null where id = 'pe1'`);
+  ok((await lotOf(A, 'pe1')).expect_at === null, 'cleared, it has no stamp');
+  await as(A, `update public.purchases set expect_payout = 8000 where id = 'pe1'`);
+  ok((await as(B, `select * from public.purchases where id = 'pe1'`)).rows.length === 0
+    && (await as(B, `update public.purchases set expect_payout = 1 where id = 'pe1' returning 1`)).rows.length === 0
+    && (await lotOf(A, 'pe1')).x === 8000, "a teammate neither reads nor changes someone else's");
+  for (const v of ['shared_lots', 'held_lots']) {
+    const cols = (await db.query(`select column_name from information_schema.columns where table_schema = 'public' and table_name = $1`, [v])).rows.map(r => r.column_name);
+    ok(cols.length > 0 && !cols.includes('expect_payout') && !cols.includes('expect_at'), `${v} never shows it to a teammate`, cols);
+  }
+
+  /* a transfer: the new owner starts without one; the part kept keeps its share */
+  const offerT = (who, id, lot, to, qty) => as(who, `select public.offer_transfer($1, $2, $3, '{}'::text[], $4) o`, [id, lot, to, qty]);
+  const acceptT = (who, id, account, lot) => as(who, `select public.accept_transfer($1, $2, $3) l`, [id, account, lot]);
+  const stamp = (await lotOf(A, 'pe1')).expect_at;
+  await offerT(A, 'tre1', 'pe1', B, 1);
+  ok((await acceptT(B, 'tre1', 'accB', 'pBe1')).rows[0].l === 'pBe1', 'one ticket of four, accepted');
+  const kept = await lotOf(A, 'pe1'), given = await lotOf(B, 'pBe1');
+  ok(kept.qty === 3 && kept.x === 6000 && String(kept.expect_at) === String(stamp), "the giver's lot keeps three quarters of it, with its first stamp", kept);
+  ok(given.qty === 1 && given.x === null && given.expect_at === null, 'the new lot has none', given);
+  await as(A, `insert into public.purchases (id, user_id, account_id, event_key, qty, price, spent_all, expect_payout) values ('pe2', $1, 'accf', 'ebileta:2153', 2, 1000, 2000, 5000)`, [A]);
+  await offerT(A, 'tre2', 'pe2', B, 2);
+  await acceptT(B, 'tre2', 'accB', '');
+  const whole = await lotOf(B, 'pe2');
+  ok(whole && whole.qty === 2 && whole.x === null && whole.expect_at === null, 'a whole lot given away arrives without it', whole);
+
+  await db.exec(SCHEMA);
+  ok((await lotOf(A, 'pe1')).x === 6000, 'running schema.sql again keeps it');
+  await db.query(`delete from public.purchases where id in ('pe0', 'pe1', 'pe2', 'pBe1')`);
+}
+
+console.log('\n== a past event\'s requests (2026-12-22: drop_past_requests, 3 days after its day)');
+{
+  const day = n => `current_date + ${n}`;
+  /* the venue's own time zone: the earliest (UTC+14) and the latest (UTC-11)
+   * midnights are 25 hours apart, so one day is always 3 days over in the
+   * first and not yet in the second, whatever the time the test runs */
+  await db.query(`insert into public.venues (id, name, tz) values ('vpast-east', 'Past East', 'Pacific/Kiritimati'), ('vpast-west', 'Past West', 'Pacific/Pago_Pago')`);
+  const edge = `((now() at time zone 'UTC') - interval '10 hours')::date - 3`;
+  /* gone: 5 days ago (Tirane, no venue), cancelled, the edge day in the east;
+   * kept: 2 days ago, no day, postponed, tomorrow, the edge day in the west */
+  for (const [key, on, status, venue] of [['ebileta:9101', day(-5), 'scheduled', null], ['ebileta:9102', day(-5), 'cancelled', null],
+    ['ebileta:9103', day(-2), 'scheduled', null], ['ebileta:9104', 'null', 'scheduled', null],
+    ['ebileta:9105', day(-10), 'postponed', null], ['ebileta:9106', day(1), 'scheduled', null],
+    ['ebileta:9107', edge, 'scheduled', 'vpast-east'], ['ebileta:9108', edge, 'scheduled', 'vpast-west']]) {
+    await db.query(`insert into public.events (key, site, site_id, title, starts_on, status, venue_id) values ($1, 'ebileta', $2, 'Past test', ${on}, $3, $4)`,
+      [key, key.split(':')[1], status, venue]);
+    await as(A, `insert into public.requests (id, user_id, event_key, sec, qty) values ($1, $2, $3, '1637', 2)`, ['rp-' + key.split(':')[1], A, key]);
+  }
+  await as(B, `insert into public.requests (id, user_id, event_key, sec, qty, done) values ('rp-9101b', $1, 'ebileta:9101', '1637', 1, true)`, [B]);
+  await as(A, `insert into public.request_state (request_id, status, options) values ('rp-9101', 'OK', 3)`);
+  await as(A, `insert into public.min_profits (user_id, kind, ref, lek) values ($1, 'request', 'rp-9101', 500)`, [A]);
+  await as(A, `insert into public.purchases (id, user_id, account_id, event_key, request_id, qty, price, spent_all) values ('pp-9101', $1, 'accf', 'ebileta:9101', 'rp-9101', 2, 1000, 2000)`, [A]);
+
+  ok(/permission denied/.test(await fails(A, 'select public.drop_past_requests()')), 'a member cannot call it: it is the database\'s own job');
+  const n = (await one1('select public.drop_past_requests() n')).n;
+  const left = (await db.query(`select id from public.requests where id like 'rp-%' order by id`)).rows.map(r => r.id);
+  ok(n === 4 && left.join() === 'rp-9103,rp-9104,rp-9105,rp-9106,rp-9108',
+    'requests go 3 days after their event\'s day ends at the venue, open or done, whoever\'s, cancelled too; not sooner, not with no day, not postponed', { n, left });
+  const after = await one1(`select (select count(*)::int from public.request_state where request_id = 'rp-9101') s,
+    (select count(*)::int from public.min_profits where ref = 'rp-9101') m,
+    (select request_id from public.purchases where id = 'pp-9101') p, (select count(*)::int from public.purchases where id = 'pp-9101') lots`);
+  ok(after.s === 0 && after.m === 0, 'their state and minimum profit go with them', after);
+  ok(after.lots === 1 && after.p === null, 'a lot that filled one stays, unlinked', after);
+  ok((await one1('select public.drop_past_requests() n')).n === 0, 'a second run finds nothing more');
+
+  await db.query(`delete from public.purchases where id = 'pp-9101'`);
+  await db.query(`delete from public.events where key like 'ebileta:91__'`);
+  await db.query(`delete from public.venues where id like 'vpast-%'`);
+}
+
+console.log('\n== Get last sale now from the app (last_sale_asks: a press, a PC runs it, the refusals)');
+{
+  await as(A, `insert into public.events (key, site, site_id, title, date) values ('efinity:ls1', 'efinity', 'ls1', 'Last sale event', 'Sat 9 Jan 2027 · 20:00')`);
+  await as(A, `insert into public.devices (id, user_id, name) values ('pc-ls-a', '${A}', 'Home')`);
+  await as(B, `insert into public.devices (id, user_id, name) values ('pc-ls-b', '${B}', 'Office')`);
+  const ask = (who, id, key = null) => as(who, `select public.ask_last_sale($1, $2) r`, [id, key]).then(r => Number(r.rows[0].r));
+  const claim = (who, id, pc) => as(who, `select public.claim_last_sale_ask($1, $2) r`, [id, pc]).then(r => r.rows[0].r);
+  const finish = (who, id, result, why = null, sale = null, until = null) =>
+    as(who, `select public.finish_last_sale_ask($1, $2, $3, $4::jsonb, $5) r`, [id, result, why, sale && JSON.stringify(sale), until]).then(r => r.rows[0].r);
+  const askRow = id => one1(`select * from public.last_sale_asks where id = ${id}`);
+
+  /* a press */
+  const a1 = await ask(A, 'vg 700000123', 'efinity:ls1');
+  const r1 = await askRow(a1);
+  ok(r1.status === 'queued' && r1.user_id === A && r1.vg_event_id === '700000123' && r1.event_key === 'efinity:ls1'
+    && r1.title === 'Last sale event' && r1.event_when === 'Sat 9 Jan 2027 · 20:00' && r1.device_id === null,
+    'a press queues an ask for the viagogo event (digits only), with the event\'s title and day', r1);
+  ok(await ask(B, '700000123') === a1, 'a teammate pressing for the same event while it is open gets the same ask: one request to viagogo');
+  ok(/ls_event/.test(await err(ask(A, '12'))), 'a number that is not a viagogo event is refused');
+  ok(/not_member/.test(await err(ask(X, '700000123'))), 'a stranger cannot ask');
+  ok((await as(B, 'select id from public.last_sale_asks')).rows.length === 1 && (await as(X, 'select id from public.last_sale_asks')).rows.length === 0,
+    'the team reads the asks (a teammate\'s PC may run yours); a stranger none');
+  ok(/permission denied/.test(await fails(A, `insert into public.last_sale_asks (vg_event_id) values ('700000999')`))
+    && /permission denied/.test(await fails(A, `update public.last_sale_asks set status = 'done'`))
+    && /permission denied/.test(await fails(A, `delete from public.last_sale_asks`)),
+    'nobody writes them straight: only through the functions');
+  ok(/permission denied/.test(await fails(A, 'select public.expire_last_sale_asks()')), 'the time-out is the functions\' own');
+
+  /* a PC runs it */
+  ok(/ls_device/.test(await err(claim(B, a1, 'pc-ls-a'))), "a PC that is not yours cannot take an ask");
+  ok(await finish(B, a1, 'sale') === false, 'an ask nobody took cannot be finished');
+  ok(await claim(B, a1, 'pc-ls-b') === true, "a teammate's PC takes your ask");
+  const r2 = await askRow(a1);
+  ok(r2.status === 'running' && r2.device_id === 'pc-ls-b' && r2.started_at !== null, 'queued -> running, on that PC', r2);
+  ok(await claim(A, a1, 'pc-ls-a') === false, 'a second PC does not take it too');
+  ok(await finish(A, a1, 'sale') === false, 'only the PC running it gives the answer');
+  ok(/ls_result/.test(await err(finish(B, a1, 'Not a word!'))), 'the answer is a short word');
+  const sale = { section: 'E106', tickets: 2, price: 85, currency: 'USD', listingId: '15000000001' };
+  const before = (await as(A, 'select public.sync_status() s')).rows[0].s.lastSaleAsks;
+  await new Promise(r => setTimeout(r, 5));
+  ok(await finish(B, a1, 'sale', null, sale) === true, 'the PC running it answers');
+  const r3 = await askRow(a1);
+  ok(r3.status === 'done' && r3.result === 'sale' && r3.sale.section === 'E106' && r3.finished_at !== null, 'a sale is done, with the sale', r3);
+  ok((await as(A, 'select public.sync_status() s')).rows[0].s.lastSaleAsks !== before, 'sync status moves, so the app reads the answer');
+  ok(await finish(B, a1, 'none') === false, 'a finished ask stays finished');
+
+  /* a failure, and a new press after the answer */
+  const a2 = await ask(A, '700000123', 'efinity:ls1');
+  ok(a2 !== a1, 'once answered, a new press is a new ask');
+  await claim(A, a2, 'pc-ls-a');
+  await finish(A, a2, 'blocked', 'asking for the last sale, HTTP 403', null, new Date(Date.now() + 6 * 3600e3).toISOString());
+  const r4 = await askRow(a2);
+  ok(r4.status === 'failed' && r4.result === 'blocked' && r4.blocked_until !== null && /403/.test(r4.why), 'the bot check is failed, with when it ends and why', r4);
+
+  /* nobody answers */
+  const a3 = await ask(A, '700000456');
+  await db.query(`update public.last_sale_asks set created_at = now() - interval '4 minutes' where id = ${a3}`);
+  ok(await claim(A, a3, 'pc-ls-a') === false && (await askRow(a3)).result === 'timeout', 'an ask no PC took in 3 minutes times out, and no PC takes it after');
+  const a4 = await ask(A, '700000456');
+  ok(a4 !== a3 && (await askRow(a4)).status === 'queued', 'a press then is a new ask');
+  await claim(B, a4, 'pc-ls-b');
+  await db.query(`update public.last_sale_asks set started_at = now() - interval '6 minutes' where id = ${a4}`);
+  const a5 = await ask(A, '700000456');
+  ok(a5 !== a4 && (await askRow(a4)).result === 'timeout', 'one left running for 5 minutes (its PC went away) times out, and does not block a new press');
+
+  /* the team's hourly limit */
+  await db.query(`insert into public.last_sale_asks (user_id, vg_event_id, status) select '${A}', (800000000 + g)::text, 'done' from generate_series(1, 30) g`);
+  ok(/ls_limit/.test(await err(ask(B, '700000789'))), 'the team asks at most 30 times an hour');
+  ok(await ask(B, '700000456') === a5, 'an open ask still answers over the limit (nothing new is asked)');
+
+  /* the day's clean-up */
+  await db.query(`delete from public.last_sale_asks where vg_event_id like '8%'`);
+  await db.query(`update public.last_sale_asks set created_at = now() - interval '2 days' where id = ${a2}`);
+  await ask(B, '700000999');
+  ok(!(await askRow(a2)), 'an ask older than a day goes with the next press');
+
+  await db.query('delete from public.last_sale_asks');
+  await db.query(`delete from public.events where key = 'efinity:ls1'`);
+  await db.query(`delete from public.devices where id in ('pc-ls-a', 'pc-ls-b')`);
+}
+
+console.log('\n== Sync listings from the app (listing_syncs: a press, the PC runs it, the refusals)');
+{
+  await as(A, `insert into public.devices (id, user_id, name) values ('pc-sy-a', '${A}', 'Home'), ('pc-sy-pw', '${A}', 'Laptop')`);
+  await as(B, `insert into public.devices (id, user_id, name) values ('pc-sy-b', '${B}', 'Office')`);
+  const setIn = (who, key, value) => db.query(`insert into public.profiles (user_id, settings) values ($1, jsonb_build_object($2::text, $3::jsonb))
+    on conflict (user_id) do update set settings = public.profiles.settings || jsonb_build_object($2::text, $3::jsonb)`, [who, key, JSON.stringify(value)]);
+  const press = (who, via = 'app') => as(who, `select public.request_listing_sync($1) r`, [via]).then(r => Number(r.rows[0].r));
+  const step = (who, id, status, reason = null, result = null, device = null) =>
+    as(who, `select public.set_listing_sync($1, $2, $3, $4::jsonb, $5) r`, [id, status, reason, result && JSON.stringify(result), device]).then(r => r.rows[0].r);
+  const job = id => one1(`select * from public.listing_syncs where id = ${id}`);
+  const end = async id => db.query(`update public.listing_syncs set finished_at = now() - interval '3 minutes' where id = ${id}`);
+
+  /* which PC */
+  await db.query(`update public.profiles set settings = settings - 'listingSync' - 'priceWatch' where user_id = $1`, [A]);
+  ok(/lsync_no_pc/.test(await err(press(A))), 'with no Listings sync PC and no Price watch PC, a press is refused');
+  await setIn(A, 'priceWatch', { device: 'pc-sy-pw' });
+  const j0 = await press(A);
+  ok((await job(j0)).device_id === 'pc-sy-pw', 'with no Listings sync PC of its own, the Price watch PC takes it');
+  await step(A, j0, 'failed', 'timeout');
+  await setIn(A, 'listingSync', { device: 'pc-sy-b' });
+  ok((await one1(`select public.listing_sync_pc('${A}') d`).catch(() => ({ d: 'refused' }))).d === 'pc-sy-pw',
+    "a teammate's PC is never yours: the Price watch PC is used");
+  await setIn(A, 'listingSync', { device: 'pc-sy-a' });
+
+  /* a press */
+  const j1 = await press(A);
+  const r1 = await job(j1);
+  ok(r1.status === 'queued' && r1.user_id === A && r1.device_id === 'pc-sy-a' && r1.via === 'app' && r1.started_at === null,
+    'a press queues a job for your own Listings sync PC', r1);
+  ok(/lsync_busy/.test(await err(press(A))), 'one job at a time: a second press while it is queued is refused');
+  ok(/lsync_via/.test(await err(press(A, 'fax'))), 'a press comes from the app, a PC or the phone');
+  ok(/not_member/.test(await err(press(X))), 'a stranger cannot press');
+  ok((await as(A, 'select id from public.listing_syncs')).rows.length === 2 && (await as(B, 'select id from public.listing_syncs')).rows.length === 0,
+    'each job is read by its owner alone');
+  ok(/permission denied/.test(await fails(A, `insert into public.listing_syncs (device_id) values ('pc-sy-a')`))
+    && /permission denied/.test(await fails(A, `update public.listing_syncs set status = 'done'`))
+    && /permission denied/.test(await fails(A, `delete from public.listing_syncs`)),
+    'nobody writes them straight: only through the functions');
+  ok(/permission denied/.test(await fails(A, `select public.listing_sync_pc('${A}')`))
+    && /permission denied/.test(await fails(A, `select public.expire_listing_syncs('${A}')`)),
+    "the PC lookup and the time-out are the functions' own");
+
+  /* the PC runs it */
+  ok(/lsync_not_yours/.test(await err(step(B, j1, 'running', null, null, 'pc-sy-b'))), "a teammate cannot move your job");
+  ok(await step(A, j1, 'running', null, null, 'pc-sy-pw') === false, 'only the job\'s own PC starts it');
+  ok(await step(A, j1, 'done', null, { read: 3 }) === false, 'a job nobody started cannot be done');
+  const before = (await as(A, 'select public.sync_status() s')).rows[0].s.listingSyncs;
+  await new Promise(r => setTimeout(r, 5));
+  ok(await step(A, j1, 'running', null, null, 'pc-sy-a') === true, 'its PC starts it');
+  const r2 = await job(j1);
+  ok(r2.status === 'running' && r2.started_at !== null, 'queued -> running', r2);
+  ok((await as(A, 'select public.sync_status() s')).rows[0].s.listingSyncs !== before, 'sync status moves, so the app shows it at once');
+  ok(/lsync_result/.test(await err(step(A, j1, 'done'))), 'done needs what was read');
+  ok(/lsync_reason/.test(await err(step(A, j1, 'failed', 'Not a word!'))), 'a reason is a short word');
+  const result = { read: 24, added: 2, changed: 1, unseen: 0, complete: true };
+  ok(await step(A, j1, 'done', null, result) === true, 'its PC ends it with what it read');
+  const r3 = await job(j1);
+  ok(r3.status === 'done' && r3.result.read === 24 && r3.reason === null && r3.finished_at !== null, 'running -> done, with the result', r3);
+  ok(await step(A, j1, 'failed', 'other') === false, 'a finished job stays finished');
+
+  /* the cooldown, then the PC offline */
+  ok(/lsync_cooldown/.test(await err(press(A))), 'a press within 2 minutes of the last run is refused');
+  await end(j1);
+  await db.query(`update public.devices set last_seen = now() - interval '3 minutes' where id = 'pc-sy-a'`);
+  ok(/lsync_pc_offline/.test(await err(press(A))), 'a PC not seen for 2 minutes fails a press at once: nothing is queued');
+  ok((await one1(`select count(*)::int n from public.listing_syncs where user_id = '${A}' and status = 'queued'`)).n === 0, 'and no job waits for it');
+  await db.query(`update public.devices set last_seen = now() where id = 'pc-sy-a'`);
+
+  /* a failure */
+  const j2 = await press(A, 'desktop');
+  await step(A, j2, 'running', null, null, 'pc-sy-a');
+  ok(await step(A, j2, 'failed', 'signed_out') === true && (await job(j2)).reason === 'signed_out' && (await job(j2)).result === null,
+    'a run that failed says why, with no result');
+  await end(j2);
+
+  /* nobody answers */
+  const j3 = await press(A);
+  await db.query(`update public.listing_syncs set created_at = now() - interval '4 minutes' where id = ${j3}`);
+  ok(await step(A, j3, 'running', null, null, 'pc-sy-a') === false, 'a job that waited 3 minutes is not started any more');
+  ok(await step(A, j3, 'failed', 'timeout') === true && (await job(j3)).reason === 'timeout', 'any PC of yours (or the app) times it out');
+  ok(!(await err(press(A))), 'a job that never ran sets no cooldown');
+  const j4 = (await one1(`select max(id)::int id from public.listing_syncs where user_id = '${A}'`)).id;
+  await step(A, j4, 'running', null, null, 'pc-sy-a');
+  await db.query(`update public.listing_syncs set started_at = now() - interval '6 minutes' where id = ${j4}`);
+  const e4 = await err(press(A));
+  ok(!e4 && (await job(j4)).status === 'failed' && (await job(j4)).reason === 'timeout',
+    'one left running for 5 minutes (its PC went away) times out on the next press, which goes: a time-out sets no cooldown', e4);
+
+  /* the PC goes */
+  await db.query(`delete from public.devices where id = 'pc-sy-a'`);
+  const left = (await one1(`select settings from public.profiles where user_id = '${A}'`)).settings;
+  ok(left.listingSync && !('device' in left.listingSync) && left.priceWatch.device === 'pc-sy-pw',
+    'a PC taken off the list stops being your Listings sync PC; your Price watch PC stays', left);
+
+  /* the week's clean-up */
+  await db.query(`update public.listing_syncs set status = 'failed', reason = 'timeout' where status in ('queued', 'running')`);
+  await db.query(`update public.listing_syncs set finished_at = now() - interval '3 minutes' where user_id = '${A}'`);
+  await db.query(`update public.listing_syncs set created_at = now() - interval '8 days' where id = ${j0}`);
+  const j5 = await press(A);
+  ok(!(await job(j0)) && !!(await job(j5)), 'a job older than 7 days goes with the next press');
+
+  await db.query('delete from public.listing_syncs');
+  await db.query(`update public.profiles set settings = settings - 'listingSync' - 'priceWatch'`);
+  await db.query(`delete from public.devices where id in ('pc-sy-pw', 'pc-sy-b')`);
+}
+
 console.log('\n== cascades');
 await as(A, `insert into public.scans (event_key, sector_id, scan) values ('ebileta:2153', '1637', '{}')`);
 await as(A, `insert into public.event_health (event_key, data) values ('ebileta:2153', '{}')`);
@@ -2190,6 +2918,88 @@ const left = (await db.query(`select (select count(*)::int from public.requests)
   (select event_key from public.listings where listing_id = '13988951528') l`)).rows[0];
 ok(left.r === 0 && left.s === 0 && left.sc === 0 && left.h === 0, 'deleting an event removes its requests, states, scans and health', left);
 ok(left.l === null, 'a listing survives its event being deleted, unlinked from it', left);
+ok((await one1(`select count(*)::int n from public.min_profits where kind = 'request' and ref = 'rm3'`)).n === 0,
+  "an event's requests deleted with it take their minimums with them");
+
+console.log('\n== venue maps (docs/plans/venue-maps.md)');
+{
+  const maps = (await as(B, 'select id, name, drawing from public.venue_maps order by id')).rows;
+  const jsonIds = fs.readdirSync(path.join(EXT, 'supabase/maps')).filter(f => f.endsWith('.json')).map(f => f.slice(0, -5)).sort();
+  ok(maps.length === jsonIds.length && maps.every((m, i) => m.id === jsonIds[i]), 'every supabase/maps drawing is in venue_maps, and a member reads them all', maps.map(m => m.id));
+  const wemJson = JSON.parse(fs.readFileSync(path.join(EXT, 'supabase/maps/wembley.json'), 'utf8'));
+  const wemRow = maps.find(m => m.id === 'wembley') || {};
+  /* (jsonb keeps its own key order: the same data, compared as data) */
+  ok(isDeepStrictEqual(wemRow.drawing, wemJson) && wemRow.name === 'Wembley Stadium', 'a drawing is stored as its JSON, its name filled from it');
+  const sen = (maps.find(m => m.id === 'senidah-arena') || {}).drawing || {};
+  const grid = (sen.sections || []).find(s => s.shape === 'grid') || {};
+  ok(grid.cells && grid.cells.length === 125 && sen.covered && sen.covered.source.startsWith('^BARSKI'), "Senidah's grid keeps its 125 tables and its covered pattern", { n: grid.cells && grid.cells.length, covered: sen.covered });
+  ok((await as(X, 'select * from public.venue_maps')).rows.length === 0, 'a signed-up stranger sees no drawings');
+  ok(/permission denied/.test(await fails(null, 'select * from public.venue_maps')), 'anonymous: permission denied');
+
+  /* only an admin writes; the role is the owner's to set, in the SQL editor */
+  const roles = (await db.query('select email, role from public.members order by email')).rows;
+  ok(roles.every(r => r.role === 'member'), 'every member starts as a member', roles);
+  ok(/violates check constraint/.test(await fails(null, `select 1`).then(() => db.query(`update public.members set role = 'boss' where user_id = '${A}'`).then(() => '', e => e.message))),
+    'a role is admin or member');
+  ok(/permission denied/.test(await fails(A, `update public.members set role = 'admin' where user_id = '${A}'`)), 'nobody makes themself an admin from the app or a PC');
+  ok((await as(A, 'select public.is_admin() a')).rows[0].a === false, 'a member is no admin');
+  const tiny = id => JSON.stringify({ id, name: 'Test Hall', viewBox: [0, 0, 100, 100], sections: [{ code: 'A', shape: 'rect', x: 0, y: 0, w: 10, h: 10 }] });
+  ok(/row-level security/.test(await fails(A, `insert into public.venue_maps (id, drawing) values ('test-hall', $1::jsonb)`, [tiny('test-hall')])), "a member can't add a drawing");
+  ok((await as(A, `update public.venue_maps set name = 'X' where id = 'wembley' returning id`)).rows.length === 0, "nor change one (it is not theirs to see as changeable)");
+  ok((await as(A, `delete from public.venue_maps where id = 'wembley' returning id`)).rows.length === 0, 'nor delete one');
+  await db.query(`update public.members set role = 'admin' where user_id = '${A}'`);
+  ok((await as(A, 'select public.is_admin() a')).rows[0].a === true, 'once the owner sets the role, is_admin says so');
+  const stamp0 = (await as(B, 'select public.sync_status() s')).rows[0].s.maps;
+  await as(A, `insert into public.venue_maps (id, drawing) values ('test-hall', $1::jsonb)`, [tiny('test-hall')]);
+  const added = (await db.query(`select name, updated_by from public.venue_maps where id = 'test-hall'`)).rows[0];
+  ok(added && added.name === 'Test Hall' && added.updated_by === A, 'an admin adds one: its name from the drawing, who wrote it kept', added);
+  const stamp1 = (await as(B, 'select public.sync_status() s')).rows[0].s.maps;
+  ok(stamp0 && stamp1 && stamp0 !== stamp1, 'sync status tells the app when a drawing comes or changes', { stamp0, stamp1 });
+  await db.query(`update public.members set role = 'member' where user_id = '${A}'`);
+
+  /* the check: the app could not draw any of these */
+  const bad = {
+    'not an object': '[]',
+    'its id is not the row\'s': JSON.stringify({ id: 'other', viewBox: [0, 0, 1, 1], sections: [{ code: 'A', shape: 'rect', x: 0, y: 0, w: 1, h: 1 }] }),
+    'a viewBox of 3 numbers': JSON.stringify({ id: 'bad', viewBox: [0, 0, 1], sections: [{ code: 'A', shape: 'rect', x: 0, y: 0, w: 1, h: 1 }] }),
+    'no sections': JSON.stringify({ id: 'bad', viewBox: [0, 0, 1, 1], sections: [] }),
+    'a section with no code': JSON.stringify({ id: 'bad', viewBox: [0, 0, 1, 1], sections: [{ code: ' ', shape: 'rect', x: 0, y: 0, w: 1, h: 1 }] }),
+    'a shape nobody draws': JSON.stringify({ id: 'bad', viewBox: [0, 0, 1, 1], sections: [{ code: 'A', shape: 'circle', x: 0, y: 0, w: 1, h: 1 }] }),
+    'a rect with no width': JSON.stringify({ id: 'bad', viewBox: [0, 0, 1, 1], sections: [{ code: 'A', shape: 'rect', x: 0, y: 0, h: 1 }] }),
+    'a poly of two points': JSON.stringify({ id: 'bad', viewBox: [0, 0, 1, 1], sections: [{ code: 'A', shape: 'poly', points: [[0, 0], [1, 1]] }] }),
+    'a poly point of text': JSON.stringify({ id: 'bad', viewBox: [0, 0, 1, 1], sections: [{ code: 'A', shape: 'poly', points: [[0, 0], [1, 1], ['a', 1]] }] }),
+    'a grid short of cells': JSON.stringify({ id: 'bad', viewBox: [0, 0, 1, 1], sections: [{ code: 'A', shape: 'grid', x: 0, y: 0, w: 1, h: 1, cols: 2, rows: 2, cells: [1, 2, 3] }] }),
+    'a label with no place': JSON.stringify({ id: 'bad', viewBox: [0, 0, 1, 1], sections: [{ code: 'A', shape: 'rect', x: 0, y: 0, w: 1, h: 1, label: { size: 3 } }] }),
+    'covered as plain text': JSON.stringify({ id: 'bad', viewBox: [0, 0, 1, 1], covered: '^X', sections: [{ code: 'A', shape: 'rect', x: 0, y: 0, w: 1, h: 1 }] })
+  };
+  for (const [what, d] of Object.entries(bad)) {
+    ok(/venue_map/.test(await fails(null, `select 1`).then(() => db.query(`insert into public.venue_maps (id, drawing) values ('bad', $1::jsonb)`, [d]).then(() => '', e => e.message))),
+      `a drawing with ${what} is refused`);
+  }
+
+  /* a venue's file: safe to run again, a deleted venue stays deleted */
+  const sql = fs.readFileSync(path.join(EXT, 'supabase/maps/kongreseve.sql'), 'utf8');
+  const before = (await db.query(`select (select updated_at::text from public.venue_maps where id = 'kongreseve') m, (select updated_at::text from public.venues where id = 'kongreseve') v`)).rows[0];
+  await db.exec(sql);
+  const after = (await db.query(`select (select updated_at::text from public.venue_maps where id = 'kongreseve') m, (select updated_at::text from public.venues where id = 'kongreseve') v`)).rows[0];
+  ok(before.m && before.m === after.m && before.v === after.v, 'running a venue\'s file again changes nothing: the app pulls nothing', { before, after });
+  await db.query(`update public.venue_maps set drawing = jsonb_set(drawing, '{viewBox,0}', '-11') where id = 'kongreseve'`);
+  await db.exec(sql);
+  ok((await db.query(`select drawing -> 'viewBox' ->> 0 x from public.venue_maps where id = 'kongreseve'`)).rows[0].x === '-10', 'a changed drawing is put back as its file has it (a redraw replaces the row)');
+  const seeds = (await db.query('select id from public.venue_seeds order by id')).rows.map(r => r.id);
+  ok(['air-albania', 'cch-hamburg', 'istanbul-congress-center', 'kongreseve', 'mitsubishi-electric-halle', 'senidah-arena', 'tonhalle-duesseldorf'].every(id => seeds.includes(id)),
+    'every venue a file made is listed as made once', seeds);
+  ok((await as(A, 'select * from public.venue_seeds')).rows.length === 0, 'the list is nobody\'s to read from the app or a PC');
+  /* a database the old schema.sql seeded: its venues are listed at once, so no file brings back one deleted before */
+  await db.query(`delete from public.venue_seeds`);
+  await db.exec(SCHEMA_ONLY);
+  ok((await db.query('select count(*)::int n from public.venue_seeds')).rows[0].n === 7, 'an old database has its seven seeded venues listed when schema.sql runs');
+  await db.query(`delete from public.venues where id = 'kongreseve' and not exists (select 1 from public.events where venue_id = 'kongreseve')`);
+  const gone = (await db.query(`select count(*)::int n from public.venues where id = 'kongreseve'`)).rows[0].n;
+  await db.exec(sql);
+  ok(gone === 0 ? (await db.query(`select count(*)::int n from public.venues where id = 'kongreseve'`)).rows[0].n === 0 : true,
+    'its file does not bring back a seeded venue deleted on purpose');
+}
 
 console.log(failures ? `\n✗ ${failures} failed` : '\n✓ database checks passed');
 process.exit(failures ? 1 : 0);

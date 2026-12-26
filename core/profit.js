@@ -45,6 +45,22 @@
     return Number.isFinite(n) ? n : null;
   }
 
+  /* What a price box holds, cleaned as it is typed: a comma (the decimal key
+   * on an iPhone, and on many keyboards outside the US) becomes a dot, only
+   * the first dot stays, and anything but digits goes: "12,5" -> "12.5",
+   * "1.2.5" -> "1.25". Pasted text is read whole, so "1.045,50" and
+   * "1,045.50" -> "1045.5". Always a string; '' when nothing is left. */
+  function typedNumber(raw, pasted) {
+    const s = String(raw == null ? '' : raw);
+    if (pasted) {
+      const n = parseNumber(s);
+      return n === null ? '' : String(Math.abs(n));
+    }
+    const t = s.replace(/,/g, '.').replace(/[^\d.]/g, '');
+    const i = t.indexOf('.');
+    return i < 0 ? t : t.slice(0, i + 1) + t.slice(i + 1).replace(/\./g, '');
+  }
+
   const MONEY = /(US\$|\$|€|£|Lekë|Leke|Lek|RSD|USD|EUR|GBP|ALL)?\s*(\d{1,3}(?:[.,\s ]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s*(US\$|\$|€|£|Lekë|Leke|Lek|L\b|RSD|USD|EUR|GBP|ALL|дин\.?)?/i;
 
   /* "$84.00" -> { amount: 84, currency: 'USD' }; currency null when the text has no sign */
@@ -141,6 +157,63 @@
     return `${r >= 10 ? r.toFixed(2) : r.toFixed(4)} L per ${SIGNS[currency] || currency}`;
   }
 
+  /* ---------------- a lot's money (2026-12-24) -----------------------
+   * A lot keeps three amounts, apart:
+   *   price  its face value, one for all its tickets, in its currency
+   *   fees   the order's fees (booking, service, all of them), for the
+   *          whole lot, in its currency: what was paid over the face values
+   *   Spent  what the bank took for it, in lek (purchases.spent_all): typed,
+   *          it beats any rate; else the total paid at the rate of the day
+   *          it was bought
+   * Paid (the order's total, in its currency) = face value × tickets + fees;
+   * what one ticket cost is that ÷ tickets (fees shared evenly). You type the
+   * face value and the total paid: the fees are worked out (lotMoney). */
+  const cents = n => Math.round(Number(n) * 100) / 100;
+
+  /* the order's total in its currency: face × tickets + fees (null: no face value) */
+  function paidOf(lot) {
+    const face = Number(lot && lot.price), qty = Number(lot && lot.qty);
+    if (!(face > 0) || !(qty > 0)) return null;
+    return cents(face * qty + (Number(lot.fees) || 0));
+  }
+
+  /* what one ticket cost in the lot's currency, fees in (null: no face value) */
+  function eachOf(lot) {
+    const paid = paidOf(lot);
+    return paid === null ? null : cents(paid / Number(lot.qty));
+  }
+
+  /* A lot's Spent while it is auto: its total paid at the rate of the day it
+   * was bought ('YYYY-MM-DD'; none: today). null: no face value, or no rate. */
+  function autoSpent(lot, fxByDay, override, now) {
+    const t = now === undefined ? Date.now() : now;
+    const day = String((lot && lot.boughtOn) || '');
+    const at = /^\d{4}-\d{2}-\d{2}$/.test(day) ? Date.parse(day + 'T12:00:00Z') : t;
+    return lekAt(paidOf(lot), (lot && lot.currency) || BASE, fxByDay, override, at, t);
+  }
+
+  /* What the boxes typed come to: face (a ticket) and paid (the order's
+   * total), both in currency, for qty tickets. Paid left empty: no fees.
+   * Face left empty: the total shared over the tickets is the face value.
+   * -> { price, fees, paid, problem } (problem: a total under the face
+   *    values, which is refused: '' when fine) */
+  function lotMoney(face, paid, qty, currency) {
+    const n = Math.max(1, Math.round(Number(qty)) || 1);
+    const f = Number(face) > 0 ? cents(face) : null;
+    const t = Number(paid) > 0 ? cents(paid) : null;
+    if (t === null) return { price: f, fees: 0, paid: f === null ? null : cents(f * n), problem: '' };
+    if (f === null) {
+      const each = Math.floor((t / n) * 100 + 1e-9) / 100;
+      return { price: each, fees: cents(t - each * n), paid: t, problem: '' };
+    }
+    const fees = cents(t - f * n);
+    if (fees < 0) {
+      const c = currency || BASE;
+      return { price: f, fees: 0, paid: t, problem: `The total paid (${formatMoney(t, c)}) is less than the face value of ${n} ticket${n === 1 ? '' : 's'} (${formatMoney(cents(f * n), c)}): check both.` };
+    }
+    return { price: f, fees, paid: t, problem: '' };
+  }
+
   /* ---------------- buy price --------------------------------------- */
 
   /* Where a request's ticket price comes from, most specific first:
@@ -229,11 +302,15 @@
     });
   }
 
-  /* The share of the ask viagogo hands over, learned from the listings of
+  /* The share of the ask a market hands over, learned from the listings of
    * yours it has already paid out on (the middle one, so one odd listing
-   * cannot move it). -> 0..1, or null when there is nothing to learn from */
-  function keepRatio(listings) {
+   * cannot move it). market 'viagogo' | 'stubhub' counts only that market's
+   * listings (one with no market is viagogo's); left out, every listing.
+   * -> 0..1, or null when there is nothing to learn from */
+  const marketOfListing = l => (l && l.market === 'stubhub' ? 'stubhub' : 'viagogo');
+  function keepRatio(listings, market) {
     const rs = (listings || [])
+      .filter(l => !market || marketOfListing(l) === market)
       .map(l => l && l.money && l.money.ratio)
       .filter(r => Number.isFinite(r) && r > 0 && r <= 1)
       .sort((a, b) => a - b);
@@ -281,6 +358,145 @@
     const b = Number(breakEven), w = Number(winRate);
     if (!(b > 0) || !(w > 0)) return null;
     return Math.ceil(b * w * 100) / 100;
+  }
+
+  /* ---------------- minimum profit (docs/plans/min-profit.md) ---------
+   * The least profit per ticket, in lek, a person accepts on a request or a
+   * listing. Typed on the listing, else on its request, else x1.3 of what a
+   * ticket cost (C1). Its floor is the lowest price per ticket that still
+   * keeps it, counted over the whole listing (C2): what earlier sales of it
+   * brought in counts towards the target, so the floor for the tickets left
+   * moves with them. */
+
+  /* no number typed: a profit of 0.3 x the cost (x1.3, M2) */
+  const DEFAULT_WIN = 1.3;
+  /* the share a marketplace hands over when nothing better is known:
+   * viagogo keeps 10 %, StubHub 12 % (M9) */
+  const KEEP = { viagogo: 0.9, stubhub: 0.88 };
+  const keepOf = market => KEEP[market] || KEEP.viagogo;
+
+  const typedMin = v => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v)) && Number(v) >= 0;
+
+  /* the minimum in use -> { perTicket (lek), source: 'listing' | 'request' | 'default' }
+   * | { missing: 'buy' } (nothing typed and no cost, so no x1.3 either)
+   * m = { listing, request: what was typed on each, costL: one ticket's cost in lek } */
+  function minProfit(m) {
+    const x = m || {};
+    if (typedMin(x.listing)) return { perTicket: Number(x.listing), source: 'listing' };
+    if (typedMin(x.request)) return { perTicket: Number(x.request), source: 'request' };
+    const c = Number(x.costL);
+    if (!(c > 0)) return { missing: 'buy' };
+    return { perTicket: Math.round(c * (DEFAULT_WIN - 1) * 100) / 100, source: 'default' };
+  }
+
+  /* The floor, over the whole listing (C2).
+   * f = { perTicket, costL (one ticket, lek), left (tickets still to sell),
+   *       sold: [{ tickets, payoutL }] (its sales so far, what each brought in, lek),
+   *       ratio (the share handed over), sellRate (lek per unit of the listing's currency) }
+   * -> { price (per ticket, rounded up to the cent, so it is really reached),
+   *      targetL, earnedL, needL (what the tickets left must still bring in), total, left, reached }
+   *    | { missing: 'buy' | 'rate' | 'left' } */
+  function minFloor(f) {
+    const x = f || {};
+    const costL = x.costL === null || x.costL === undefined || x.costL === '' ? NaN : Number(x.costL);
+    if (!Number.isFinite(costL) || costL < 0 || !typedMin(x.perTicket)) return { missing: 'buy' };
+    const sellRate = Number(x.sellRate);
+    if (!(sellRate > 0)) return { missing: 'rate' };
+    const left = Math.round(Number(x.left) || 0);
+    if (!(left > 0)) return { missing: 'left' };
+    const ratio = Number(x.ratio) > 0 && Number(x.ratio) <= 1 ? Number(x.ratio) : 1;
+    const sold = (x.sold || []).filter(s => s && Number(s.tickets) > 0);
+    const total = left + sold.reduce((n, s) => n + Math.round(Number(s.tickets)), 0);
+    const targetL = (costL + Number(x.perTicket)) * total;
+    const earnedL = sold.reduce((n, s) => n + (Number(s.payoutL) || 0), 0);
+    const needL = targetL - earnedL;
+    const out = { targetL, earnedL, needL, total, left, ratio, reached: needL <= 0 };
+    if (out.reached) return Object.assign(out, { price: null });
+    return Object.assign(out, { price: Math.ceil((needL / left / sellRate / ratio) * 100 - 1e-6) / 100 });
+  }
+
+  /* everything a screen needs in one go: the minimum in use and its floor
+   * m = minProfit's and minFloor's fields together */
+  function minimumOf(m) {
+    const min = minProfit(m);
+    if (min.missing) return min;
+    return Object.assign({}, minFloor(Object.assign({}, m, { perTicket: min.perTicket })), min);
+  }
+
+  /* a price against the floor -> { below, pct } (pct: how far under, in %, one decimal) */
+  function minCheck(price, floor) {
+    const p = Number(price), f = Number(floor);
+    if (!(p > 0) || !(f > 0)) return { below: false, pct: 0 };
+    const below = p < f - 1e-9;
+    return { below, pct: below ? Math.round(((f - p) / f) * 1000) / 10 : 0 };
+  }
+
+  /* 3 -> "3%", 0.4 -> "0.4%", 0.04 -> "under 0.1%" */
+  function pctText(pct) {
+    const n = Number(pct) || 0;
+    if (n >= 1) return `${Math.round(n)}%`;
+    if (n >= 0.1) return `${n.toFixed(1)}%`;
+    return 'under 0.1%';
+  }
+
+  /* Locked once the whole listing is sold or the event is over (M6); then it
+   * stays shown, read-only. l = { status (as the marketplace writes it),
+   * left (tickets still listed), soldTickets, over (SK.events.isOver, the caller's) }
+   * -> { locked, why: 'over' | 'sold' | '' } */
+  function minLocked(l) {
+    const x = l || {};
+    if (x.over) return { locked: true, why: 'over' };
+    const left = x.left === null || x.left === undefined ? null : Number(x.left);
+    if (/^sold\b/i.test(String(x.status || '').trim()) || (left === 0 && Number(x.soldTickets) > 0)) return { locked: true, why: 'sold' };
+    return { locked: false, why: '' };
+  }
+
+  /* The words, the same on viagogo's pages, in the sidebars and in the app.
+   * -> { kind: 'below' | 'ok' | 'reached' | 'missing', text } */
+  function minLine(price, m, currency) {
+    const x = m || {};
+    if (x.missing === 'buy') return { kind: 'missing', text: 'Add a buy price to check your minimum profit.' };
+    if (x.missing === 'rate') return { kind: 'missing', text: `No exchange rate for ${currency || 'this currency'} yet, so the minimum profit can't be checked.` };
+    if (x.missing) return { kind: 'missing', text: 'Nothing left to sell on this listing.' };
+    if (x.reached) return { kind: 'reached', text: "The listing's minimum profit is already reached: any price keeps it." };
+    const min = `${formatLek(x.perTicket)}/ticket minimum${x.source === 'default' ? ' (x1.3 default)' : ''}`;
+    const c = minCheck(price, x.price);
+    if (!(Number(price) > 0)) return { kind: 'ok', text: `Lowest price for your ${min}: ${formatMoney(x.price, currency)}.` };
+    if (c.below) {
+      return { kind: 'below', pct: c.pct,
+        text: `You're setting ${formatMoney(Number(price), currency)}, ${pctText(c.pct)} under ${formatMoney(x.price, currency)}, the lowest price that keeps your ${min}.` };
+    }
+    return { kind: 'ok', text: `${formatMoney(Number(price), currency)} keeps your ${min} (the lowest is ${formatMoney(x.price, currency)}).` };
+  }
+
+  /* One request's or listing's minimum, as every screen shows it (the
+   * extension's state and the app's view build it the same way).
+   * x = { listing, request: what was typed on each (lek or null),
+   *       costL: one ticket's cost in lek (null: not known),
+   *       price, currency, market: the listing's (none for a request alone),
+   *       left: tickets still to sell, sold: [{ tickets, payoutL }],
+   *       ratio: the listing's own share (else keepOf(market)), sellRate,
+   *       status: the listing's, over: its event is over }
+   * -> { typed, typedOn, perTicket, source, missing, price (the floor), costL,
+   *      left, earnedL, soldTickets, reached, below, pct, locked, why, ratio } */
+  function minState(x) {
+    const v = x || {};
+    const typedOn = typedMin(v.listing) ? 'listing' : typedMin(v.request) ? 'request' : null;
+    const sold = (v.sold || []).filter(s => s && Number(s.tickets) > 0);
+    const soldTickets = sold.reduce((n, s) => n + Math.round(Number(s.tickets)), 0);
+    const ratio = Number(v.ratio) > 0 && Number(v.ratio) <= 1 ? Number(v.ratio) : keepOf(v.market);
+    const costL = Number.isFinite(Number(v.costL)) && v.costL !== null && v.costL !== '' ? Number(v.costL) : null;
+    const m = minimumOf({ listing: v.listing, request: v.request, costL, left: v.left, sold, ratio, sellRate: v.sellRate });
+    const lock = minLocked({ status: v.status, left: v.left, soldTickets, over: v.over });
+    /* locked: nothing to be done any more, so no Below minimum either */
+    const check = m.missing || m.reached || lock.locked ? { below: false, pct: 0 } : minCheck(v.price, m.price);
+    return {
+      typed: typedOn ? Number(v[typedOn]) : null, typedOn,
+      perTicket: m.perTicket === undefined ? null : m.perTicket, source: m.source || null,
+      missing: m.missing || null, price: m.price === undefined ? null : m.price, currency: v.currency || '',
+      costL, left: Number(v.left) || 0, earnedL: m.earnedL || 0, soldTickets, sold,
+      reached: !!m.reached, below: check.below, pct: check.pct, locked: lock.locked, why: lock.why, ratio
+    };
   }
 
   /* ---------------- formatting -------------------------------------- */
@@ -337,8 +553,9 @@
   }
 
   SK.profit = {
-    BASE, CURRENCIES, currencyOf, parseNumber, parseMoney, priceRange,
-    dayOf, pickRates, rateOf, lekAt, splitLek, rateText, buyPriceOf, profitOf, atPrice, keepRatio, quote, WIN_TARGETS, breakEvenAsk, askFor,
+    BASE, CURRENCIES, currencyOf, parseNumber, typedNumber, parseMoney, priceRange,
+    dayOf, pickRates, rateOf, lekAt, splitLek, rateText, paidOf, eachOf, autoSpent, lotMoney, buyPriceOf, profitOf, atPrice, keepRatio, quote, WIN_TARGETS, breakEvenAsk, askFor,
+    DEFAULT_WIN, KEEP, keepOf, minProfit, minFloor, minimumOf, minCheck, pctText, minLocked, minLine, minState,
     winRateText, formatLek, formatMoney, fxSource, fxStamp, fxNote
   };
 

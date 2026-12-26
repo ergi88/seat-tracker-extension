@@ -14,9 +14,15 @@
  *     who ticked it.
  *
  * A row (event_features): { userId, eventKey, features: { [key]: bool },
- * numbers: { vgSalesMin, vgPricePct } }. A missing key = unticked, a missing
- * number = its default. The database trigger check_event_features keeps the
- * same eight keys (tests/db/schema.test.mjs checks they match).
+ * numbers: { vgSalesMin, vgPricePct, priceWatchMin } }. A missing key =
+ * unticked, a missing number = its default. The database trigger
+ * check_event_features keeps the same nine keys (tests/db/schema.test.mjs
+ * checks they match).
+ *
+ * Price watch (docs/plans/price-watch.md T1) is the one box whose work is not
+ * the team's: only its owner's price watch PC scans for it, and its number
+ * (the event's interval, 10-30 min) has no default of its own: null = the
+ * person's Price watch setting (SK.settings, priceWatch.everyMin).
  *
  * The Marketplace boxes (docs/plans/stubhub.md phase 5, I1): Scan reminder,
  * Estimated sales and Cheapest moved need a viagogo or a StubHub link and work
@@ -50,7 +56,8 @@
 
   const NUMBERS = {
     vgSalesMin: { dflt: 4, min: 1, max: 999 },
-    vgPricePct: { dflt: 10, min: 1, max: 100 }
+    vgPricePct: { dflt: 10, min: 1, max: 100 },
+    priceWatchMin: { dflt: null, min: 10, max: 30, choices: [10, 15, 20, 30] }
   };
 
   const GROUPS = [
@@ -58,7 +65,7 @@
     { key: 'viagogo', label: 'Marketplace', needs: 'market' }
   ];
 
-  /* the eight boxes, in their order on the checklist */
+  /* the nine boxes, in their order on the checklist */
   const FEATURES = [
     { key: 'seats', group: 'seats', label: 'Watch seats', needs: 'site', waits: false, number: null,
       help: 'A PC sweeps every on-sale sector of this event at its sweep pace, for the whole team: the map, the Sectors tab, the badges and the drawer\'s free-seat column fill in.' },
@@ -77,7 +84,10 @@
       help: 'Pushes you when a newly stored scan shows this many tickets or more gone since the stored scan before: on viagogo an estimate of sales, on StubHub tickets removed (StubHub never says which sold).' },
     { key: 'vgPrice', group: 'viagogo', label: 'Cheapest moved', needs: 'market', waits: false,
       number: Object.assign({ key: 'vgPricePct', label: 'from', unit: '%' }, NUMBERS.vgPricePct),
-      help: 'Pushes you when a newly stored scan shows a section\'s cheapest listing moved this much or more, down or up, against the scan before: on viagogo the same viewer\'s, on StubHub any in the same currency (StubHub shows everyone the same price).' }
+      help: 'Pushes you when a newly stored scan shows a section\'s cheapest listing moved this much or more, down or up, against the scan before: on viagogo the same viewer\'s, on StubHub any in the same currency (StubHub shows everyone the same price).' },
+    { key: 'priceWatch', group: 'viagogo', label: 'Price watch', needs: 'viagogo', waits: false, own: true,
+      number: Object.assign({ key: 'priceWatchMin', label: 'every', unit: 'min' }, NUMBERS.priceWatchMin),
+      help: 'Your price watch PC compares each of your active viagogo listings here with the cheaper listings in its section, and pushes you when one moves ahead of you, with a price to beat it and an Update price button (viagogo only; Settings → Price watch).' }
   ];
   const KEYS = FEATURES.map(f => f.key);
   const byKey = Object.fromEntries(FEATURES.map(f => [f.key, f]));
@@ -86,7 +96,8 @@
   const r2 = n => Math.round(n * 100) / 100;
   const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 
-  /* a number as a box keeps it: whole, inside its range; anything unreadable is the default */
+  /* a number as a box keeps it: whole, inside its range; anything unreadable
+   * is the default (Price watch's: null, the person's own setting) */
   function cleanNumber(key, v) {
     const d = NUMBERS[key];
     if (!d) return null;
@@ -99,6 +110,7 @@
   function numberError(key, v) {
     const d = NUMBERS[key];
     if (!d) return 'unknown number';
+    if (d.dflt === null && (v === '' || v === null || v === undefined)) return '';
     const n = Number(v);
     if (v === '' || v === null || v === undefined || !Number.isInteger(n) || n < d.min || n > d.max) {
       return `a whole number from ${d.min} to ${d.max}`;
@@ -216,13 +228,18 @@
     teamSweepOff: 'not running: the team\'s Sector sweep is Off (Settings → Scanning)',
     leftOut: 'not running: left out of the last-sales scan',
     notScanned: 'waiting: runs while this event is scanned: tick Watch seats, or a request',
-    notDaily: 'waiting: your Summary isn\'t Daily (Settings → Notifications)'
+    notDaily: 'waiting: your Summary isn\'t Daily (Settings → Notifications)',
+    noPricePc: 'waiting: no price watch PC set (Settings → Price watch)',
+    noListings: 'waiting: you have no active viagogo listing in this event'
   };
   const st = (state, text, fix) => ({ state, text: text || '', fix: fix || null });
 
   /* One box, for one person.
-   * ctx = { ev, archived, team, scanned, summaryDaily, leftOut: [vg ids], now }
-   * -> { state, text, fix: null | 'addSite' | 'addViagogo' | 'sweepDefault' | 'putBack' } */
+   * ctx = { ev, archived, team, scanned, summaryDaily, leftOut: [vg ids], now,
+   *   pricePc: that person's price watch PC (a device id, '' = none),
+   *   vgListings: how many active viagogo listings they have in the event }
+   * (pricePc / vgListings undefined: not known here, so not waited on)
+   * -> { state, text, fix: null | 'addSite' | 'addViagogo' | 'sweepDefault' | 'putBack' | 'pricePc' } */
   function stateOf(key, ctx) {
     const f = byKey[key];
     const ev = ctx && ctx.ev;
@@ -245,6 +262,10 @@
       if (off.length && off.length === ids.length) return st('teamOff', NOTE.leftOut, 'putBack');
       if (off.length) note = `running; left out of the last-sales scan: ${off.map(id => `E-${id}`).join(', ')}`;
     }
+    if (key === 'priceWatch') {
+      if (ctx.pricePc !== undefined && !ctx.pricePc) return st('waiting', NOTE.noPricePc, 'pricePc');
+      if (ctx.vgListings !== undefined && !(Number(ctx.vgListings) > 0)) return st('waiting', NOTE.noListings);
+    }
     if (f.waits && !ctx.scanned) return st('waiting', NOTE.notScanned);
     if (key === 'inSummary' && !ctx.summaryDaily) return st('waiting', NOTE.notDaily);
     return st('running', note, note ? 'putBack' : null);
@@ -252,7 +273,9 @@
 
   /* ctx for the team's view of an event:
    *   team, now, leftOut (else from team), requested: Set | [event keys with an
-   *   open request], archivedOf(userId, eventKey), summaryDaily(userId) */
+   *   open request], archivedOf(userId, eventKey), summaryDaily(userId),
+   *   pricePcOf(userId) -> device id | '', vgListingsOf(userId, eventKey) -> n
+   *   (the last two only where known: the owner's own PC and app) */
   const archivedFor = (ctx, uid, key) => !!(ctx && ctx.archivedOf && ctx.archivedOf(uid, key));
   const requestedOn = (ctx, key) => {
     const r = ctx && ctx.requested;
@@ -262,7 +285,9 @@
   const baseCtx = (ctx, ev, uid) => ({
     ev, team: ctx && ctx.team, now: ctx && ctx.now,
     leftOut: (ctx && ctx.leftOut) || leftOutOf(ctx && ctx.team),
-    archived: archivedFor(ctx, uid, ev && ev.key)
+    archived: archivedFor(ctx, uid, ev && ev.key),
+    pricePc: ctx && ctx.pricePcOf ? ctx.pricePcOf(uid) || '' : undefined,
+    vgListings: ctx && ctx.vgListingsOf ? Number(ctx.vgListingsOf(uid, ev && ev.key)) || 0 : undefined
   });
 
   /* the people whose Watch seats is running on this event */

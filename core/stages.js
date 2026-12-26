@@ -171,6 +171,17 @@
     return out;
   }
 
+  /* Is an event over, by the same clock as Awaiting payout: its start (a
+   * hand-made one's day and time at its venue, else what its date and title
+   * say), else the listing's own "when" text; null when not known. The
+   * minimum profit locks then (docs/plans/min-profit.md M6). */
+  function eventOver(ev, when, now) {
+    const t = now === undefined ? Date.now() : now;
+    const at = ev ? eventTimes([ev], [], null, t)[ev.key] : undefined;
+    const start = at !== undefined && at !== null ? at : when ? eventTime(when, t) : null;
+    return start !== null && start !== undefined && isOver(start, t);
+  }
+
   /* sold for someone else and not handed over yet: its money is still to pass on */
   const toPass = held => !!(held && held.forOther && !held.handed);
 
@@ -278,7 +289,7 @@
   }
 
   SK.stages = {
-    STAGES, KEYS, GROUPS, BADGES, DELIVERY, MONEY, OVER_AFTER, stage, label, tone, keysOf, overAt, isOver,
+    STAGES, KEYS, GROUPS, BADGES, DELIVERY, MONEY, OVER_AFTER, stage, label, tone, keysOf, overAt, isOver, eventOver,
     isReceived, eventTime, infoTime, eventTimes, saleStage, ticketStatus, addCounts,
     seatKey, parseSeats, autoSellPlan
   };

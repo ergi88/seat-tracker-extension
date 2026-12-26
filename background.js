@@ -6,19 +6,21 @@
  * lease) reads everyone's shortcuts topics. Each event with open requests
  * has an auto-check alarm on every PC; a lease decides which PC scans.
  *
- * Read-only towards the ticket sites, with one exception the user switches
- * on: holding seats on eBileta, which happens in the page (see
- * content/sites/ebileta-act.js) and never from here. Nothing in this worker
- * ever writes to a ticket site.
+ * Read-only towards the ticket sites, with two exceptions the user starts:
+ * holding seats on eBileta, which happens in the page (see
+ * content/sites/ebileta-act.js), and Update price on a Price watch alert,
+ * which changes that one viagogo listing's price in its own page (see
+ * content/sites/viagogo-price-act.js, docs/plans/price-watch.md §5). Nothing
+ * in this worker ever writes to a ticket site.
  * ------------------------------------------------------------------ */
 'use strict';
 
 importScripts(
-  'core/util.js', 'core/events.js', 'core/names.js', 'core/features.js', 'core/rules.js', 'core/registry.js', 'core/settings.js', 'core/config.js', 'core/viagogo.js', 'core/stubhub.js', 'core/profit.js', 'core/team.js', 'core/market.js', 'core/sales.js', 'core/stages.js', 'core/whose.js', 'core/ticketalerts.js', 'core/lastsales.js', 'core/face.js', 'core/update.js', 'core/whatsnew.js', 'core/changelog.js', 'core/layouts.js', 'core/listscan.js',
+  'core/util.js', 'core/events.js', 'core/names.js', 'core/features.js', 'core/rules.js', 'core/registry.js', 'core/settings.js', 'core/config.js', 'core/viagogo.js', 'core/stubhub.js', 'core/profit.js', 'core/team.js', 'core/market.js', 'core/sales.js', 'core/stages.js', 'core/whose.js', 'core/ticketalerts.js', 'core/lastsales.js', 'core/face.js', 'core/update.js', 'core/whatsnew.js', 'core/changelog.js', 'core/layouts.js', 'core/listscan.js', 'core/pricewatch.js', 'core/listingsync.js',
   'sites/ebileta.js', 'sites/efinity.js', 'sites/posttick.js',
   'bg/net.js', 'bg/store.js', 'bg/supabase.js', 'bg/remote.js',
   'bg/events.js', 'bg/alerts.js', 'bg/notify.js', 'bg/commands.js', 'bg/importer.js', 'bg/fx.js', 'bg/lastsalescan.js', 'bg/scandays.js', 'bg/names.js', 'bg/stubhub.js',
-  'bg/layouts.js', 'bg/listscan.js'
+  'bg/layouts.js', 'bg/listscan.js', 'bg/pricewatch.js', 'bg/listingsync.js'
 );
 
 const ALARM = { sync: 'sync', events: 'event-list', digest: 'daily-summary' };
@@ -138,9 +140,10 @@ async function syncAlarms() {
   /* viagogo's last sales, asked event by event with no page open: a 30 s tick while it is on */
   const vg = await LastSaleScan.settingsOf(m);
   await ensureAlarm(LastSaleScan.ALARM, signedIn && vg.every > 0 && vg.here ? 0.5 : 0, 0.5);
-  /* scheduled listing scans (bg/listscan.js): a 30 s tick while this PC takes part */
+  /* scheduled listing scans (bg/listscan.js): a 30 s tick while this PC takes
+   * part, or is someone's price watch PC (its rounds share that queue) */
   const ls = await ListScan.settingsOf(m);
-  await ensureAlarm(ListScan.ALARM, signedIn && ls.on ? 0.5 : 0, 0.5);
+  await ensureAlarm(ListScan.ALARM, signedIn && (ls.on || PriceWatch.isPricePc(m)) ? 0.5 : 0, 0.5);
 }
 
 /* THE DOUBLE-SALE ALARM as the badge, the popup and the sidebar show it: a
@@ -272,13 +275,26 @@ async function doTick() {
       await Notify.local('Seat Tracker: back online', `Reconnected after ${mins} min.`, 'sync-online', 0);
     }
     try { await Fx.ensureFresh(); } catch (e) { /* rates not read now: tried again in an hour */ }
-    try { await Remote.heartbeat(device, m.meId); } catch (e) { /* next time */ }
+    /* with what this PC can scan (devices.scan, docs/plans/scan-devices.md P9) */
+    try { await Remote.heartbeat(device, m.meId, await ListScan.stateHere(m).catch(() => null)); } catch (e) { /* next time */ }
     /* this version's changelog, into the team's What's new (once per version) */
     try { await publishChangelog(); } catch (e) { /* next tick */ }
     if (ticks++ % 4 === 0) { try { await Remote.fetchDevices(); } catch (e) { /* next time */ } }
     await showNewAlerts(res.alerts);
     await remindUpdate();
     await Commands.poll();
+    /* price watch (bg/pricewatch.js): the price watch PC's queued price
+     * updates, and on every PC of yours a press that waited too long and the
+     * offline alert */
+    try { await PriceWatch.jobs(); } catch (e) { /* next tick */ }
+    /* Sync listings pressed in the app (bg/listingsync.js): on its PC, the
+     * job starts now (not awaited: the sync does not wait on viagogo); on
+     * every PC of yours, one that waited too long times out */
+    try { await ListingSync.jobs(); } catch (e) { /* next tick */ }
+    /* Get last sale now pressed in the app: this PC asks viagogo for it, if
+     * it is this PC's turn (bg/lastsalescan.js asks). Not awaited: the sync
+     * does not wait on viagogo */
+    LastSaleScan.asks().catch(() => {});
     /* the double-sale alarm, every tick: this PC's pop-up and sound, and the
      * minute's phone push from whichever PC claims it (bg/alerts.js vital) */
     try { await Alerts.vital(); } catch (e) { /* next tick */ }
@@ -289,7 +305,14 @@ async function doTick() {
     /* Features: viagogo events someone's Scan reminder runs on, every 10 minutes (bg/alerts.js staleViagogo) */
     if (ticks % 20 === 13) { try { await Alerts.staleViagogo(); } catch (e) { /* next time */ } }
     if (ticks % 240 === 1) {
-      try { if (await Remote.claimLease('cleanup', 23 * 3600, device.id)) await Remote.cleanup(); } catch (e) { /* not important */ }
+      try {
+        if (await Remote.claimLease('cleanup', 23 * 3600, device.id)) {
+          await Remote.cleanup();
+          /* events made before they had days get one, so the database can
+           * delete their requests once they are over (bg/events.js) */
+          await placeDaylessEvents();
+        }
+      } catch (e) { /* not important */ }
     }
     /* the team's stored viagogo scans: every day more than 168 hours old into its daily record (bg/scandays.js) */
     if (ticks % 240 === 121) {
@@ -412,7 +435,7 @@ async function showNewAlerts(serverMax) {
      * whichever one did the scanning — and so a PC set to custom can show a
      * kind your account has switched off, which is the point of custom */
     if (!SK.settings.showsHere(cfg, r.type).show) continue;
-    await Notify.showDesktop({ id: r.id, title: r.title, message: r.message, click: r.click, eventKey: r.event_key, buttons: (r.data || {}).buttons || [] });
+    await Notify.showDesktop({ id: r.id, title: r.title, message: r.message, click: r.click, eventKey: r.event_key, buttons: (r.data || {}).buttons || [], notifId: (r.data || {}).notifId || '' });
   }
   if (rows.length) await withLocal(() => patch({ lastAlertId: rows[rows.length - 1].id }), ['lastAlertId']);
 }
@@ -733,7 +756,7 @@ async function buildState(msg) {
        * its venue's and its own; none on an event that is over */
       names: ev.startsOn && E.isOver(ev, undefined, Date.now()) ? [] : (ev.names || []).map(n => ({
         id: n.id, venueId: n.venueId, eventKey: n.eventKey, market: n.market, key: n.key, label: n.label,
-        platformId: n.platformId, codes: n.codes, how: n.how, lastSeen: n.lastSeen
+        codes: n.codes, how: n.how, lastSeen: n.lastSeen
       })),
       /* phase 3 (plan 2.8): the hand-made events this ticket-site event looks
        * like, for "Is this #31? Merge / Keep apart", while it is to come */
@@ -749,6 +772,8 @@ async function buildState(msg) {
       /* its scheduled listing scans (docs/plans/listing-scans.md): its own
        * setting (SK.listScan.settingOf) and how often, minutes (0: off) */
       listScan: SK.listScan.settingOf(ev), listScanEvery: SK.listScan.minutesOf(ev, m.team),
+      /* the PC picked to run them, '' none (docs/plans/scan-devices.md) */
+      scanDevice: SK.listScan.deviceOf(ev),
       watched: watched.has(ev.key),
       canSweep: !!(site && site.can.sweep),
       sweptAt: (m.health[ev.key] || {}).sweptAt || 0,
@@ -830,9 +855,13 @@ async function buildState(msg) {
     }
   }
 
+  /* scanWhy: why it can't run listing scans now ('' it can, SK.listScan.PC_WHY);
+   * assigned: the events it is picked for (docs/plans/scan-devices.md P22) */
+  const pickedFor = SK.listScan.assignedCounts(m.events);
   const devices = m.devices.map(d => ({
     id: d.id, name: d.name || 'unnamed PC', owner: ownerName(d.userId), lastSeen: d.lastSeen,
-    online: Date.now() - d.lastSeen < ONLINE_MS, thisPc: d.id === m.device.id, version: d.version || ''
+    online: Date.now() - d.lastSeen < ONLINE_MS, thisPc: d.id === m.device.id, version: d.version || '',
+    scan: d.scan || {}, scanWhy: SK.listScan.canScan(d, 'viagogo').why, assigned: pickedFor[d.id] || 0
   }));
 
   /* this person's viagogo listings, joined with their requests */
@@ -854,9 +883,7 @@ async function buildState(msg) {
     const ev = m.events[r ? r.eventKey : l.eventKey] || null;
     const sectorId = r ? r.sec : l.sectorId;
     /* a price typed on the listing needs no event and no sector behind it */
-    const buy = Number(l.buyPrice) > 0
-      ? SK.profit.buyPriceOf({ listing: l })
-      : (ev && sectorId ? buyOf(m, r, ev, sectorId, l) : null);
+    const buy = listingBuyOf(m, l, me);
     return {
       id: l.id, title: l.title, when: l.when, section: l.section, row: l.row, status: l.status, history: l.history, vgEventId: l.vgEventId,
       /* 'app': a StubHub one typed there; else the PC that read it. Its StubHub event (phase 4) */
@@ -895,6 +922,16 @@ async function buildState(msg) {
       buy, money: moneyOf(m, l, buy)
     };
   });
+  /* the minimum profit (docs/plans/min-profit.md): a listing's counts its own
+   * sales (C2); its request shows the same one; a request alone has no price */
+  for (const l of listings) {
+    const r = l.requestId ? m.requests.find(x => x.id === l.requestId) : null;
+    l.minProfit = minStateOf(m, { l, r, money: l.money, buy: l.buy, sales: sales.filter(s => s.listingId === l.id), ev: m.events[l.eventKey] || null });
+  }
+  for (const r of requests) {
+    const l = r.listing ? listings.find(x => x.id === r.listing) : null;
+    r.minProfit = l ? l.minProfit : minStateOf(m, { r, buy: r.buy, ev: m.events[r.eventKey] || null });
+  }
   const teamPrices = Object.values(m.teamPrices).filter(t => t.userId !== me).map(t => ({
     listingId: t.id, userId: t.userId, owner: ownerName(t.userId), eventKey: t.eventKey, sectorId: t.sectorId,
     section: t.section, row: t.row, price: t.price, currency: t.currency, tickets: t.tickets, status: t.status, seenAt: t.seenAt,
@@ -965,7 +1002,11 @@ async function buildState(msg) {
      * shows both platforms in dollars at each scan's day (docs/plans/stubhub.md phase 3) */
     fxDays: Object.fromEntries(Object.entries(m.fx || {}).filter(([d]) => d >= SK.util.dayStamp(Date.now() - 14 * 864e5))),
     fxOverride: SK.settings.normalize(m.team || {}).fxOverride || {},
-    snoozeUntil: (m.profiles[me] || {}).snoozeUntil || 0
+    snoozeUntil: (m.profiles[me] || {}).snoozeUntil || 0,
+    /* price watch (bg/pricewatch.js): your settings, PC, watched events and jobs */
+    priceWatch: await PriceWatch.status(m).catch(() => null),
+    /* Sync listings from the app (bg/listingsync.js): your setting, its PC, the last run */
+    listingSync: (() => { try { return ListingSync.status(m); } catch (e) { return null; } })()
   });
 }
 
@@ -1144,6 +1185,46 @@ async function vgUnblock() {
 
 /* one listing's profit against a buy price, at today's rate: nothing of it
  * is settled yet (live) */
+/* What a listing of yours cost: typed on it, else its request's or its
+ * sector's price (the listings card's rule; price watch's profit, PW12) */
+function listingBuyOf(m, l, me) {
+  const r = m.requests.find(x => x.userId === me && x.listing === l.id) || null;
+  const ev = m.events[r ? r.eventKey : l.eventKey] || null;
+  const sectorId = r ? r.sec : l.sectorId;
+  return Number(l.buyPrice) > 0 ? SK.profit.buyPriceOf({ listing: l }) : (ev && sectorId ? buyOf(m, r, ev, sectorId, l) : null);
+}
+const listingMoneyOf = (m, l) => moneyOf(m, l, listingBuyOf(m, l, m.meId));
+
+/* One request's or listing's minimum profit (SK.profit.minState): what was
+ * typed on each (yours alone, m.minProfits), the cost the deal already uses,
+ * and for a listing its price, the tickets left, its sales so far and its
+ * share; locked once all of it sold or the event is over.
+ * x = { l, r, buy, money, sales, ev } */
+function minStateOf(m, x) {
+  const P = SK.profit;
+  const mins = m.minProfits || {};
+  const { l, r, buy, money } = x;
+  const at = ratesAt(m, Date.now());
+  const has = (o, k) => (o && Object.prototype.hasOwnProperty.call(o, k) ? o[k] : null);
+  let costL = money && Number.isFinite(money.costL) ? money.costL : null;
+  if (costL === null && buy && Number(buy.amount) > 0) {
+    const rate = P.rateOf(at.rates, buy.currency || P.BASE);
+    if (rate) costL = Number(buy.amount) * rate;
+  }
+  const sold = (x.sales || []).filter(s => Number(s.tickets) > 0 && s.money && Number.isFinite(s.money.payoutL))
+    .map(s => ({ tickets: Number(s.tickets), payoutL: s.money.payoutL }));
+  return P.minState({
+    listing: l ? has(mins.listing, String(l.id)) : null,
+    request: r ? has(mins.request, String(r.id)) : null,
+    costL,
+    price: l ? l.price : null, currency: l ? l.currency : '', market: l ? l.market : 'viagogo',
+    left: l ? l.tickets : (r ? r.qty : 0), sold,
+    ratio: money && money.ratio, sellRate: l ? P.rateOf(at.rates, l.currency) : null,
+    status: l ? l.status : '',
+    over: SK.stages.eventOver(x.ev, l ? l.when : '', Date.now())
+  });
+}
+
 function moneyOf(m, listing, buy) {
   const at = ratesAt(m, Date.now());
   return Object.assign(SK.profit.profitOf(listing, buy, at.rates), {
@@ -1552,6 +1633,8 @@ const HANDLERS = {
   savePurchases: msg => me().then(m => savePurchases(msg.items, m.meId)),
   saveBuyAccount: msg => me().then(m => saveBuyAccount(msg.account, m.meId)),
   setListingBuy: msg => me().then(m => setListingBuy(msg.id, msg.price, msg.currency, m.meId)),
+  /* your minimum profit on a request or listing (docs/plans/min-profit.md); null clears it */
+  setMinProfit: msg => me().then(m => setMinProfit(msg.kind, msg.id, msg.lek, m.meId)),
   resetListings: () => me().then(m => resetListings(m.meId)),
   sweepNow: msg => me().then(() => sweepSectors(msg.eventKey, { force: true })),
   previewScan: msg => me().then(() => previewScan(msg.url)),
@@ -1581,7 +1664,12 @@ const HANDLERS = {
      * the drawer's pick. save_vg_scan does the same on the database's side. */
     const ev = SK.viagogo.eventOfVg(m.events, msg.scan && msg.scan.eventId, market) || (msg.eventKey ? m.events[msg.eventKey] : null);
     const resets = !!msg.auto || await coversEventScope(m, ev, msg.scan || {}, market).catch(() => false);
-    const row = SK.market.scanToRow(Object.assign({}, msg.scan, { resets }), { eventKey: ev ? ev.key : null, by: m.device.name || m.device.id });
+    /* viagogo's discount on this event (r = shown ÷ real of this PC's own
+     * listings in the scan), kept with the summary for the lot review
+     * (docs/plans/lot-review.md T3). One number, no listing of anyone's. */
+    const r = SK.market.shownRatio(msg.scan, m.listings);
+    const scan = r && msg.scan && msg.scan.summary ? Object.assign({}, msg.scan, { summary: Object.assign({}, msg.scan.summary, { r }) }) : msg.scan;
+    const row = SK.market.scanToRow(Object.assign({}, scan, { resets }), { eventKey: ev ? ev.key : null, by: m.device.name || m.device.id });
     return Remote.saveVgScan(row, null, !!msg.auto).then(async res => {
       if (res && res.answer && res.answer.stored) {
         /* the schedule knows at once (bg/listscan.js): the timer, the page enrolled (D23, D35) */
@@ -1620,12 +1708,22 @@ const HANDLERS = {
   listScanJob: (msg, sender) => ListScan.job(msg, sender),
   listScanDone: (msg, sender) => ListScan.done(msg, sender),
   listScanStatus: msg => model().then(m => ListScan.status(m, msg.eventKey || null)),
+  /* price watch (docs/plans/price-watch.md): the switch per event (the 9th
+   * Features box) and its interval; Update price; where it stands */
+  setPriceWatch: msg => me().then(async m => { const r = await PriceWatch.setWatch(m, msg.eventKey, !!msg.on, msg.every); await syncAlarms(); return r; }),
+  requestPriceUpdate: msg => me().then(() => PriceWatch.press(msg.comparisonId, 'desktop')),
+  pricePcStatus: msg => model().then(m => PriceWatch.status(m)),
   /* an event's scheduled scans: { key, change: { scope, codes, every } } */
   async setEventListScan(msg) {
     await me();
     const v = await setEventListScan(msg.key, msg.change || {});
     await syncAlarms();
     return v;
+  },
+  /* the PC that runs an event's scheduled scans: { key, deviceId } ('' none) */
+  async setEventScanDevice(msg) {
+    await me();
+    return setEventScanDevice(msg.key, msg.deviceId || '');
   },
   /* the marketplaces' layouts (bg/layouts.js): a page read its layout
    * { market, eventId, layout, eventKey }; the layout an event uses

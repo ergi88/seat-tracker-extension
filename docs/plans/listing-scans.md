@@ -422,7 +422,8 @@ Technical choices (made while planning; the owner can change them on review):
   If neither is there, the key is `h:` + a hash of the sorted section IDs, which still identifies
   a layout exactly.
 - **T4. `section_names.platform_id` is frozen.** Nothing new is written to it and nothing reads it.
-  The column stays until a later release so 7.16.0 PCs keep working.
+  The column stays until a later release so 7.16.0 PCs keep working. *Removed 2026-12-22:* the
+  column and `map_section_name`'s `p_platform` are gone.
 - **T5. The mapping chain** runs: platform section ID → (layout) → section name → (`section_names`,
   per venue) → sector code. Names are the same across layouts ("Section 104" in both Sphere
   layouts), so one venue's name mapping serves all its layouts.

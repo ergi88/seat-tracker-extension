@@ -8,9 +8,11 @@
  *                 once (from one of your buying accounts, or typed). It writes
  *                 straight into eBileta's own fields; nothing is submitted.
  *   Purchase      the order as purchases of the buy tracker: one per sector,
- *                 with the account, the tickets, what one cost (price + fee),
- *                 the order code and the request it fills; and each ticket
- *                 (sector, row, seat, price), waiting for its PDF in the app.
+ *                 with the account, the tickets, the face value, what the
+ *                 order came to (its fees are what was paid over the face
+ *                 values) and what the bank took in lek, all editable, the
+ *                 order code and the request it fills; and each ticket
+ *                 (sector, row, seat, face value), waiting for its PDF in the app.
  *   New account   a buying account saved from here, without the app: its
  *                 email, names and birth date (taken from the "All tickets"
  *                 row when typed there first).
@@ -49,6 +51,7 @@
       const text = textOf(tr.querySelector('td.descrizione'));
       const unit = tr.querySelector('td.importo');
       const paid = unit ? P.parseMoney(textOf(unit)) : null;
+      const cost = faceAndFee(text);
       const q = c => tr.querySelector('input.' + c);
       out.tickets.push({
         id: String(item.id || ''), eveId: String(item.eveId || ''), start: String(item.dataInizio || ''), text,
@@ -56,10 +59,24 @@
         row: ((/(?:Rreshti|Row|Fila)\s+(\S+)/i.exec(text) || [])[1] || ''),
         seat: ((/(?:Vendi|Seat|Posto)\s+(\S+)/i.exec(text) || [])[1] || ''),
         price: paid ? paid.amount : null, currency: (paid && paid.currency) || (SITE === 'ebileta-ks' ? 'EUR' : 'ALL'),
+        /* the face value and the fee, apart (null: not read) */
+        face: cost ? cost.face : null, fee: cost ? cost.fee : null,
         inputs: { last: q('tCognome'), first: q('tNome'), birth: q('tDataNascita'), email: q('tMail') }
       });
     }
     return out;
+  }
+
+  /* "… Normal10 (Price Lekë1 000,00 + Booking fee Lekë48,00)": the face
+   * value (the first amount in the brackets) and the fees (the rest, added
+   * up). -> { face, fee } or null */
+  function faceAndFee(text) {
+    const m = /\(([^()]*\d[^()]*)\)\s*$/.exec(String(text || ''));
+    if (!m) return null;
+    const parts = m[1].split(/\s\+\s/).map(x => P.parseMoney(x));
+    if (parts.length < 2 || parts.some(x => !x)) return null;
+    const fee = parts.slice(1).reduce((n, x) => n + x.amount, 0);
+    return parts[0].amount > 0 ? { face: parts[0].amount, fee: Math.round(fee * 100) / 100 } : null;
   }
 
   /* the tracked event this order is for: its own id, else its name and day in the ticket's text */
@@ -108,6 +125,7 @@
   let fillFrom = '';                          // account picked for "All tickets"
   let buyer = null;                           // account picked for the purchase (null = suggested)
   const pickedRequest = {};                   // group key -> request id ('' = none)
+  const typedMoney = {};                      // group key -> { face, paid, spent }: what was typed ('' = as read)
   let newAcc = null;                          // the new-account form while it is open
   let notice = null;
 
@@ -167,9 +185,12 @@
       if (!groups.has(key)) groups.set(key, { key, sector: sec, label: sec ? sec.code : (t.place || 'this order'), tickets: [] });
       groups.get(key).tickets.push(t);
     }
+    /* as read: one face value for the lot (the dearest), what the order came to, all its tickets */
     for (const g of groups.values()) {
-      const prices = g.tickets.map(t => t.price).filter(n => n > 0);
-      g.price = prices.length ? Math.max(...prices) : null;
+      const faces = g.tickets.map(t => t.face).filter(n => n > 0);
+      g.face = faces.length ? Math.max(...faces) : null;
+      const paid = g.tickets.map(t => t.price).filter(n => n > 0);
+      g.paid = paid.length === g.tickets.length ? Math.round(paid.reduce((a, b) => a + b, 0) * 100) / 100 : null;
       g.currency = g.tickets[0].currency;
     }
     return [...groups.values()];
@@ -390,8 +411,10 @@
     const mine = ((state && state.requests) || []).filter(r => r.eventKey === ev.key && !r.done);
     for (const g of groups) {
       const row = ui.el('div', 'ck-group');
+      const mm = moneyOf(g);
       row.append(ui.el('b', null, `${g.label} · ${U.plural(g.tickets.length, 'ticket')}`));
-      row.append(ui.el('span', 'm', g.price ? `${P.formatMoney(g.price, g.currency)} each, fee included` : 'price not read'));
+      row.append(ui.el('span', 'm', mm.paid ? `${P.formatMoney(mm.paid, g.currency)} paid` : 'price not read'));
+      row.append(moneyBoxes(g, mm));
       const rs = ui.el('select', 'ck-select');
       rs.append(new Option('no request', ''));
       const here = g.sector ? mine.filter(r => String(r.sec) === String(g.sector.id)) : [];
@@ -407,13 +430,18 @@
     const go = ui.button(`Add ${U.plural(total, 'ticket')} to ${chosen ? chosen.email : 'the account'}`, 'primary', async () => {
       go.disabled = true;
       try {
-        const items = groups.map(g => ({
-          accountId: chosen.id, eventKey: ev.key, sectorId: g.sector ? g.sector.id : null, requestId: pickedRequest[g.key] || null,
-          qty: g.tickets.length, price: g.price, currency: g.currency, orderRef: page.code,
-          notes: page.tickets.filter(t => g.tickets.includes(t)).map(t => [t.row && 'R' + t.row, t.seat && 'S' + t.seat].filter(Boolean).join(' ')).join(', '),
-          /* each ticket, so the lot has its tickets before the PDF comes */
-          tickets: g.tickets.map(t => ({ place: t.place, row: t.row, seat: t.seat, price: t.price, currency: t.currency }))
-        }));
+        const bad = groups.map(moneyOf).find(x => x.problem);
+        if (bad) throw new Error(bad.problem);
+        const items = groups.map(g => {
+          const mm = moneyOf(g);
+          return {
+            accountId: chosen.id, eventKey: ev.key, sectorId: g.sector ? g.sector.id : null, requestId: pickedRequest[g.key] || null,
+            qty: g.tickets.length, price: mm.price, paid: mm.paid, spentAll: mm.spent, currency: g.currency, orderRef: page.code,
+            notes: page.tickets.filter(t => g.tickets.includes(t)).map(t => [t.row && 'R' + t.row, t.seat && 'S' + t.seat].filter(Boolean).join(' ')).join(', '),
+            /* each ticket, so the lot has its tickets before the PDF comes: at the lot's face value */
+            tickets: g.tickets.map(t => ({ place: t.place, row: t.row, seat: t.seat, price: mm.price, currency: t.currency }))
+          };
+        });
         const out = await ui.send('savePurchases', { items });
         say(out && out.ticketsError
           ? `Added ${U.plural(total, 'ticket')} on ${chosen.email}, counted: their seats were not saved (${out.ticketsError}). Make the tickets in the app.`
@@ -427,6 +455,55 @@
       ? 'This order is not paid yet. Add it now or after paying; if you do not pay, delete it in the app.'
       : 'Shows in the app under the event\'s Buys.'));
     return box;
+  }
+
+  /* a sector's money: what was typed, else what the page said.
+   * -> SK.profit.lotMoney's { price, fees, paid, problem } + spent (lek typed, or null: auto) */
+  function moneyOf(g) {
+    const t = typedMoney[g.key] || {};
+    const face = t.face !== undefined && t.face !== '' ? t.face : g.face;
+    const paid = t.paid !== undefined && t.paid !== '' ? t.paid : g.paid;
+    const out = P.lotMoney(face, paid, g.tickets.length, g.currency);
+    out.spent = Number(t.spent) > 0 ? Math.round(Number(t.spent) * 100) / 100 : null;
+    return out;
+  }
+
+  /* the boxes of a sector's money: face value a ticket, paid (the order),
+   * Spent (L): what the bank took (empty: the total paid at today's rate);
+   * the fees and what a ticket cost are worked out under them */
+  function moneyBoxes(g, mm) {
+    const wrap = ui.el('div', 'ck-money');
+    const t = typedMoney[g.key] = typedMoney[g.key] || {};
+    const cur = g.currency;
+    const box = (k, label, shown, title) => {
+      const l = ui.el('label');
+      const i = ui.el('input', 'ck-in');
+      ui.decimalInput(i);
+      i.value = t[k] || '';
+      i.placeholder = shown === null || shown === undefined ? '—' : String(shown);
+      i.title = title;
+      i.addEventListener('input', () => { t[k] = i.value; sayMoney(); });
+      l.append(ui.el('span', null, label), i);
+      wrap.append(l);
+    };
+    box('face', `Face value (${cur})`, g.face, 'The price printed on one ticket, before fees: one for the whole lot');
+    box('paid', `Paid (${cur})`, g.paid, 'What the order came to for these tickets, fees in');
+    /* empty: the total at today's rate, as the worker fills it (bought today) */
+    const rate = P.rateOf(((state && state.fx) || {}).rates, cur);
+    const total = mm.price ? P.paidOf({ price: mm.price, fees: mm.fees, qty: g.tickets.length }) : null;
+    const autoL = total !== null && rate ? Math.round(total * rate * 100) / 100 : null;
+    box('spent', 'Spent (L)', autoL, 'What the bank took, in lek: empty, the total paid at today\'s rate');
+    const line = ui.el('p', 'note ck-fees');
+    wrap.append(line);
+    const sayMoney = () => {
+      const x = moneyOf(g);
+      line.classList.toggle('bad', !!x.problem);
+      line.textContent = x.problem || (x.price
+        ? `Fees ${P.formatMoney(x.fees, cur)} · cost a ticket ${P.formatMoney(P.eachOf({ price: x.price, fees: x.fees, qty: g.tickets.length }), cur)}`
+        : 'Type the face value, or what the order came to.');
+    };
+    sayMoney();
+    return wrap;
   }
 
   function say(text, bad) {

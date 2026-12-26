@@ -10,6 +10,13 @@
  *   local(…)                   a notice about this PC only (e.g. a site login)
  *
  * ntfy messages are JSON, so non-ASCII names survive; long ones are split.
+ *
+ * Price watch (docs/plans/price-watch.md T12) adds to send(): its own
+ * buttons (buttonsOverride: Update to $119 -> request_price_update; the
+ * phone's actionsOverride posts "price cmp=<id>"), one notification per
+ * listing (notifId: "pw:<listing id>", replaced in place by its refresh;
+ * sequenceId: ntfy's in-place update on phones that have it), and its
+ * kinds' `through` (mute and quiet hours don't hold them).
  * ------------------------------------------------------------------ */
 'use strict';
 
@@ -33,6 +40,7 @@ const Notify = (() => {
   /* Chrome allows 2 buttons. A reminder keeps Stop and the listing (clicking
    * the notification itself still opens the map). */
   function desktopButtons(cfg, msg) {
+    if (msg.buttonsOverride) return cfg.buttons ? msg.buttonsOverride.slice(0, 2) : msg.buttonsOverride.filter(b => b && b.url).slice(0, 1);
     if (!cfg.buttons || !msg.eventKey) return [];
     const listing = singleListing(msg);
     const stop = stopTarget(msg);
@@ -47,6 +55,7 @@ const Notify = (() => {
   /* ntfy allows 3 buttons: the listing takes the map's place (tapping still opens the map) */
   function phoneActions(cfg, m, msg) {
     if (!cfg.buttons) return undefined;
+    if (msg.actionsOverride) return msg.actionsOverride.length ? msg.actionsOverride.slice(0, 3) : undefined;
     const out = [];
     const listing = singleListing(msg);
     if (listing) out.push({ action: 'view', label: 'Viagogo listing', url: listing, clear: true });
@@ -73,7 +82,9 @@ const Notify = (() => {
     if (!userId || !m.profiles[userId]) return { skipped: 'no such user' };
     const cfg = m.settingsFor(userId);
     const route = cfg.notify[type] || { desktop: false, phone: false };
-    if (m.profiles[userId].snoozeUntil > Date.now() && !msg.always) return { skipped: 'snoozed' };
+    /* a kind that comes through mute and quiet hours (price watch, T12) */
+    const always = !!msg.always || !!(def && def.through);
+    if (m.profiles[userId].snoozeUntil > Date.now() && !always) return { skipped: 'snoozed' };
     const title = msg.title || def.title;
     const message = String(msg.message || '');
 
@@ -86,23 +97,24 @@ const Notify = (() => {
         row = await Remote.insertAlert({
           user_id: userId, event_key: msg.eventKey || null,
           request_id: msg.requests && msg.requests.length === 1 ? msg.requests[0].id : null,
-          type, title, message, click: msg.click || null, data: { buttons }, created_by: m.device.id
+          type, title, message, click: msg.click || null,
+          data: Object.assign({}, msg.data || {}, { buttons }, msg.notifId ? { notifId: msg.notifId } : {}), created_by: m.device.id
         });
       } catch (e) { /* the phone push below still goes out */ }
       const here = SK.settings.showsHere(cfg, type);
       if (userId === m.meId && here.show) {
-        await showDesktop({ id: row ? row.id : null, title, message, click: msg.click, eventKey: msg.eventKey, buttons });
+        await showDesktop({ id: row ? row.id : null, title, message, click: msg.click, eventKey: msg.eventKey, buttons, notifId: msg.notifId });
       }
     }
 
-    const quiet = cfg.quiet.enabled && !msg.always && U.inDailyWindow(new Date(), cfg.quiet.from, cfg.quiet.to) &&
+    const quiet = cfg.quiet.enabled && !always && U.inDailyWindow(new Date(), cfg.quiet.from, cfg.quiet.to) &&
       !(type === 'available' && cfg.quiet.allowAvailable);
     let push = null;
     if (!route.phone) push = { ok: false, reason: 'switched off for this kind' };
     else if (!cfg.phoneTopic) push = { ok: false, reason: 'no ntfy topic set' };
     else if (quiet) push = { ok: false, reason: 'quiet hours' };
     /* an alert may be more urgent than its kind (msg.priority: a sold ticket with no PDF days before its event) */
-    else push = await publish(cfg, { title, message, priority: msg.priority || def.priority, tags: def.tags, click: msg.click, actions: phoneActions(cfg, m, msg) });
+    else push = await publish(cfg, { title, message, priority: msg.priority || def.priority, tags: def.tags, click: msg.click, actions: phoneActions(cfg, m, msg), sequenceId: msg.sequenceId });
     await notePush(type, userId, push, m);
     return { ok: true, quiet, push };
   }
@@ -126,14 +138,15 @@ const Notify = (() => {
     }
   }
 
-  /* shows a desktop notification once per alert id on this PC */
+  /* shows a desktop notification once per alert id on this PC; one with a
+   * notifId ("pw:<listing id>") takes the place of the one shown before */
   async function showDesktop(a) {
     if (a.id) {
       const k = 'shown:' + a.id;
       if ((await chrome.storage.session.get(k))[k]) return;
       await chrome.storage.session.set({ [k]: 1 });
     }
-    const id = 'sk-' + (a.id ? 'a' + a.id : Date.now() + '-' + Math.random().toString(36).slice(2, 6));
+    const id = 'sk-' + (a.notifId ? String(a.notifId) : a.id ? 'a' + a.id : Date.now() + '-' + Math.random().toString(36).slice(2, 6));
     const opts = {
       type: 'basic',
       iconUrl: chrome.runtime.getURL('icons/128.png'),
@@ -278,6 +291,8 @@ const Notify = (() => {
       if (msg.tags && msg.tags.length) body.tags = msg.tags;
       if (link(msg.click)) body.click = msg.click;
       if (actions.length && i === bodies.length - 1) body.actions = actions;
+      /* ntfy's update in place (price watch, PW26): the same id replaces the push on phones that have it */
+      if (msg.sequenceId && bodies.length === 1) body.sequence_id = String(msg.sequenceId);
       try {
         const res = await fetch(cfg.ntfyServer + '/', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
         if (!res.ok) {
@@ -352,6 +367,8 @@ const Notify = (() => {
     if (!info) return;
     const b = (info.buttons || [])[index];
     if (b && b.url) chrome.tabs.create({ url: b.url });
+    /* Update price (price watch, T9): the database queues it for the price watch PC */
+    else if (b && b.priceCmp) PriceWatch.press(b.priceCmp, 'desktop').catch(() => {});
     else if (b && b.stop) stopReminders(b.stop).catch(() => {});
     else if (b && b.scan && info.eventKey) scanEvent(info.eventKey, 'tracked', { reuse: true }).catch(() => {});
   });

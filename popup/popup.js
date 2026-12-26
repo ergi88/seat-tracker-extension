@@ -616,6 +616,8 @@
     sub.append(auto);
     const lsl = lsLine(ev);
     if (lsl) sub.append(' · ', lsl);
+    const pwl = pwLine(ev);
+    if (pwl) sub.append(' · ', pwl);
     main.append(sub);
     const fl = ui.featuresLine(ev);
     if (fl) main.append(fl);
@@ -692,6 +694,7 @@
         autoSel,
         sweepSel,
         ...lsMenu(ev),
+        ...pwMenu(ev),
         sweepBtn,
         ui.button('Open event page ↗', 'mini', () => ctx.openUrl(ev.url)),
         ui.button('Edit event info', 'mini', () => startEdit(ev), 'Type, venue, day and time, status, links, notes (the site\'s title stays)'),
@@ -738,7 +741,13 @@
     if (when.childNodes.length) main.append(when);
     main.append(ui.linkChips(ctx, ev));
     const lsl = lsLine(ev);
-    if (lsl) { const sub = ui.el('div', 'event-sub'); sub.append(lsl); main.append(sub); }
+    const pwl = pwLine(ev);
+    if (lsl || pwl) {
+      const sub = ui.el('div', 'event-sub');
+      if (lsl) sub.append(lsl);
+      if (pwl) sub.append(...(lsl ? [' · ', pwl] : [pwl]));
+      main.append(sub);
+    }
     const fl = ui.featuresLine(ev);
     if (fl) main.append(fl);
     const more = ui.button('⋯', 'ghost icon', () => { menuFor = menuFor === ev.key ? null : ev.key; render(); }, 'More');
@@ -746,7 +755,7 @@
     sec.append(head);
     if (menuFor === ev.key) {
       const m = ui.el('div', 'event-menu');
-      m.append(featuresButton(ev), ...lsMenu(ev));
+      m.append(featuresButton(ev), ...lsMenu(ev), ...pwMenu(ev));
       m.append(ui.button('Edit event', 'mini', () => startEdit(ev)));
       m.append(ui.button('Add ticket-site link', 'mini', () => { siteLinkFor = ev.key; merging = null; menuFor = null; render(); },
         'Its eBileta, Posttick or eFinity page: then it can have requests and seat scans'));
@@ -809,6 +818,7 @@
         /* the popup's own flows: a ticket site (phase 3), and Edit event for a viagogo link */
         onFix: (kind, e) => {
           featuresFor = null;
+          if (kind === 'pricePc') return openPriceWatchSettings();
           if (kind === 'addSite') { siteLinkFor = e.key; merging = null; render(); } else startEdit(e);
         }
       }));
@@ -1078,17 +1088,20 @@
   const lsPages = ev => SK.events.vgIdsOf(ev).length + SK.events.shIdsOf(ev).length;
 
   /* "listings every hour · sectors with listings", "listings: scan once by
-   * hand to start" (D35), "listings off" */
+   * hand to start" (D35), "listings off"; with a picked PC (docs/plans/
+   * scan-devices.md P22) "… · on Home laptop", or, while it can't scan,
+   * "… · Home laptop offline since 14:02 · team PCs scanning" */
   function lsLine(ev) {
     if (!lsPages(ev)) return null;
     const x = lsStatus && lsStatus.events && lsStatus.events[ev.key];
     const setting = ev.listScan || { scope: 'all', codes: [], every: null };
     const every = x ? x.every : ev.listScanEvery;
     const own = setting.every !== null;
-    const text = !every ? 'listings off'
+    const pc = every && x && x.pc && x.pc.text ? x.pc : null;
+    const text = (!every ? 'listings off'
       : x && x.state === 'first' ? 'listings: scan once by hand to start'
-      : `listings ${LS().everyText(every)} · ${lsScopeText(setting).toLowerCase()}`;
-    const span = ui.el('span', 'auto ls' + (own || setting.scope !== 'all' ? ' own' : ''), text);
+      : `listings ${LS().everyText(every)} · ${lsScopeText(setting).toLowerCase()}`) + (pc ? ` · ${pc.text}` : '');
+    const span = ui.el('span', 'auto ls' + (own || setting.scope !== 'all' || pc ? ' own' : '') + (pc && pc.mode === 'takeover' ? ' warn' : ''), text);
     span.title = x && x.state === 'first'
       ? 'Its scheduled listing scans start once someone scans its viagogo or StubHub page by hand (the drawer\'s Scan) — click to change how often and what'
       : `Scheduled listing scans of its viagogo and StubHub pages (shared with the team)${x && x.nextAt ? ` · next ${U.until(x.nextAt)}` : x && x.state === 'due' ? ' · due now' : ''} — click to change`;
@@ -1135,7 +1148,158 @@
     });
     const out = [every, scope];
     if (setting.scope === 'picked') out.push(ui.button('Sectors…', 'mini', () => lsOpenPick(ev), 'Change the picked sectors'));
+    out.push(ui.scanPcSelect({ pcs: lsPcs(ev.scanDevice), value: ev.scanDevice || '', onChange: id => lsSetPc(ev, id) }));
     return out;
+  }
+
+  /* ---------------- Price watch (docs/plans/price-watch.md §3) -------
+   * Yours only: the worker's status (bg/pricewatch.js status) comes with
+   * the state as st.priceWatch. */
+  const PWC = () => SK.pricewatch;
+  const pwOf = ev => ((ctx.state.priceWatch && ctx.state.priceWatch.events) || {})[ev.key] || null;
+  const pwOwnEvery = ev => {
+    const n = ((ev.features && ev.features.numbers) || {}).priceWatchMin;
+    return n ? Number(n) : null;
+  };
+  const pwTicked = ev => !!(ev.features && ev.features.mine && ev.features.mine.priceWatch && ev.features.mine.priceWatch.ticked);
+
+  /* "Price watch · 3 listings in E106, N105 · on Home laptop · next 14:15",
+   * or "Updating listing 14000000001 to $119…" while its job runs */
+  function pwLine(ev) {
+    const x = pwOf(ev);
+    if (!x) return null;
+    const job = ((ctx.state.priceWatch && ctx.state.priceWatch.jobs) || [])
+      .find(j => j.event_key === ev.key && (j.status === 'running' || j.status === 'queued'));
+    const text = job
+      ? `${job.status === 'running' ? 'Updating' : 'Update asked:'} listing ${job.listing_id} to ${PWC().cash(Number(job.to_price), job.currency)}…`
+      : x.line;
+    const span = ui.el('span', 'auto pw' + (x.own ? ' own' : '') + (x.state === 'waiting' ? ' warn' : ''), text);
+    span.title = `${x.text ? x.text[0].toUpperCase() + x.text.slice(1) + ' · ' : ''}Price watch (yours): your viagogo listings here against the cheapest competitors in their section — click to change`;
+    span.addEventListener('click', () => { menuFor = ev.key; render(); });
+    return span;
+  }
+
+  /* the ⋯ menu's Price watch select: viagogo events only */
+  function pwMenu(ev) {
+    if (!SK.events.vgIdsOf(ev).length) return [];
+    const yours = PWC().settingsOf(ctx.state.settings).everyMin;
+    return [ui.priceWatchSelect({ on: pwTicked(ev), every: pwOwnEvery(ev), yours, onChange: c => pwSet(ev, c) })];
+  }
+
+  async function pwSet(ev, c) {
+    try {
+      await ui.send('setPriceWatch', { eventKey: ev.key, on: c.on, every: c.every });
+      const pw = ctx.state.priceWatch || {};
+      ctx.notice(!c.on ? 'Price watch off for this event.'
+        : !pw.device ? 'Price watch on. Pick your price watch PC in Settings → Price watch to start it.'
+          : `Price watch on: ${pw.device.name} compares your listings here every ${c.every || PWC().settingsOf(ctx.state.settings).everyMin} min.`);
+    } catch (e) {
+      ctx.notice(e.message, true);
+    }
+    await refresh(true);
+  }
+
+  /* Features' "Settings → Price watch": the settings, open at that group */
+  function openPriceWatchSettings() {
+    const box = $('settingsBox');
+    if (box) box.open = true;
+    render();
+    const g = document.querySelector('[data-group="pricewatch"]');
+    if (g) g.scrollIntoView({ block: 'start' });
+  }
+
+  /* Settings → Price watch (yours): the PC (only your own), every, gap, max drop */
+  function priceWatchGroup(st, s) {
+    const pw = PWC().settingsOf(s);
+    const status = st.priceWatch || {};
+    const g = group('Price watch', 'pricewatch', 'Yours only. Turn it on per event (⋯ on the event, the drawer, or the app).');
+    g.dataset.group = 'pricewatch';
+    const pcSel = ui.el('select');
+    const add = (value, label) => { const o = ui.el('option', null, label); o.value = value; o.selected = value === pw.device; pcSel.append(o); };
+    add('', 'none (price watch stops)');
+    const pcs = status.pcs || [];
+    for (const pc of pcs) add(pc.id, pc.label);
+    if (pw.device && !pcs.some(pc => pc.id === pw.device)) add(pw.device, 'a PC no longer on the list');
+    pcSel.title = 'The PC that watches your events and changes a price when you press Update: one of your own, signed in to viagogo, left on';
+    pcSel.addEventListener('change', () => save({ priceWatch: { device: pcSel.value } }));
+    const every = ui.el('select');
+    for (const m of PWC().EVERY_CHOICES) {
+      const o = ui.el('option', null, `every ${m} min`);
+      o.value = String(m);
+      o.selected = m === pw.everyMin;
+      every.append(o);
+    }
+    every.title = 'How often each watched event is compared, unless the event has its own';
+    every.addEventListener('change', () => save({ priceWatch: { everyMin: Number(every.value) } }));
+    const gap = ui.decimalInput(ui.numberInput(pw.gap, 0, v => { const n = Number(v); if (v !== '' && n > 0) save({ priceWatch: { gap: Math.min(50, n) } }); }));
+    gap.title = 'How far below the competitor\'s shown price the suggested price should show (in the listing\'s currency)';
+    const drop = ui.el('input');
+    drop.type = 'number';
+    drop.min = '1';
+    drop.max = '25';
+    drop.step = '1';
+    drop.value = String(Math.round(pw.maxDrop * 100));
+    drop.title = 'The most one Update price may lower a listing (1–25%). A bigger drop gets no Update button: change it by hand';
+    drop.addEventListener('change', () => {
+      const n = Math.round(Number(drop.value));
+      if (drop.value !== '' && Number.isFinite(n)) save({ priceWatch: { maxDrop: Math.min(25, Math.max(1, n)) / 100 } });
+    });
+    const grid = ui.el('div', 'form');
+    grid.append(ui.labelled('Price watch PC', pcSel), ui.labelled('Every', every), ui.labelled('Gap', gap), ui.labelled('Max drop per update %', drop));
+    g.append(grid);
+    const d = status.device;
+    g.append(ui.el('p', 'note', !pw.device
+      ? 'No price watch PC: nothing is watched. Pick one of your PCs that stays on and signed in to viagogo.'
+      : `${d ? d.name : 'That PC'} ${status.here ? 'is this PC' : d && d.online ? 'is online' : `is offline${d && d.since ? ` since ${U.fmtClock(d.since)}` : ''}`}. `
+        + 'Each round it reads your listings on My listings, then the event\'s page filtered on their sections, in a background tab (one scan at a time, like listing scans). '
+        + 'When a competitor shows cheaper in your section you get Competitor ahead, with Update to $… : that changes only that listing\'s price, after checking it is still the one the alert was about.'));
+    return g;
+  }
+
+  /* Settings → Sync listings (yours): the PC the app's Sync listings button
+   * asks to read your viagogo listings (core/listingsync.js); none = your
+   * Price watch PC */
+  function listingSyncGroup(st) {
+    const ls = st.listingSync || {};
+    const device = (ls.settings && ls.settings.device) || '';
+    const g = group('Sync listings (from the app)', null, 'Yours only. The app\'s Sync listings button asks this PC to read all your viagogo listings now.');
+    g.dataset.group = 'listingsync';
+    const sel = ui.el('select');
+    const add = (value, label) => { const o = ui.el('option', null, label); o.value = value; o.selected = value === device; sel.append(o); };
+    add('', 'your Price watch PC');
+    const pcs = (st.priceWatch && st.priceWatch.pcs) || [];
+    for (const pc of pcs) add(pc.id, pc.label);
+    if (device && !pcs.some(pc => pc.id === device)) add(device, 'a PC no longer on the list');
+    sel.title = 'One of your own PCs that stays on and is signed in to viagogo';
+    sel.addEventListener('change', () => save({ listingSync: { device: sel.value } }));
+    const grid = ui.el('div', 'form');
+    grid.append(ui.labelled('Listings sync PC', sel));
+    g.append(grid);
+    const pc = ls.pc;
+    const where = !pc ? 'No PC is set, here or for Price watch: the button cannot sync.'
+      : `It goes to ${pc.name}${ls.here ? ' (this PC)' : ''}${pc.from === 'priceWatch' ? ', your Price watch PC' : ''}, `
+        + `${ls.here || pc.online ? 'online now' : `offline${pc.since ? ` since ${U.fmtClock(pc.since)}` : ''}: a press fails at once`}.`;
+    g.append(ui.el('p', 'note', `${where} You get a push when it starts and when it ends (through mute and quiet hours), and the end in Inbox.${ls.last ? ` Last: ${ls.last}.` : ''}`));
+    return g;
+  }
+
+  /* the PCs that can be picked to scan an event (P5), with what they can do now (P6) */
+  function lsPcs(value) {
+    return LS().pickable(ctx.state.devices || [], Date.now(), value || '')
+      .map(d => ({ id: d.id, label: LS().pickLabel(d, d.owner), thisPc: !!d.thisPc }));
+  }
+
+  async function lsSetPc(ev, id) {
+    try {
+      const r = await ui.send('setEventScanDevice', { key: ev.key, deviceId: id });
+      const d = r.device ? (ctx.state.devices || []).find(x => x.id === r.device) : null;
+      ctx.notice(!r.device
+        ? "Scheduled listing scans of this event are back with the team's PCs."
+        : `Scheduled listing scans of this event now run on ${d ? d.name : 'that PC'}${d && d.scanWhy ? `. It ${LS().PC_WHY[d.scanWhy]}, so the team's PCs scan it until that changes` : ''}.`);
+    } catch (e) {
+      ctx.notice(e.message, true);
+    }
+    await refresh(true);
   }
 
   /* Pick sectors…: the box under the event, its own picks or else the ones the team lists in */
@@ -1219,7 +1383,7 @@
     } else if (!x.here.viagogo && !x.here.stubhub) {
       line('Scans:', `${team ? `each event ${LS().everyText(team)} unless it has its own` : 'only events with their own interval'} · this PC does not take part (Settings → On-site panels). Another PC of the team may.`);
     } else {
-      line('Scans:', `${team ? `each event ${LS().everyText(team)} unless it has its own` : 'only events with their own interval'}, one at a time per site, in a background tab of the last window. Only pages someone scanned once by hand.`);
+      line('Scans:', `${team ? `each event ${LS().everyText(team)} unless it has its own` : 'only events with their own interval'}, one at a time per site, in a background tab of the last window (a minimized window when none is open). Only pages someone scanned once by hand. An event with a picked PC is scanned by that PC while it can.`);
     }
     for (const mk of markets) {
       const s = x.sites[mk];
@@ -1230,6 +1394,22 @@
         : 'this PC scans them';
       const due = s.here && !s.holder ? ` · ${U.plural(s.due, 'page')} due${s.behindMs > 60000 ? `, the oldest ${U.since(Date.now() - s.behindMs)} late` : ''}${s.next ? ` · next: ${s.next.title || s.next.id}` : ''}` : '';
       line(`${MKT[mk]}:`, who + due, s.blockedUntil ? 'warn' : '');
+    }
+    /* the picked PCs (docs/plans/scan-devices.md P22): how many events each
+     * runs, and the events the team's PCs scan for one that can't */
+    const picks = Object.entries(x.events || {}).filter(([, e]) => e.pc && e.every);
+    if (picks.length) {
+      const evName = key => { const e = (st.events || []).find(v => v.key === key); return e ? `#${e.num} ${e.title}` : key; };
+      const byPc = new Map();
+      for (const [, e] of picks) {
+        const name = e.pc.name || 'a PC no longer on the list';
+        byPc.set(name, (byPc.get(name) || 0) + 1);
+      }
+      line('Picked PCs:', [...byPc].map(([name, n]) => `${name} (${U.plural(n, 'event')})`).join(' · '));
+      const me = (st.devices || []).find(d => d.thisPc);
+      const mine = me ? picks.filter(([, e]) => e.pc.deviceId === me.id).length : 0;
+      if (mine && !x.here.viagogo && !x.here.stubhub) line('This PC:', `picked for ${U.plural(mine, 'event')}, but it doesn't take part in scheduled listing scans (Settings → On-site panels), so the team's PCs scan them.`, 'warn');
+      for (const [key, e] of picks.filter(([, p]) => p.pc.mode === 'takeover')) line(`${evName(key)}:`, e.pc.text, 'warn');
     }
     if (x.job) line('Now:', `${x.job.title || x.job.id} on ${MKT[x.job.market] || x.job.market} · ${U.plural(x.job.rows || 0, 'listing')} loaded · started ${U.ago(x.job.startedAt)}`);
     if (x.waiting) line('Waiting:', `${x.waiting.why} (since ${U.ago(x.waiting.at)}).`, 'warn');
@@ -1286,11 +1466,21 @@
 
     /* how often, and this PC */
     const form = ui.el('div', 'form');
-    form.append(ui.labelled('Each event every (min, team)', ui.numberInput(s.lastSaleScanMin, 0, v => save({ lastSaleScanMin: v }))));
+    /* the team's interval: Off, or one of the per-event choices (a value typed
+     * before the list stays on it) */
+    const every = ui.el('select');
+    const cur = Number(s.lastSaleScanMin) || 0;
+    const mins = L.EVENT_EVERY.includes(cur) || !cur ? L.EVENT_EVERY : [...L.EVENT_EVERY, cur].sort((a, b) => a - b);
+    const optEvery = (v, label) => { const o = ui.el('option', null, label); o.value = String(v); if (v === cur) o.selected = true; every.append(o); };
+    optEvery(0, 'Off');
+    for (const n of mins) optEvery(n, n < 60 ? `${n} min` : n % 60 ? `${n} min` : `${n / 60} h`);
+    every.title = 'How often each event is asked about, for the team, unless the event has its own';
+    every.addEventListener('change', () => save({ lastSaleScanMin: Number(every.value) }));
+    form.append(ui.labelled('Each event every (team)', every));
     wrap.append(form);
     wrap.append(ui.checkbox('This PC may ask viagogo for those last sales (needs viagogo signed in here)', s.lastSaleScan, v => save({ lastSaleScan: v })));
     if (!s.lastSaleScanMin) {
-      wrap.append(ui.el('p', 'note', 'Off for the team. 0 turns it off; anything else is how often each event is asked about (15 at least). Get last sale now still works on each event.'));
+      wrap.append(ui.el('p', 'note', 'Off for the team. Pick how often each event is asked about (5 min to 4 h) to turn it on. Get last sale now still works on each event.'));
       return wrap;
     }
 
@@ -1824,14 +2014,10 @@
     /* the margin can be up to 100% (shown + margin = listed), the cut up to 50% */
     const pctInput = key => {
       const top = key === 'margin' ? 100 : 50;
-      const input = ui.el('input');
-      input.type = 'number';
-      input.min = '0';
-      input.max = String(top);
-      input.step = '0.5';
+      const input = ui.decimalInput(ui.el('input'));
       input.value = String(Math.round((Number(sv[key]) || 0) * 1000) / 10);
       input.addEventListener('change', () => {
-        const n = Number(String(input.value).replace(',', '.'));
+        const n = Number(input.value);
         if (input.value !== '' && Number.isFinite(n)) keep(key, Math.min(top, Math.max(0, n)) / 100);
       });
       return input;
@@ -1857,10 +2043,7 @@
     const fx = st.fx || { rates: {}, fetched: {}, manual: [] };
     const rates = ui.el('div', 'form');
     for (const c of ['USD', 'EUR', 'RSD']) {
-      const input = ui.el('input');
-      input.type = 'number';
-      input.min = '0';
-      input.step = 'any';
+      const input = ui.decimalInput(ui.el('input'));
       input.id = 'fx-' + c;
       input.value = s.fxOverride[c] ? String(s.fxOverride[c]) : '';
       const fetched = (fx.fetched || {})[c];
@@ -1874,6 +2057,9 @@
       ? `Rates of ${fx.day}${fx.source ? ` by ${fx.source}` : ''}${about ? ` (${about})` : ''}, read for the team every 12 hours. Leave a box empty to use them; type a rate to fix today's (live) rate for the team. Past days keep their own rate, and lots and bank deposits keep the lek you really paid and got.`
       : 'No rates yet — they are read on the next sync. Type a rate to use it now, as today\'s rate.'));
     box.append(mo);
+
+    box.append(priceWatchGroup(st, s));
+    box.append(listingSyncGroup(st));
 
     /* defaults for new requests (yours) */
     const df = group('New requests', 'requests', 'Yours only.');

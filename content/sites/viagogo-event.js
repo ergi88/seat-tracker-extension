@@ -388,6 +388,8 @@
       if (!run.job) await settle();
       const complete = run.job ? await pacedLoad(run) : await expandAll(run);
       const all = PL.readRows();
+      /* a price watch round hands every row read back to the worker */
+      if (run.job && run.job.kind === "watch") run.rowsRead = all;
       const ev = run.job ? jobEvent(run.job) : signedIn() ? trackedEvent() : null;
       const rows = run.scope ? all.filter((r) => SK.listScan.inScope(rowKey(r), run.scope, ev, MARKET)) : all;
       run.loaded = all.length;
@@ -791,7 +793,11 @@
    * paces it (T12; on StubHub with the scroll events, T11), is read, kept to
    * the scope, stored as a scheduled scan, and listScanDone says how it
    * went. The only scan that starts without a click, besides a Scan's own
-   * reload (D29). */
+   * reload (D29).
+   * A price watch round (docs/plans/price-watch.md T4, job.kind 'watch') is
+   * the same scan of the page as the worker filtered it, with no scope and
+   * no reload: its rows go back to the worker (listScanDone { rows }) and
+   * nothing is stored for the team. */
   let job = null;
   const JOB_LIST_MS = 60e3;
 
@@ -824,6 +830,16 @@
     if (PL.botPage()) {
       botSeen();
       return jobReport(j, { ok: false, bot: true, why: `${PL_NAME} showed its robot check` });
+    }
+    /* price watch: the page as the worker filtered it, read whole, nothing kept for the team */
+    if (j.kind === "watch") {
+      const l = readPageLayout();
+      if (l) {
+        pageLayout = l;
+        sendLayout();
+      }
+      if (!rowCount() && !PL.saysNone()) return jobReport(j, { ok: false, why: "the page showed no list" });
+      return startScan({ scope: null, filtered: false, problem: "", job: j });
     }
     let scope = j.scope && j.scope.codes ? { kind: j.scope.kind, codes: j.scope.codes.slice(), ids: (j.scope.ids || []).map(String) } : null;
     let filtered = !!j.filtered;
@@ -945,6 +961,16 @@
     const sc = store && store.scan;
     const base = { listings: sc ? sc.listings : 0, kept: run.kept, loaded: run.loaded, filtered: run.filtered };
     if (run.bot) return jobReport(j, Object.assign(base, { ok: false, bot: true, why: `${PL_NAME} showed its robot check` }));
+    /* a price watch round: every row read, whole list only (a cheaper
+     * listing may sit past where it stopped); never stored */
+    if (j.kind === "watch") {
+      if (!sc || !sc.complete) return jobReport(j, Object.assign(base, { ok: false, why: run.why || "the list did not load to the end" }));
+      const rows = (run.rowsRead || []).slice(0, 2000).map((r) => ({
+        id: String(r.id), section: r.section || "", price: r.price, currency: r.currency || "",
+        qtyMin: r.qtyMin, qtyMax: r.qtyMax, sold: !!r.sold, mine: !!r.mine,
+      }));
+      return jobReport(j, Object.assign(base, { ok: true, watch: true, rows }));
+    }
     if (!sc || !sc.complete) return jobReport(j, Object.assign(base, { ok: false, why: run.why || "the list did not load to the end" }));
     if (sc.filtered) return jobReport(j, Object.assign(base, { ok: false, why: `${PL_NAME}'s filters were on` }));
     if (!sc.listings && !sc.none)
@@ -1111,6 +1137,28 @@
     render();
   }
 
+  /* The PC that runs this event's scheduled scans (docs/plans/scan-devices.md
+   * P11): setEventScanDevice, then the box asks for the schedule again */
+  async function setScanPc(tracked, id) {
+    if (lsBusy || !tracked) return;
+    lsBusy = true;
+    render();
+    try {
+      const r = await ui.send("setEventScanDevice", { key: tracked.key, deviceId: id });
+      const pc = r.device && lsStatus && lsStatus.event ? (lsStatus.event.pcs || []).find((x) => x.id === r.device) : null;
+      note(r.device
+        ? `Automatic scans of this event now run on ${pc ? pc.label.split(" · ")[0] : "that PC"}${pc && !pc.can ? ". It can't scan now, so the team's PCs do until it can" : ""}.`
+        : "Automatic scans of this event are back with the team's PCs.");
+      lsAsked = 0;
+      await refresh();
+      await loadStatus(tracked, true);
+    } catch (e) {
+      note(e.message, true);
+    }
+    lsBusy = false;
+    render();
+  }
+
   const cap1 = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 
   /* one page's line: "viagogo: last Wed 10 Dec, 13:05 · next about …" */
@@ -1129,10 +1177,57 @@
     return `${mk}: ${parts.join(" · ")}`;
   }
 
+  /* Price watch on this event (docs/plans/price-watch.md PW30): yours only,
+   * viagogo pages only. Its line comes with the state (bg/pricewatch.js status). */
+  let pwBusy = false;
+  const pwOf = (tracked) => ((state && state.priceWatch && state.priceWatch.events) || {})[tracked.key] || null;
+  function pwRow(tracked) {
+    const row = ui.el("div", "dr-auto-pw");
+    const f = tracked.features || {};
+    const on = !!(f.mine && f.mine.priceWatch && f.mine.priceWatch.ticked);
+    const every = (f.numbers && f.numbers.priceWatchMin) || null;
+    const yours = SK.pricewatch.settingsOf(state && state.settings).everyMin;
+    const sel = ui.priceWatchSelect({
+      on, every, yours, cls: "dr-auto-pwsel", disabled: pwBusy,
+      onChange: (c) => setPriceWatch(tracked, c),
+    });
+    const x = pwOf(tracked);
+    const job = ((state && state.priceWatch && state.priceWatch.jobs) || [])
+      .find((j) => j.event_key === tracked.key && (j.status === "running" || j.status === "queued"));
+    const text = job
+      ? `${job.status === "running" ? "Updating" : "Update asked:"} listing ${job.listing_id} to ${SK.pricewatch.cash(Number(job.to_price), job.currency)}…`
+      : x ? x.line : on ? "Price watch · reading…" : "";
+    row.append(sel);
+    if (text) row.append(ui.el("span", "dr-auto-state" + (x && x.state === "waiting" ? " warn" : " m"), text));
+    return row;
+  }
+
+  async function setPriceWatch(tracked, c) {
+    if (pwBusy) return;
+    pwBusy = true;
+    autoEl = null;
+    render();
+    try {
+      await ui.send("setPriceWatch", { eventKey: tracked.key, on: c.on, every: c.every });
+      const pw = (state && state.priceWatch) || {};
+      note(!c.on ? "Price watch off for this event."
+        : !pw.device ? "Price watch on. Pick your price watch PC in the popup → Settings → Price watch to start it."
+          : `Price watch on: ${pw.device.name} compares your listings here.`);
+      await refresh();
+    } catch (e) {
+      note(e.message, true);
+    }
+    pwBusy = false;
+    autoEl = null;
+    render();
+  }
+
   function autoBox(tracked) {
     loadStatus(tracked, false);
     const own = ownSetting(tracked);
-    const sig = JSON.stringify([tracked.key, own, tracked.listScanEvery, lsStatus, lsBusy, pickCodes.size]);
+    const pwSig = MARKET === "viagogo" ? [tracked.features && tracked.features.mine && tracked.features.mine.priceWatch, tracked.features && tracked.features.numbers,
+      pwOf(tracked), state && state.priceWatch && state.priceWatch.jobs, state && state.priceWatch && state.priceWatch.device, pwBusy] : null;
+    const sig = JSON.stringify([tracked.key, own, tracked.listScanEvery, lsStatus, lsBusy, pickCodes.size, pwSig]);
     if (autoEl && sig === autoSig) return autoEl;
     autoSig = sig;
     const box = ui.el("div", "dr-auto");
@@ -1172,10 +1267,15 @@
     every.disabled = lsBusy;
     every.title = "How often this event is scanned: off, or every 1 to 24 hours";
     every.addEventListener("change", () => setListScan(tracked, { every: every.value === "" ? null : Number(every.value) }));
-    head.append(scope, every);
-    box.append(head);
     const st = lsStatus && !lsStatus.problem ? lsStatus : null;
     const ev = st && st.event && st.event.key === tracked.key ? st.event : null;
+    /* P11: which PC runs them; the PCs come with the schedule */
+    const pc = ui.scanPcSelect({
+      pcs: ev ? ev.pcs || [] : [], value: ev ? ev.device || "" : "", prefix: "", cls: "dr-auto-pc",
+      disabled: lsBusy || !ev, onChange: (id) => setScanPc(tracked, id),
+    });
+    head.append(scope, every, pc);
+    box.append(head);
     if (lsStatus && lsStatus.problem) box.append(ui.el("div", "dr-auto-state err", lsStatus.problem));
     else if (!ev) box.append(ui.el("div", "dr-auto-state m", "Reading the schedule…"));
     else {
@@ -1185,6 +1285,7 @@
       if (st.here && !st.here[MARKET])
         box.append(ui.el("div", "dr-auto-state m", `This PC doesn't run scheduled ${PL_NAME} scans (popup → Settings): other PCs of the team do.`));
     }
+    if (MARKET === "viagogo" && SK.pricewatch) box.append(pwRow(tracked));
     return (autoEl = box);
   }
 
@@ -2980,15 +3081,21 @@
 
   function lastSalesView(tracked) {
     const box = ui.el("div", "dr-last-view");
-    const list = lastSalesHere(tracked);
+    let list = lastSalesHere(tracked);
     /* whether the scan asks viagogo about this event, and the switches */
     if (SK.lastSaleWatchUI) box.append(SK.lastSaleWatchUI(state, { vgEventId: eventId, title: info.name, when: info.start }, { onChange: () => refresh() }));
     if (!list.length) {
       box.append(ui.el("p", "dr-empty", 'No sale saved for this event yet. The last-sales scan asks viagogo about every event the team lists on, and any you add above; any sell page you open saves its "just sold" toast too.'));
       return box;
     }
+    /* the per-sector filter: several sectors can be on, none on is every sale */
+    const secs = SK.lastSales.sectorsIn(list);
+    const picked = salePicked().filter((k) => secs.some((s) => s.key === k));
+    if (secs.length > 1) box.append(saleSectorChips(secs, picked));
+    const all = list;
+    list = SK.lastSales.inSectors(all, picked);
     const tickets = list.reduce((n, s) => n + (Number(s.tickets) || 0), 0);
-    box.append(ui.el("p", "dr-found", `${U.plural(list.length, "sale")} · ${U.plural(tickets, "ticket")} · by day, newest first. The time is when the sale was first read; the price is viagogo's for the sale, then per ticket.`));
+    box.append(ui.el("p", "dr-found", `${U.plural(list.length, "sale")} · ${U.plural(tickets, "ticket")}${picked.length ? ` in ${U.plural(picked.length, "sector")} (of ${all.length})` : ""} · by day, newest first. The time is when the sale was first read; the price is viagogo's for the sale, then per ticket.`));
     const wrap = ui.el("div", "dr-table-wrap");
     const table = ui.el("table", "dr-table");
     const head = ui.el("tr");
@@ -3009,6 +3116,36 @@
     table.append(tb);
     wrap.append(table);
     box.append(wrap);
+    return box;
+  }
+
+  /* the sectors picked in the Last sales tab: this event's only (sector
+   * names differ per event), so not kept with the drawer's view */
+  let saleSectors = { ev: null, keys: [] };
+  const salePicked = () => (saleSectors.ev === eventId ? saleSectors.keys : []);
+
+  /* "Sector: All | 101 · 4 | E · 5 …": click to put one on or off, several can be on */
+  function saleSectorChips(secs, picked) {
+    const box = ui.el("div", "dr-qty dr-sale-secs");
+    box.append(ui.el("span", "m", "Sector"));
+    const on = new Set(picked);
+    const set = (next) => {
+      saleSectors = { ev: eventId, keys: [...next] };
+      lastBodySig = null;
+      render();
+    };
+    box.append(ui.button("All", on.size ? "" : "on", () => set([]), "Every sector's sales"));
+    for (const s of secs) {
+      const b = ui.button(`${ui.secText(s.section)} · ${s.tickets}`, on.has(s.key) ? "on" : "", () => {
+        const next = new Set(on);
+        if (next.has(s.key)) next.delete(s.key);
+        else next.add(s.key);
+        set(next);
+      });
+      b.title = `${s.section}: ${U.plural(s.tickets, "ticket")} in ${U.plural(s.sales, "sale")}\nClick again to take it off; several can be on`;
+      b.setAttribute("aria-pressed", String(on.has(s.key)));
+      box.append(b);
+    }
     return box;
   }
 
@@ -3108,7 +3245,7 @@
   }
 
   function openPicker(x, codes) {
-    nameEdit = { market: x.market, key: x.key, label: x.label, codes: new Set(codes || (x.row ? x.row.codes : [])), only: !!(x.row && x.row.eventKey), platformId: x.row ? x.row.platformId : "" };
+    nameEdit = { market: x.market, key: x.key, label: x.label, codes: new Set(codes || (x.row ? x.row.codes : [])), only: !!(x.row && x.row.eventKey) };
     lastBodySig = null;
     render();
   }
@@ -3117,7 +3254,7 @@
     if (namesBusy) return;
     namesBusy = true;
     try {
-      const r = await ui.send("mapName", { eventKey: tracked.key, market: x.market || MARKET, label: x.label, codes, how, only: !!only, platformId: x.platformId || "" });
+      const r = await ui.send("mapName", { eventKey: tracked.key, market: x.market || MARKET, label: x.label, codes, how, only: !!only });
       const n = r && r.rematched ? (r.rematched.listings || 0) + (r.rematched.sales || 0) + (r.rematched.lastSales || 0) : 0;
       const what = how === "off" ? "Not a section" : !codes.length ? "not mapped" : SK.names.codesText(codes);
       nameEdit = null;
@@ -4437,11 +4574,7 @@
   function marginLineEl(m) {
     const parts = SC.marginParts(m, scoreSettings());
     const line = ui.el("div", "dr-margin-line");
-    const input = ui.el("input", "dr-margin-input");
-    input.type = "number";
-    input.min = "0";
-    input.max = "100";
-    input.step = "0.5";
+    const input = ui.decimalInput(ui.el("input", "dr-margin-input"));
     input.value = String(Math.round(m.pct * 1000) / 10);
     input.setAttribute("aria-label", "Margin %");
     input.title = "What viagogo adds to a listing's price for the viewer: shown price + margin = listed price. Kept on this PC for every event; empty or back at the measured margin uses that again";
@@ -4451,7 +4584,7 @@
     return line;
   }
   async function setMargin(raw) {
-    const n = Number(String(raw).replace(",", "."));
+    const n = Number(raw);
     let next = String(raw).trim() === "" || !Number.isFinite(n) ? null : Math.min(100, Math.max(0, n)) / 100;
     if (next !== null) {
       /* back at what it would be without it: let it go */

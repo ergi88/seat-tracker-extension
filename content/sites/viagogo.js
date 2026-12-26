@@ -33,6 +33,9 @@
   let expiryTimer = null;
   let sellDetails = null;  // price step: what the listing being made shows (event, date, tickets, section)
   let sellPick = '';       // price step: the event picked by hand when none matched
+  let minPick = '';        // price step: the request or listing whose minimum is checked, picked by hand
+  let dialogFor = '';      // listings page: the listing whose Adjust price was pressed (read from the click)
+  let inputTimer = null;
 
   /* ---------------- filling the form ------------------------------ */
 
@@ -602,6 +605,7 @@
   }
 
   function renderListings(slot, ctx) {
+    drawDialogLine(ctx.state);
     const st = ctx.state;
     injectLines(st);
     injectPanel(st);
@@ -793,11 +797,7 @@
     const lbl = document.createElement('span');
     lbl.className = 'mut';
     lbl.textContent = 'Buy';
-    const amount = document.createElement('input');
-    amount.type = 'number';
-    amount.min = '0';
-    amount.step = 'any';
-    amount.inputMode = 'decimal';
+    const amount = ui.decimalInput(document.createElement('input'));
     amount.value = Number(s.buyPrice) > 0 ? String(s.buyPrice) : '';
     amount.placeholder = s.buy && s.buy.source !== 'typed on the listing' ? String(s.buy.amount) : 'a ticket';
     amount.title = 'What one of these tickets cost you. Saved when you leave the box.';
@@ -877,6 +877,8 @@
         for (const x of diffsFor(st, c.data, (s && s.requestId) ? requestOf(st, s) : req)) {
           add('diff d-' + x.level, x.short).title = x.text;
         }
+        /* under its minimum profit's floor (docs/plans/min-profit.md, M7): a mark, nothing more */
+        if (s && s.minProfit && s.minProfit.below) add('diff d-bad', `Below minimum −${P.pctText(s.minProfit.pct)}`).title = SK.profit.minLine(s.price, s.minProfit, s.currency).text;
         const m = s && s.money;
         if (m && m.missing === null && m.winRate) add('rate ' + (m.total >= 0 ? 'up' : 'dn'), P.winRateText(m.winRate).replace(/[()]/g, '')).title = 'Win rate: what you get ÷ what the tickets cost';
         money.append(moneyTable(s, m));
@@ -939,6 +941,7 @@
         add('', 'Not in Seat Tracker yet');
         /* no request, maybe no tracked event at all: the money still shows once you type what a ticket cost */
         if (s) {
+          if (s.minProfit && s.minProfit.below) add('diff d-bad', `Below minimum −${P.pctText(s.minProfit.pct)}`).title = SK.profit.minLine(s.price, s.minProfit, s.currency).text;
           const m = s.money;
           if (m && m.missing === null && m.winRate) add('rate ' + (m.total >= 0 ? 'up' : 'dn'), P.winRateText(m.winRate).replace(/[()]/g, '')).title = 'Win rate: what you get ÷ what the tickets cost';
           money.append(moneyTable(s, m));
@@ -1281,7 +1284,7 @@
     const sig = JSON.stringify(next.map(x => x.data));
     const changed = sig !== JSON.stringify(cards.map(x => x.data));
     cards = next;
-    if (sidebar && sidebar.state) { injectLines(sidebar.state); injectPanel(sidebar.state); }
+    if (sidebar && sidebar.state) { injectLines(sidebar.state); injectPanel(sidebar.state); drawDialogLine(sidebar.state); }
     if (!changed) return;
     if (next.length && sig !== lastSent) {
       clearTimeout(saveTimer);
@@ -1528,10 +1531,7 @@
     const ids = sales.filter(s => s.money && s.money.missing === 'buy').map(s => s.id);
     if (!ids.length) return null;
     const box = ui.el('div', 'sl-buy');
-    const input = ui.el('input');
-    input.type = 'number';
-    input.min = '0';
-    input.step = 'any';
+    const input = ui.decimalInput(ui.el('input'));
     input.placeholder = 'per ticket';
     const cur = ui.el('select');
     for (const c of P.CURRENCIES) { const o = ui.el('option', null, c); o.value = c; cur.append(o); }
@@ -1740,7 +1740,7 @@
       return box;
     }
     box.append(ui.el('strong', null, 'Listing now'));
-    box.append(ui.el('div', 'vg-facts', [`${d.qty || '?'} ticket${d.qty === 1 ? '' : 's'}`, d.section ? `Section ${ui.secText(d.section)}` : 'no section'].join(' · ')));
+    box.append(ui.el('div', 'vg-facts', [`${d.qty || '?'} ticket${d.qty === 1 ? '' : 's'}`, d.section ? `Section ${ui.secText(d.section)}${d.sectionFrom === 'seat' ? ' (typed earlier)' : ''}` : 'section not shown'].join(' · ')));
     box.append(ui.el('p', 'vg-why', [d.title, d.when].filter(Boolean).join(' · ')));
 
     const events = st.events.filter(e => !e.archived);
@@ -1757,6 +1757,10 @@
       box.append(sel);
     }
     if (!ev) return box;
+    if (!d.section) {
+      box.append(ui.el('p', 'vg-why', `Press "${d.qty || 2}x e-ticket" on viagogo's page to show the section here.`));
+      return box;
+    }
 
     const hit = VG.sectorFor(ev, d.section);
     const sec = hit.code ? ev.sectors.find(s => s.code === hit.code) : null;
@@ -1910,17 +1914,215 @@
 
   function renderPrice(slot, ctx) {
     if (ctx.calcOpen === undefined) ctx.calcOpen = true;
+    slot.append(minBox(ctx.state));
+    const step = VG.readPriceStep(document);
+    drawPriceLine(ctx.state, sellDetails, step && step.box);
     slot.append(sellTeamBox(ctx.state));
     slot.append(lastSalesBox(ctx.state));
     slot.append(ui.el('p', 'note', 'Type what one ticket cost you and the price you are thinking of: the calculator below shows what viagogo pays and the profit in lek. Nothing on this page is changed.'));
   }
 
+  /* The price step: viagogo's current layout first (VG.readPriceStep), the
+   * older one with a "Section …" line in the page after. The section: the
+   * open "2x e-ticket" panel, else what was typed on SeatDetails in this tab
+   * (rememberSection), else none (docs/plans/min-profit.md T3). */
   function rereadPrice() {
-    const next = VG.readSellDetails(document);
+    const step = VG.readPriceStep(document);
+    let next = null;
+    if (step) {
+      const kept = step.section ? '' : keptSection();
+      next = {
+        title: step.title, venue: step.venue, when: step.when, qty: step.qty,
+        section: step.section || kept, sectionFrom: step.section ? 'panel' : kept ? 'seat' : '',
+        price: step.price, currency: step.currency, share: step.share
+      };
+    } else {
+      const old = VG.readSellDetails(document);
+      if (old) next = Object.assign({}, old, { sectionFrom: 'page', price: null, currency: null, share: null });
+    }
+    drawPriceLine(sidebar && sidebar.state, next, step && step.box);
     if (JSON.stringify(next) === JSON.stringify(sellDetails)) return;
-    if (!next || !sellDetails || next.title !== sellDetails.title) sellPick = '';
+    if (!next || !sellDetails || next.title !== sellDetails.title) { sellPick = ''; minPick = ''; }
     sellDetails = next;
     if (sidebar) sidebar.render();
+  }
+
+  /* ---------------- minimum profit (docs/plans/min-profit.md) ------- *
+   * Read-only: viagogo's price box is read as it is typed, never set; the
+   * line under it is Seat Tracker's own, in a shadow root (M10). */
+
+  const SECTION_KEY = id => `sk-sell-section:${id}`;
+  /* SeatDetails: the section typed there, kept for this tab's sell flow
+   * (sessionStorage is this tab's own and ends with it). Only the section's
+   * text, never seats or anything else. */
+  function rememberSection() {
+    const id = VG.sellFlowId(location);
+    const box = id && document.querySelector('input[name="sectionId"]');
+    const v = box && String(box.value || '').trim();
+    if (!v) return;
+    try { sessionStorage.setItem(SECTION_KEY(id), v.slice(0, 80)); } catch (e) { /* storage off: the picker stays */ }
+  }
+  function keptSection() {
+    const id = VG.sellFlowId(location);
+    try { return (id && sessionStorage.getItem(SECTION_KEY(id))) || ''; } catch (e) { return ''; }
+  }
+
+  const ACTIVE = /^(active|pending)$/;
+  /* Whose minimum the price step checks (T3): your open requests and your
+   * active or pending listings in that event (and section, when known); the
+   * ones with the page's ticket count first; of those, the highest floor,
+   * unless one was picked by hand. -> { ev, list: [{ key, label, qty, mp, floor }], pick, why } */
+  function minCandidates(st, d) {
+    const P = SK.profit;
+    if (!st || !d) return { list: [], why: 'reading' };
+    const events = st.events.filter(e => !e.archived);
+    const auto = VG.pickEvent(d, events);
+    const ev = ui.eventOf(st, sellPick || (auto && auto.key));
+    if (!ev) return { list: [], why: 'event' };
+    let sec = null;
+    if (d.section) {
+      const hit = VG.sectorFor(ev, d.section);
+      sec = hit.code ? ev.sectors.find(x => x.code === hit.code) || null : null;
+    }
+    const inSec = id => !sec || String(id) === String(sec.id);
+    const rate = P.rateOf((st.fx && st.fx.rates) || {}, d.currency || 'USD');
+    const ratio = d.share || P.keepOf('viagogo');
+    const floorOf = mp => {
+      if (!mp || mp.missing === 'buy' || mp.perTicket === null) return { missing: 'buy' };
+      const f = P.minFloor({ perTicket: mp.perTicket, costL: mp.costL, left: Math.max(1, d.qty || 1), sold: [], ratio, sellRate: rate });
+      return Object.assign({}, f, { perTicket: mp.perTicket, source: mp.source });
+    };
+    const list = [];
+    for (const r of st.requests || []) {
+      if (r.done || r.eventKey !== ev.key || !inSec(r.sec)) continue;
+      list.push({ key: 'r:' + r.id, label: `#${r.num} ${r.code} · ${U.plural(r.qty, 'ticket')}`, num: r.num, qty: Number(r.qty) || 0, mp: r.minProfit, floor: floorOf(r.minProfit) });
+    }
+    for (const l of st.listings || []) {
+      if (l.requestId || l.eventKey !== ev.key || !inSec(l.sectorId) || !ACTIVE.test(l.statusKind || '')) continue;
+      list.push({ key: 'l:' + l.id, label: `Listing ${l.id} · ${U.plural(l.tickets, 'ticket')}`, num: null, qty: Number(l.tickets) || 0, mp: l.minProfit, floor: floorOf(l.minProfit) });
+    }
+    const same = d.qty ? list.filter(c => c.qty === d.qty) : [];
+    const pool = same.length ? same : list;
+    const byFloor = pool.slice().sort((a, b) => (Number(b.floor.price) || 0) - (Number(a.floor.price) || 0));
+    const pick = list.find(c => c.key === minPick) || byFloor[0] || null;
+    return { ev, sec, list, pick, why: list.length ? '' : 'none' };
+  }
+
+  /* the words for the price box: { kind, text } | null (nothing to say) */
+  function priceVerdict(st, d) {
+    const P = SK.profit;
+    const c = minCandidates(st, d);
+    if (!c.pick) return null;
+    const res = P.minLine(d.price, c.pick.floor, d.currency || 'USD');
+    const who = c.pick.num ? `Request #${c.pick.num}` : c.pick.label.split(' · ')[0];
+    return Object.assign({}, res, { text: `${who}: ${res.text}`, c });
+  }
+
+  const MIN_CSS = `:host { all: initial; display: block; margin-top: 6px; }
+    .m { font: 12.5px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; border-radius: 7px; padding: 6px 9px; border: 1px solid #c9d8f6; background: #eef3fd; color: #16181d; }
+    .m.below { color: #8c1d18; background: #fceceb; border-color: #f2b8b5; font-weight: 600; }
+    .m.missing { color: #6b7280; background: #f3f4f6; border-color: #e5e7eb; }
+    .m b { font-weight: 700; }`;
+
+  /* Seat Tracker's line right under a price box: in the box's own container,
+   * last, in a shadow root marked data-sk-line="min"; res null takes it away */
+  function drawMinLine(box, res) {
+    if (!box || !box.isConnected) return;
+    const wrap = box.closest('[data-testid="input-wrapper"]') || box;
+    const parent = wrap.parentElement;
+    if (!parent) return;
+    let host = [...parent.children].find(x => x.getAttribute('data-sk-line') === 'min');
+    if (!res) { if (host) host.remove(); return; }
+    if (!host) {
+      host = document.createElement('div');
+      host.setAttribute('data-sk-line', 'min');
+      host.attachShadow({ mode: 'open' });
+      parent.append(host);
+    }
+    const sig = `${res.kind}|${res.text}`;
+    if (host.getAttribute('data-sig') === sig) return;
+    host.setAttribute('data-sig', sig);
+    const root = host.shadowRoot;
+    root.textContent = '';
+    const style = document.createElement('style');
+    style.textContent = MIN_CSS;
+    const line = document.createElement('div');
+    line.className = 'm ' + res.kind;
+    line.setAttribute('role', res.kind === 'below' ? 'alert' : 'status');
+    line.textContent = res.text;
+    root.append(style, line);
+  }
+
+  function drawPriceLine(st, d, box) {
+    if (!box) return;
+    const v = st && d ? priceVerdict(st, d) : null;
+    drawMinLine(box, v);
+  }
+
+  /* the sidebar's box on the price step: the same words, whose minimum, the picker */
+  function minBox(st) {
+    const box = ui.el('div', 'track-card vg-found vg-min');
+    box.append(ui.el('strong', null, 'Minimum profit'));
+    const d = sellDetails;
+    if (!d) { box.append(ui.el('p', 'note', 'Reading the price step…')); return box; }
+    if (d.price === null && d.currency === null && d.sectionFrom === 'page') {
+      box.append(ui.el('p', 'vg-why warn', "Couldn't read viagogo's price box on this page, so the minimum profit isn't checked."));
+    }
+    const c = minCandidates(st, d);
+    if (c.why === 'event') { box.append(ui.el('p', 'vg-why', 'Pick the tracked event in Listing now below to check your minimum.')); return box; }
+    if (c.why === 'none') {
+      box.append(ui.el('p', 'note', d.section ? 'No open request or listing of yours in this section.' : 'No open request or listing of yours in this event.'));
+      return box;
+    }
+    const v = priceVerdict(st, d);
+    if (v) box.append(ui.el('p', 'vg-why' + (v.kind === 'below' ? ' warn' : ''), v.text));
+    if (c.list.length > 1) {
+      const sel = document.createElement('select');
+      sel.className = 'sk-select';
+      for (const x of c.list) sel.append(new Option(x.label + (x.floor.price ? ` · lowest ${P.formatMoney(x.floor.price, d.currency || 'USD')}` : ''), x.key, false, c.pick && x.key === c.pick.key));
+      sel.addEventListener('change', () => { minPick = sel.value; rereadPrice(); if (sidebar) sidebar.render(); });
+      box.append(sel);
+    }
+    if (!d.section) box.append(ui.el('p', 'note', `Press "${d.qty || 2}x e-ticket" on viagogo's page to show the section, or pick the request here.`));
+    return box;
+  }
+
+  /* ---------------- the Adjust price dialog (My listings) ------------ */
+
+  const textOfEl = el => (el ? (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim() : '');
+  const shownEl = el => !!el && el.isConnected && !el.hidden && el.getAttribute('aria-hidden') !== 'true';
+  const priceDialog = () => [...document.querySelectorAll('[role="dialog"], [aria-modal="true"]')].filter(shownEl)
+    .find(x => x.getAttribute('aria-labelledby') === 'repricing-map-modal-header' || /edit your price/i.test(textOfEl(x))) || null;
+
+  /* the card whose Adjust price was pressed: read from the click, never pressed */
+  function noteAdjust(e) {
+    const b = e.target && e.target.closest && e.target.closest('button, [role="button"]');
+    if (!b || !/^adjust\s+price$/i.test(textOfEl(b))) return;
+    const c = cards.find(x => VG.adjustOf(x.el) === b);
+    dialogFor = c ? String(c.data.id) : '';
+  }
+
+  function drawDialogLine(st) {
+    const dialog = priceDialog();
+    if (!dialog) return;
+    const box = dialog.querySelector('input[name$="PricePerTicket_non_decimal"]');
+    if (!box) return;
+    const l = st && dialogFor ? (st.listings || []).find(x => String(x.id) === dialogFor) : null;
+    if (!l) {
+      drawMinLine(box, { kind: 'missing', text: dialogFor ? `Listing ${dialogFor} isn't saved in Seat Tracker yet, so its minimum profit can't be checked.` : "Seat Tracker couldn't tell which listing this is: close and press Adjust price on its card again." });
+      return;
+    }
+    if (!l.minProfit) return;
+    const price = SK.profit.parseNumber(box.value);
+    drawMinLine(box, SK.profit.minLine(price, l.minProfit, l.currency || 'USD'));
+  }
+
+  /* typing in a price box changes no element: read it on the input itself */
+  function onTyping(e) {
+    const t = e.target;
+    if (!t || !t.matches || !t.matches('input[name="ticketPrice"], input[name$="PricePerTicket_non_decimal"]')) return;
+    clearTimeout(inputTimer);
+    inputTimer = setTimeout(() => { if (mode === 'price') rereadPrice(); else if (mode === 'listings') drawDialogLine(sidebar && sidebar.state); }, 120);
   }
 
   /* ---------------- following the page ---------------------------- */
@@ -1942,7 +2144,7 @@
   function start(next) {
     mode = next;
     listings = []; chosen = 0; filledFor = ''; pick = null;
-    cards = []; adding = null; lastSent = ''; saveError = ''; sellDetails = null; sellPick = '';
+    cards = []; adding = null; lastSent = ''; saveError = ''; sellDetails = null; sellPick = ''; minPick = ''; dialogFor = '';
     sidebar = SK.shell.create({
       site: 'viagogo',
       pageKey: mode,
@@ -1960,6 +2162,9 @@
     observer = new MutationObserver(() => { clearTimeout(readTimer); readTimer = setTimeout(reread, 250); });
     observer.observe(document.body || document.documentElement, { childList: true, subtree: true, characterData: true });
     if ((mode === 'sell' || mode === 'price') && SK.lastSaleWatch) watchOff = SK.lastSaleWatch.subscribe(() => { if (sidebar) sidebar.render(); });
+    /* the minimum profit's line: the price box as it is typed, the Adjust price pressed */
+    document.addEventListener('input', onTyping, true);
+    if (mode === 'listings') document.addEventListener('click', noteAdjust, true);
     reread();
     /* an event scan expires on its own: redraw so it leaves the cards on time */
     expiryTimer = setInterval(() => {
@@ -1987,6 +2192,9 @@
     clearTimeout(readTimer);
     clearTimeout(saveTimer);
     clearInterval(expiryTimer);
+    clearTimeout(inputTimer);
+    document.removeEventListener('input', onTyping, true);
+    document.removeEventListener('click', noteAdjust, true);
     if (watchOff) { watchOff(); watchOff = null; }
     document.querySelectorAll('[data-sk-line]').forEach(n => n.remove());
     mode = null;
@@ -2014,6 +2222,7 @@
   }
   function guardedFollow() {
     if (!ui.alive()) return shutdown();
+    if (location.hostname === 'sell.viagogo.com') rememberSection();
     return follow();
   }
   guardedFollow();

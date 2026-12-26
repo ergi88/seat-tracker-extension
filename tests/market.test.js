@@ -622,6 +622,29 @@ test('dayOf: a day\'s scans as one record, per kind, sold summed from the deltas
   assert.deepEqual(d.kinds['out|USD'].sold, { listings: 0, tickets: 0, value: 0, partial: 0 });
 });
 
+test('shownRatio: viagogo\'s discount from the scanner\'s own listings; dayOf keeps the day\'s middle one', () => {
+  const scan = { market: 'viagogo', rows: [
+    { id: '1', mine: true, price: 53, currency: 'USD' },
+    { id: '2', mine: true, price: 70.7, currency: 'USD' },
+    { id: '3', mine: false, price: 40, currency: 'USD' },
+    { id: '4', mine: true, price: 50, currency: 'EUR' }
+  ] };
+  const listings = { 1: { price: 75, currency: 'USD' }, 2: { price: 100, currency: 'USD' }, 4: { price: 70, currency: 'USD' } };
+  assert.equal(M.shownRatio(scan, listings), 0.7068, 'the middle of 0.7067 and 0.707; another currency, and not mine, never count');
+  assert.equal(M.shownRatio(scan, {}), null, 'none of the listings known');
+  assert.equal(M.shownRatio(Object.assign({}, scan, { market: 'stubhub' }), listings), null, 'StubHub shows the seller\'s price');
+  assert.equal(M.shownRatio({ rows: [{ id: '1', mine: true, price: 500 }] }, { 1: { price: 75 } }), null, 'a ratio out of all reason is ignored');
+  const T0 = Date.UTC(2026, 10, 24, 9);
+  const s1 = sn(BEFORE(), T0), s2 = sn(AFTER(), T0 + 2 * H), s3 = sn(AFTER(), T0 + 4 * H);
+  s1.summary = Object.assign(M.scanSummary(s1, null), { r: 0.70 });
+  s2.summary = Object.assign(M.scanSummary(s2, s1), { r: 0.72 });
+  s3.summary = Object.assign(M.scanSummary(s3, s2), { r: 0.71 });
+  assert.equal(M.dayOf([s1, s2, s3]).kinds['in|USD'].r, 0.71);
+  s1.summary.r = undefined; s2.summary.r = undefined; s3.summary.r = undefined;
+  assert.equal('r' in M.dayOf([s1, s2, s3]).kinds['in|USD'], false, 'no r with none of its scans having one');
+  assert.equal('rs' in M.dayOf([s1, s2, s3]).kinds['in|USD'], false);
+});
+
 test('dayFromRow: a vg_scan_days row as the app takes it', () => {
   const r = { vg_event_id: '161613516', day: '2026-11-24', event_key: 'ebileta:2153', name: 'Albania v Serbia', start_text: '2026-12-20', scans: 7,
     summary: { v: 1, main: 'in|USD' }, created_at: '2026-12-02T03:00:00Z' };

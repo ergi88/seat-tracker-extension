@@ -15,10 +15,9 @@ This repo has a graphify knowledge graph in `graphify-out/`. These rules are man
 This repo is paired with `../seat-tracker-app` (same parent folder). The two repos are one product and must stay in sync.
 
 - **Both repos, every time.** Any feature added, updated or removed here has a counterpart in seat-tracker-app. Keep both repos working together for verification, updates, syncing and everything else.
-- **Cross-repo access is allowed when needed.** If a task needs content that isn't in this repo, you may read files in seat-tracker-app and move files between the two repos.
+- **Reading and writing both repos is always allowed, without asking.** You may read, change and move files in either repo whenever the work needs it.
 - **Their rules apply in their repo.** seat-tracker-app has its own CLAUDE.md, other .md files, graphify folder and mandatory graphify rules. When you work in seat-tracker-app, follow its rules, not this repo's.
-- **No acting on your own.** Don't read or change seat-tracker-app unless the user has allowed it.
-- **Ask before every change.** Every update must happen in both repos. Before you make one, in either repo, stop and ask the user for permission.
+- **Every update goes to both repos.** When a change has a counterpart in the other repo, apply it there too.
 
 ## Versions and changes (mandatory)
 

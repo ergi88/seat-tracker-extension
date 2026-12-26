@@ -158,20 +158,20 @@ test('what a stored scan adds: new names, matched or not; nothing a person mappe
     row({ id: 3, venue_id: 'cch', label: 'Old', how: 'auto', last_seen: '2026-12-01T08:00:00Z' })
   ]);
   const out = NM.addSeen(ev, [
-    { label: 'Parkett' }, { label: 'Parkett Mitte', platformId: '204' }, { label: 'Rang' }, { label: 'Balkon' }, { label: 'Old' }, { label: ' ' }, { label: 'parkett mitte' }
+    { label: 'Parkett' }, { label: 'Parkett Mitte' }, { label: 'Rang' }, { label: 'Balkon' }, { label: 'Old' }, { label: ' ' }, { label: 'parkett mitte' }
   ], 'viagogo', now);
   assert.deepEqual(out, [
-    { label: 'Parkett Mitte', platform_id: '204', codes: ['Parkett Mitte'], how: 'auto' },
-    { label: 'Balkon', platform_id: '', codes: [], how: 'auto' },
-    { label: 'Old', platform_id: '', codes: [], how: 'auto' }
+    { label: 'Parkett Mitte', codes: ['Parkett Mitte'], how: 'auto' },
+    { label: 'Balkon', codes: [], how: 'auto' },
+    { label: 'Old', codes: [], how: 'auto' }
   ], 'new names (matched or not), and one not seen for a day; a known one seen today is not sent again');
 });
 
 test('the names in a stored scan and in a daily record', () => {
   const scan = { sections: { 204: { label: 'Parkett', listings: 3 }, 'name:BALKON': { label: '', listings: 1 } } };
-  assert.deepEqual(NM.namesOfSummary(scan), [{ label: 'Parkett', platformId: '204', listings: 3 }, { label: 'BALKON', platformId: '', listings: 1 }]);
+  assert.deepEqual(NM.namesOfSummary(scan), [{ label: 'Parkett', listings: 3 }, { label: 'BALKON', listings: 1 }]);
   const day = { kinds: { 'USD in': { sections: { 204: { label: 'Parkett', last: [5, 9, 80, 90] } } }, 'EUR out': { sections: { 204: { label: 'Parkett', last: [2, 2, 1, 1] } } } } };
-  assert.deepEqual(NM.namesOfSummary(day), [{ label: 'Parkett', platformId: '204', listings: 5 }]);
+  assert.deepEqual(NM.namesOfSummary(day), [{ label: 'Parkett', listings: 5 }]);
   assert.deepEqual(NM.namesOfSummary(null), []);
 });
 

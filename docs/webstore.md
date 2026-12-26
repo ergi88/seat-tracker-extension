@@ -39,9 +39,14 @@ and Posttick: client requests, blocks of adjacent seats, desktop and phone alert
 > • Shares scans across the team: one computer scans, everyone's requests are checked from that scan.
 > • Desktop notifications, plus phone notifications through ntfy.
 >
-> Seat Tracker only reads the sites. It never logs in, pays or submits anything for you. The one
-> exception is off by default: on eBileta it can put the seats you click into the site's own cart, and
-> you finish the purchase yourself.
+> • Price watch, per event, off until you turn it on: compares your viagogo listings with the cheaper
+> listings around them and tells you when one moves ahead, with the price that wins your place back.
+>
+> Seat Tracker only reads the sites. It never logs in, pays or submits anything for you. Two
+> exceptions, both started by you: on eBileta it can put the seats you click into the site's own cart,
+> and you finish the purchase yourself; and on viagogo, which it otherwise only reads (clicking "Show
+> more"), **Update price** on a Price watch alert edits that one listing's price, through the same
+> guarded file, and nothing else.
 
 **Category:** Productivity › Workflow & Planning. **Language:** English.
 
@@ -58,7 +63,8 @@ and Posttick: client requests, blocks of adjacent seats, desktop and phone alert
 **Single purpose:**
 
 > Helps a ticket-resale team fill its clients' seat requests: it tracks seat availability on eBileta,
-> eFinity and Posttick, reads the team member's own viagogo listings and sales, and alerts the team on
+> eFinity and Posttick, reads the team member's own viagogo listings and sales (and, when they press
+> Update price on a Price watch alert, changes that one listing's price), and alerts the team on
 > desktop and phone.
 
 **Permission justifications:**
@@ -128,7 +134,8 @@ an account:
    > Sign in from the toolbar popup. Open any event on https://al.ebileta.al (Events list →
    > an event with a seat map) and press "Track this event" in the Seat Tracker sidebar, then add a
    > request in the popup. The popup shows whether seats are free. viagogo features need a viagogo
-   > seller account and are read-only.
+   > seller account and are read-only, except Update price on a Price watch alert, which changes the
+   > price of that one listing of the reviewer's own.
 
 That account sees the team's shared data (events, scans, the price list), but not anyone's listings,
 sales, accounts or purchases. Every new version is reviewed again, so keep it. To lock it out between

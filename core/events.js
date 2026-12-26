@@ -390,7 +390,7 @@
   /* The New event / Edit event form, checked as the database will check it.
    * fields: { site?, kind, details, title, titleAuto, venueId, startsOn,
    *   startsTime, status, links: [{ market, text } | { market, id, url }],
-   *   ticketUrl, faceCurrency, notes }
+   *   ticketUrl, faceCurrency, notes, imageUrl }
    * ctx: { events, venues, key (the event being edited), now }
    * -> { errors: [text], warnings: [text], links: [{ market, id, url }], title } */
   function check(fields, ctx) {
@@ -421,6 +421,10 @@
     const cur = String(f.faceCurrency || '').trim().toUpperCase();
     if (cur && !/^[A-Z]{3}$/.test(cur)) errors.push('The face-value currency is a three-letter code (EUR, ALL…).');
     if (String(f.notes || '').length > 2000) errors.push('The notes are too long (2000 at most).');
+    const img = imageCheck(f.imageUrl);
+    errors.push(...img.errors);
+    warnings.push(...img.warnings);
+    const imageUrl = img.imageUrl;
 
     /* links: parsed, the same one once */
     const links = [];
@@ -456,7 +460,20 @@
     if (!links.some(l => l.market === 'viagogo')) warnings.push('No viagogo link: listings, sales and scans of this event won\'t be matched to it.');
     if (!links.some(l => l.market === 'stubhub')) warnings.push('No StubHub link.');
     if (validDay(f.startsOn) && isOver({ startsOn: f.startsOn }, venue, ctx.now)) warnings.push('This event is over.');
-    return { errors, warnings, links, title, details, status, ticketUrl, faceCurrency: cur };
+    return { errors, warnings, links, title, details, status, ticketUrl, faceCurrency: cur, imageUrl };
+  }
+  /* The event's picture (2026-12-23): any picture's address on the web, shown
+   * as it is (never copied), checked as schema.sql check_event checks it.
+   * One that does not load is the app's to warn of (it tries it); empty: the
+   * type's own art. -> { errors, warnings, imageUrl } */
+  const IMAGE_URL_MAX = 2000;
+  function imageCheck(value) {
+    const imageUrl = String(value || '').trim();
+    const errors = [], warnings = [];
+    if (imageUrl && !/^https?:\/\/[^\s/]+\.[^\s]*$/i.test(imageUrl)) errors.push('The image link must be a web address (https://…).');
+    else if (imageUrl.length > IMAGE_URL_MAX) errors.push(`The image link is too long (${IMAGE_URL_MAX} at most).`);
+    else if (/^http:/i.test(imageUrl)) warnings.push('The image link is http://: it may not show. Use its https:// address if it has one.');
+    return { errors, warnings, imageUrl };
   }
 
   /* The venue form, checked as check_venue will. -> { errors, warnings, sections } */
@@ -506,7 +523,7 @@
       titleAuto: r.title_auto === true, startsOn: dayOf(r.starts_on), startsTime: r.starts_time ? String(r.starts_time).slice(0, 5) : '',
       status: r.status || 'scheduled', links: Array.isArray(r.links) ? r.links : [],
       ticketUrl: r.ticket_url || '', faceCurrency: r.face_currency || '', notes: r.notes || '',
-      stagePin: r.stage_pin || null, pinnedOver: r.pinned_over || null
+      stagePin: r.stage_pin || null, pinnedOver: r.pinned_over || null, imageUrl: r.image_url || ''
     };
   }
   /* and back, for the fields given (camelCase -> columns) */
@@ -526,6 +543,7 @@
     if (has('notes')) out.notes = String(f.notes || '').trim();
     if (has('stagePin')) out.stage_pin = f.stagePin || null;
     if (has('pinnedOver')) out.pinned_over = f.pinnedOver || null;
+    if (has('imageUrl')) out.image_url = String(f.imageUrl || '').trim();
     return out;
   }
   function venueFromRow(r) {
@@ -573,7 +591,7 @@
       title: ev.title || '', titleAuto: ev.key ? !!ev.titleAuto : true,
       venueId: ev.venueId || '', startsOn: ev.startsOn || '', startsTime: ev.startsTime || '',
       status: ev.status || 'scheduled', viagogo: texts('viagogo'), stubhub: texts('stubhub'),
-      ticketUrl: ev.ticketUrl || '', faceCurrency: ev.faceCurrency || '', notes: ev.notes || ''
+      ticketUrl: ev.ticketUrl || '', faceCurrency: ev.faceCurrency || '', notes: ev.notes || '', imageUrl: ev.imageUrl || ''
     };
   }
   /* what Save sends from the form (formOf's shape): empty links left out */
@@ -581,7 +599,7 @@
     kind: d.kind, details: cleanDetails(d.kind, d.details), title: d.title || '', titleAuto: !!d.titleAuto,
     venueId: d.venueId || null, startsOn: d.startsOn || '', startsTime: d.startsTime || '', status: d.status || 'scheduled',
     viagogo: (d.viagogo || []).filter(x => String(x).trim()), stubhub: (d.stubhub || []).filter(x => String(x).trim()),
-    ticketUrl: d.ticketUrl || '', faceCurrency: d.faceCurrency || '', notes: d.notes || ''
+    ticketUrl: d.ticketUrl || '', faceCurrency: d.faceCurrency || '', notes: d.notes || '', imageUrl: d.imageUrl || ''
   });
   /* the form's two link lists as check() takes them */
   const formLinks = form => [].concat(
@@ -892,7 +910,7 @@
     parseLink, linkUrl, linksOf, vgIdsOf, formVgIds, newVgIds, shIdsOf, formShIds, linkText,
     validDay, validTime, validZone, startsAt, isOver, dateText, whenText, whenFromSite,
     sectionsOf, parseSections, sectionsText, matchVenue, venueLabel, findVenues, withVenues,
-    check, venueCheck,
+    check, venueCheck, imageCheck, IMAGE_URL_MAX,
     eventFromRow, eventRow, venueFromRow, venueRow, formOf, formFields, formLinks, draftFromViagogo, draftFromPage: draftFromViagogo,
     readable, inUseText, searchText,
     apartOf, siteDayOf, lookAlikes, lookAlikeText, mergeText, mergeRefused, mergedText

@@ -7,7 +7,9 @@
   const SK = root.SK = root.SK || {};
 
   /* Every kind of notification. Priorities are ntfy's 1-5. locked: always on,
-   * for desktop and phone; its switches cannot turn it off. */
+   * for desktop and phone; its switches cannot turn it off. through: it
+   * comes through mute and quiet hours (it can still be switched off).
+   * inbox: its desktop switch puts it in Inbox only, never a pop-up on a PC. */
   const NOTIFY_TYPES = [
     { key: 'available', title: 'Tickets available now', label: 'Tickets available now', priority: 5, tags: ['tada'], desktop: true, phone: true },
     { key: 'low', title: 'Running low', label: 'Running low', priority: 4, tags: ['warning'], desktop: true, phone: true },
@@ -23,6 +25,18 @@
     { key: 'vgSales', title: 'Estimated sales', label: 'Tickets gone between two stored viagogo scans', priority: 4, tags: ['chart_with_downwards_trend'], desktop: true, phone: true },
     { key: 'vgPrice', title: 'Cheapest moved', label: 'A section\'s cheapest viagogo price moved', priority: 3, tags: ['chart_with_upwards_trend'], desktop: true, phone: true },
     { key: 'vgStale', title: 'Not scanned lately', label: 'A viagogo event you ticked has no stored scan for 3 h', priority: 2, tags: ['hourglass'], desktop: true, phone: true },
+    /* the scan PC picked for an event (docs/plans/scan-devices.md P16-P18): to that PC's owner */
+    { key: 'scanTakeover', title: 'Scan PC offline', label: "The PC picked to scan an event couldn't, so the team's PCs scanned it (to the PC's owner, once per outage)", priority: 3, tags: ['computer'], desktop: true, phone: true },
+    { key: 'scanFailedPc', title: 'Scheduled scan failed', label: 'A scheduled scan on a PC you picked for an event failed (once until it works again)', priority: 3, tags: ['warning'], desktop: true, phone: true },
+    /* price watch (docs/plans/price-watch.md T12): your own listings, to you alone */
+    { key: 'priceAhead', title: 'Competitor ahead', label: 'Price watch: a cheaper listing moved ahead of one of yours (with an Update price button)', priority: 4, tags: ['chart_with_downwards_trend'], desktop: true, phone: true, through: true },
+    { key: 'priceUpdated', title: 'Price updated', label: 'Price watch: your price was changed on viagogo', priority: 3, tags: ['white_check_mark'], desktop: true, phone: true, through: true },
+    { key: 'priceUpdateFailed', title: 'Price update failed', label: 'Price watch: an Update price did not go through, and why', priority: 4, tags: ['x'], desktop: true, phone: true, through: true },
+    /* Sync listings pressed in the app (core/listingsync.js): to you alone */
+    { key: 'listSyncStarted', title: 'Listing sync started', label: 'Sync listings: your PC started reading your viagogo listings', priority: 3, tags: ['arrows_counterclockwise'], desktop: false, phone: true, through: true, inbox: true },
+    { key: 'listSyncDone', title: 'Listing sync done', label: 'Sync listings: done, with what was new or changed', priority: 3, tags: ['white_check_mark'], desktop: true, phone: true, through: true, inbox: true },
+    { key: 'listSyncFailed', title: 'Listing sync failed', label: 'Sync listings: it did not go through, and why', priority: 4, tags: ['x'], desktop: true, phone: true, through: true, inbox: true },
+    { key: 'pricePcOffline', title: 'Price watch PC offline', label: 'Price watch: your price watch PC has been offline for 15 minutes (once per outage)', priority: 3, tags: ['computer'], desktop: true, phone: true },
     /* about the tickets you bought (core/ticketalerts.js): yours alone */
     { key: 'noTickets', title: 'No tickets yet', label: 'Tickets not here yet, 7 and 2 days before the event', priority: 4, tags: ['tickets'], desktop: true, phone: true },
     { key: 'reservedLong', title: 'Reservation not confirmed', label: 'A reservation not confirmed after 48 hours', priority: 4, tags: ['hourglass'], desktop: true, phone: true },
@@ -83,6 +97,15 @@
      * background tab, this often in minutes: 0 (off), 60, 120, 180, 360, 720
      * or 1440. An event can have its own (events.extra.listScan). Team. */
     listScanMin: 60,
+    /* Price watch (docs/plans/price-watch.md T2), each person's: the PC that
+     * watches their listings and changes their prices (one of their own,
+     * signed in to viagogo; '' = none), how often (10, 15, 20 or 30 min; an
+     * event can have its own), the gap to stay below a competitor (in the
+     * listing's currency) and the most one update may lower a price (a share,
+     * 0.01-0.25: viagogo itself warns from 30 %). */
+    priceWatch: { device: '', everyMin: 15, gap: 2, maxDrop: 0.10 },
+    /* Sync listings from the app (core/listingsync.js): the PC that runs it; '' = the Price watch PC */
+    listingSync: { device: '' },
     /* this PC takes part in the scheduled viagogo scans (one PC at a time
      * for the team, through a lease; D17). Before 7.17.0 it was the scan an
      * opened event page ran by itself. This PC only. */
@@ -203,6 +226,23 @@
     return out;
   }
 
+  /* Price watch's settings, kept in range (the database clamps the max drop alike) */
+  function priceWatchOf(v) {
+    const d = DEFAULTS.priceWatch, x = v && typeof v === 'object' ? v : {};
+    const gap = Number(x.gap);
+    return {
+      device: typeof x.device === 'string' ? x.device.trim().slice(0, 100) : '',
+      everyMin: pick(Number(x.everyMin), [10, 15, 20, 30], d.everyMin),
+      gap: x.gap === null || x.gap === '' || !Number.isFinite(gap) || gap <= 0 ? d.gap : Math.min(50, Math.round(gap * 100) / 100),
+      maxDrop: frac(x.maxDrop, d.maxDrop, 0.01, 0.25)
+    };
+  }
+
+  function listingSyncOf(v) {
+    const x = v && typeof v === 'object' ? v : {};
+    return { device: typeof x.device === 'string' ? x.device.trim().slice(0, 100) : '' };
+  }
+
   function normalize(raw) {
     const s = Object.assign({}, DEFAULTS, raw || {});
     const out = {
@@ -234,7 +274,9 @@
       fxOverride: fxOverrideOf(s.fxOverride),
       buyLimits: buyLimitsOf(s.buyLimits, /^[a-z0-9-]+$/i),
       eventBuyLimits: buyLimitsOf(s.eventBuyLimits, /^[a-z0-9-]+:\S+$/i),
-      vgScore: vgScoreOf(s.vgScore)
+      vgScore: vgScoreOf(s.vgScore),
+      priceWatch: priceWatchOf(s.priceWatch),
+      listingSync: listingSyncOf(s.listingSync)
     };
 
     const q = Object.assign({}, DEFAULTS.quiet, s.quiet || {});
@@ -306,6 +348,8 @@
     /* the double-sale alarm shows on every PC signed in as you, even a silent one */
     const def = notifyType(type);
     if (def && def.locked) return { show: true, why: '' };
+    /* Sync listings: in Inbox, never a pop-up on a PC */
+    if (def && def.inbox) return { show: false, why: 'shown in Inbox only' };
     const pc = (cfg && cfg.pcNotify) || DEFAULTS.pcNotify;
     const route = ((cfg && cfg.notify) || {})[type] || {};
     if (pc.mode === 'off') return { show: false, why: 'desktop alerts are off on this PC' };
@@ -315,7 +359,7 @@
     if (!on) return { show: false, why: 'switched off on this PC' };
     const q = pc.quiet;
     const quiet = q.enabled && SK.util.inDailyWindow(at || new Date(), q.from, q.to)
-      && !(type === 'available' && q.allowAvailable);
+      && !(type === 'available' && q.allowAvailable) && !(def && def.through);
     return quiet ? { show: false, why: 'quiet hours on this PC' } : { show: true, why: '' };
   }
 

@@ -129,6 +129,31 @@
     return i;
   }
 
+  /* Makes a box take a price or any number with decimals. It becomes a text
+   * box, because type=number reads "12,5" as empty; a comma turns into a dot
+   * as it is typed (SK.profit.typedNumber), and phones show the decimal pad.
+   * The cleaning runs before any other input listener, so they all read the
+   * clean value. */
+  function decimalInput(input) {
+    input.type = 'text';
+    input.inputMode = 'decimal';
+    input.autocomplete = 'off';
+    input.spellcheck = false;
+    input.addEventListener('input', e => {
+      const before = input.value;
+      const pasted = e.inputType === 'insertFromPaste' || e.inputType === 'insertFromDrop';
+      const clean = SK.profit.typedNumber(before, pasted);
+      if (clean === before) return;
+      const at = input.selectionStart;
+      input.value = clean;
+      if (!pasted && at !== null && document.activeElement === input) {
+        const c = SK.profit.typedNumber(before.slice(0, at)).length;
+        input.setSelectionRange(c, c);
+      }
+    }, true);
+    return input;
+  }
+
   function textInput(value, onChange, placeholder) {
     const i = el('input');
     i.type = 'text';
@@ -312,6 +337,8 @@
       top.append(why);
     }
     if (r.client) top.append(el('span', 'client', r.client));
+    const below = minBadge(r.minProfit);
+    if (below) top.append(below);
     top.append(el('span', 'spacer'));
     /* the short link sits in the busy top row; the longer profit goes on the line below */
     if (r.listingUrl) {
@@ -384,7 +411,7 @@
         labelled('Listing ID', textInput(r.listing, v => mutate(ctx, r.id, { listing: v }), 'viagogo listing'))
       );
       if (!bought) knobs.append(checkbox('Seats side by side', r.together !== false, v => mutate(ctx, r.id, { together: v }), 'wide'));
-      knobs.append(moneyBox(r), buyField(ctx, r));
+      knobs.append(moneyBox(r), buyField(ctx, r), minField(ctx, 'request', r.id, r.minProfit));
       const acts = el('div', 'acts wide');
       const url = r.sectorUrl || (ev && ev.url);
       if (url) acts.append(button(r.sectorUrl ? 'Open sector ↗' : 'Open event ↗', 'mini', () => ctx.openUrl(url)));
@@ -496,10 +523,7 @@
       return box;
     }
     const head = el('div', 'calc-head');
-    const input = el('input');
-    input.type = 'number';
-    input.min = '0';
-    input.step = '1';
+    const input = decimalInput(el('input'));
     input.value = String(o.price !== undefined && o.price !== '' ? o.price : L.price || '');
     input.setAttribute('aria-label', 'A sell price to try');
     head.append(el('span', 'calc-label', `Sell price${L.currency ? ' (' + L.currency + ')' : ''}`), input);
@@ -548,11 +572,11 @@
 
   /* What to ask to get 1.5, 2, 2.5 or 3 times what the tickets cost. They sit
    * under the prices as references; pressing one fills the ask in. */
-  function targetChips(breakEven, currency, onPick) {
+  function targetChips(breakEven, currency, onPick, label) {
     const P = SK.profit;
     if (!(breakEven > 0)) return null;
     const box = el('div', 'calc-targets');
-    box.append(el('span', 'pcalc-label', 'Ask for'));
+    box.append(el('span', 'pcalc-label', label || 'Ask for'));
     for (const w of P.WIN_TARGETS) {
       const price = P.askFor(breakEven, w);
       const chip = button(`×${w} ${P.formatMoney(price, currency)}`, 'mini chip',
@@ -571,17 +595,21 @@
     const o = opts || {};
     const box = el('div', 'calc pcalc');
     const rates = (st.fx && st.fx.rates) || {};
-    const learned = P.keepRatio(st.listings);
+    /* each market's share, learned from your own listings on it; StubHub
+     * with none keeps 12 % (core/profit.js KEEP) */
+    const pct = r => Math.round(r * 1000) / 10;
+    const learned = P.keepRatio(st.listings, 'viagogo');
+    const shLearned = P.keepRatio(st.listings, 'stubhub');
     const d = Object.assign(
       { buy: '', buyCurrency: P.BASE, sell: '', sellCurrency: 'USD', tickets: 1,
-        keepPct: learned ? Math.round(learned * 1000) / 10 : 100 },
+        keepPct: pct(learned || P.keepOf('viagogo')) },
       o.value || {}
     );
+    if (d.shKeepPct === undefined || d.shKeepPct === null || d.shKeepPct === '') d.shKeepPct = pct(shLearned || P.keepOf('stubhub'));
 
     const money = (label, key, curKey) => {
       const row = el('div', 'pcalc-row');
-      const input = numberInput(d[key], 0, v => { d[key] = v; changed(); }, '0');
-      input.step = 'any';
+      const input = decimalInput(numberInput(d[key], 0, v => { d[key] = v; changed(); }, '0'));
       input.addEventListener('input', () => { d[key] = input.value; draw(); });
       const sel = el('select');
       for (const c of P.CURRENCIES) {
@@ -597,13 +625,15 @@
 
     const tickets = numberInput(d.tickets, 1, v => { d.tickets = v; changed(); });
     tickets.addEventListener('input', () => { d.tickets = tickets.value; draw(); });
-    const keep = numberInput(d.keepPct, 0, v => { d.keepPct = v; changed(); });
-    keep.step = 'any';
-    keep.max = '100';
+    const keep = decimalInput(numberInput(d.keepPct, 0, v => { d.keepPct = v; changed(); }));
     keep.addEventListener('input', () => { d.keepPct = keep.value; draw(); });
+    const shKeep = decimalInput(numberInput(d.shKeepPct, 0, v => { d.shKeepPct = v; changed(); }));
+    shKeep.addEventListener('input', () => { d.shKeepPct = shKeep.value; draw(); });
     const bottom = el('div', 'pcalc-row');
     bottom.append(el('span', 'pcalc-label', 'Tickets'), tickets,
       el('span', 'pcalc-label wide', 'viagogo pays'), keep, el('span', 'pcalc-label', '%'));
+    const bottomSh = el('div', 'pcalc-row');
+    bottomSh.append(el('span', 'pcalc-label wide', 'StubHub pays'), shKeep, el('span', 'pcalc-label', '%'));
 
     const targets = el('div', 'calc-target-host');
     const out = el('div', 'calc-out');
@@ -613,35 +643,45 @@
       out.append(r);
     };
 
+    /* the asks for x1.5 … x3 on each market: its share moves them */
     function drawTargets() {
       targets.textContent = '';
-      const be = P.breakEvenAsk({ buy: d.buy, buyCurrency: d.buyCurrency, sellCurrency: d.sellCurrency, keep: Number(d.keepPct) / 100 }, rates);
-      const chips = targetChips(be, d.sellCurrency, price => {
+      const pick = price => {
         d.sell = price;
         const input = box.querySelectorAll('.pcalc-row input')[1];
         if (input) input.value = String(price);
         changed();
-      });
-      if (chips) targets.append(chips);
+      };
+      for (const [label, k] of [['viagogo', d.keepPct], ['StubHub', d.shKeepPct]]) {
+        const be = P.breakEvenAsk({ buy: d.buy, buyCurrency: d.buyCurrency, sellCurrency: d.sellCurrency, keep: Number(k) / 100 }, rates);
+        const chips = targetChips(be, d.sellCurrency, pick, label);
+        if (chips) targets.append(chips);
+      }
     }
 
     function draw() {
       drawTargets();
       out.textContent = '';
-      const q = P.quote({
+      const quoteAt = k => P.quote({
         buy: d.buy, buyCurrency: d.buyCurrency, sell: d.sell, sellCurrency: d.sellCurrency,
-        tickets: d.tickets, keep: Number(d.keepPct) / 100
+        tickets: d.tickets, keep: Number(k) / 100
       }, rates);
+      const q = quoteAt(d.keepPct);
       if (q.missing === 'sell') { out.append(el('p', 'note', 'Type what you would ask per ticket.')); return; }
       if (q.missing === 'rate') { out.append(el('p', 'note warn-line', `No rate for ${q.currency} yet — it arrives with the next reading of the rates (every 12 hours), or type one in Settings → Money.`)); return; }
-      const perTicket = Number(d.sell) * q.ratio;
-      row('viagogo pays you', `${P.formatMoney(perTicket, d.sellCurrency)} each · ${P.formatMoney(perTicket * q.tickets, d.sellCurrency)} for ${q.tickets}`);
-      row('That is', `${P.formatLek(q.payoutL)} each`);
-      if (q.missing === 'buy') { out.append(el('p', 'note', 'Add what the tickets cost to see the profit.')); return; }
-      row('They cost', `${P.formatLek(q.costL)} each`);
-      row('Profit', `${P.formatLek(q.perTicket, true)} each · ${P.formatLek(q.total, true)} in all ${P.winRateText(q.winRate)}`,
-        'sum ' + (q.total >= 0 ? 'up' : 'dn'));
-      row('Break-even ask', P.formatMoney(q.breakEven, d.sellCurrency), Number(d.sell) < q.breakEven ? 'dn' : '');
+      if (q.missing !== 'buy') row('They cost', `${P.formatLek(q.costL)} each`);
+      /* the same ask on each market: what it pays, and what that leaves you */
+      for (const [name, k] of [['viagogo', d.keepPct], ['StubHub', d.shKeepPct]]) {
+        const m = quoteAt(k);
+        const perTicket = Number(d.sell) * m.ratio;
+        row(`${name} pays you`, `${P.formatMoney(perTicket, d.sellCurrency)} each · ${P.formatMoney(perTicket * m.tickets, d.sellCurrency)} for ${m.tickets}`, 'pcalc-mk');
+        row('That is', `${P.formatLek(m.payoutL)} each`);
+        if (m.missing === 'buy') continue;
+        row('Profit', `${P.formatLek(m.perTicket, true)} each · ${P.formatLek(m.total, true)} in all ${P.winRateText(m.winRate)}`,
+          'sum ' + (m.total >= 0 ? 'up' : 'dn'));
+        row('Break-even ask', P.formatMoney(m.breakEven, d.sellCurrency), Number(d.sell) < m.breakEven ? 'dn' : '');
+      }
+      if (q.missing === 'buy') out.append(el('p', 'note', 'Add what the tickets cost to see the profit.'));
     }
 
     function changed() {
@@ -649,10 +689,11 @@
       if (o.onChange) o.onChange(Object.assign({}, d));
     }
 
-    box.append(money('Buy', 'buy', 'buyCurrency'), money('Ask', 'sell', 'sellCurrency'), bottom, targets, out);
+    box.append(money('Buy', 'buy', 'buyCurrency'), money('Ask', 'sell', 'sellCurrency'), bottom, bottomSh, targets, out);
     draw();
     const note = [SK.profit.fxNote(st.fx),
-      learned ? `viagogo's share learned from your listings` : 'no listings read yet — set the share yourself'].join(' · ');
+      learned ? `viagogo's share learned from your listings` : 'no viagogo listings read yet — set the share yourself',
+      shLearned ? `StubHub's from yours there` : `StubHub's: ${pct(P.keepOf('stubhub'))} % until a StubHub listing of yours is read`].join(' · ');
     box.append(el('div', 'mnote', note));
     return box;
   }
@@ -689,6 +730,9 @@
     } else if (p && p.missing === 'rate' && p.payoutL !== undefined) {
       row('Profit', `waiting for the ${p.currency} rate`);
     }
+    const mp = r.minProfit;
+    if (mp && L && mp.price) row(`Lowest price for your minimum${mp.soldTickets ? ` · ${mp.left} left` : ''}`, `${P.formatMoney(mp.price, mp.currency)}${mp.below ? ` · ${P.pctText(mp.pct)} under` : ''}`, mp.below ? 'dn' : '');
+    else if (mp && mp.reached) row('Minimum profit', 'already reached');
     for (const t of r.teamPrices || []) row(`Team · ${t.owner}`, `${P.formatMoney(t.price, t.currency)} · ${t.tickets} listed${t.market === 'stubhub' ? ' · StubHub' : ''}`);
     if (L) {
       const typed = (p.manualRates || []).length ? ` (typed: ${p.manualRates.join(', ')})` : '';
@@ -700,10 +744,7 @@
   /* a price typed on the request wins over the site's; empty = the site's */
   function buyField(ctx, r) {
     const wrap = el('div', 'buyfield');
-    const amount = el('input');
-    amount.type = 'number';
-    amount.min = '0';
-    amount.step = 'any';
+    const amount = decimalInput(el('input'));
     amount.value = r.buyPrice > 0 ? String(r.buyPrice) : '';
     amount.placeholder = r.buy && r.buy.source !== 'typed' ? `site: ${r.buy.amount}` : 'per ticket';
     amount.addEventListener('change', () => mutate(ctx, r.id, { buyPrice: amount.value === '' ? null : Number(amount.value) }));
@@ -717,6 +758,61 @@
     cur.addEventListener('change', () => mutate(ctx, r.id, { buyCurrency: cur.value }));
     wrap.append(amount, cur);
     return labelled('Buy price per ticket (empty = from the site)', wrap, 'wide');
+  }
+
+  /* ---------------- minimum profit (docs/plans/min-profit.md) ------- */
+
+  /* "Below minimum −3%": the listing's price, as last read, is under the lowest
+   * price that keeps its minimum. A badge only, never a notification (M7). */
+  function minBadge(mp) {
+    if (!mp || !mp.below) return null;
+    const P = SK.profit;
+    const b = el('span', 'pill below-min', `Below minimum −${P.pctText(mp.pct)}`);
+    b.title = `The price is under ${P.formatMoney(mp.price, mp.currency)}, the lowest that keeps your ${P.formatLek(mp.perTicket)}/ticket minimum${mp.source === 'default' ? ' (x1.3 default)' : ''}.`;
+    return b;
+  }
+
+  /* what the field says under or beside it: the floor, the sold part, the lock */
+  function minNote(mp) {
+    const P = SK.profit;
+    if (!mp) return '';
+    if (mp.locked) return mp.why === 'over' ? 'Locked: the event is over.' : 'Locked: the whole listing is sold.';
+    if (mp.missing === 'buy') return 'Add a buy price to check this.';
+    if (mp.reached) return "Already reached by what's sold: any price keeps it.";
+    if (!mp.price) return '';
+    const sold = mp.soldTickets ? ` · ${mp.left} left, ${P.formatLek(mp.earnedL)} already in` : '';
+    return `Lowest price ${P.formatMoney(mp.price, mp.currency)}${sold}`;
+  }
+
+  /* The least profit per ticket you accept, in lek. Empty: x1.3 of the cost,
+   * shown greyed; clearing it brings x1.3 back. Locked (read-only) once the
+   * whole listing is sold or the event is over. kind 'request' | 'listing'. */
+  function minField(ctx, kind, id, mp, compact) {
+    const P = SK.profit;
+    const m = mp || {};
+    const amount = decimalInput(el('input'));
+    amount.className = 'minfield';
+    amount.value = m.typed !== null && m.typed !== undefined ? String(m.typed) : '';
+    amount.placeholder = m.source === 'default' && m.perTicket !== null ? `x1.3 default: ${P.formatLek(m.perTicket)}` : m.missing === 'buy' ? 'add a buy price first' : 'lek per ticket';
+    amount.title = 'The least profit per ticket you accept, in lek. Empty uses x1.3 of what a ticket cost. Only you see it.';
+    amount.disabled = !!m.locked;
+    amount.addEventListener('click', e => e.stopPropagation());
+    amount.addEventListener('change', async () => {
+      try { await send('setMinProfit', { kind, id, lek: amount.value === '' ? null : Number(amount.value) }); }
+      catch (e) { ctx.notice(e.message, true); }
+      ctx.refresh(true);
+    });
+    const note = minNote(m);
+    if (compact) {
+      const wrap = el('div', 'buyline minline' + (m.below ? ' below' : ''));
+      wrap.append(el('span', 'buylabel', 'Min'), amount, el('span', 'buylabel', 'L'));
+      if (note) wrap.append(el('span', 'note', note));
+      return wrap;
+    }
+    const wrap = el('div', 'buyfield minline' + (m.below ? ' below' : ''));
+    wrap.append(amount);
+    if (note) wrap.append(el('span', 'note', note));
+    return labelled('Minimum profit per ticket (L, empty = x1.3)', wrap, 'wide');
   }
 
   /* Options is how close a request is to failing, so fewest-first puts what
@@ -898,6 +994,8 @@
       }
     }
     if (l.tickets !== null && l.tickets !== undefined) top.append(el('span', 'chip', U.plural(l.tickets, 'ticket')));
+    const below = minBadge(l.minProfit);
+    if (below) top.append(below);
     top.append(el('span', 'spacer'));
     const chip = profitChip(l.money);
     if (chip) top.append(chip);
@@ -926,6 +1024,8 @@
      * site's section price, and it is what makes a profit possible at all on
      * an event nobody tracks. */
     if (o.onBuy) li.append(buyRow(l, o));
+    /* the least profit you accept on it (docs/plans/min-profit.md), yours alone */
+    if (o.onBuy && l.minProfit) li.append(minField(ctx, 'listing', l.id, l.minProfit, true));
 
     /* a StubHub listing is sold by hand here (or in the app); viagogo's buttons are not its */
     if (sh) {
@@ -1131,10 +1231,7 @@
   function buyRow(l, o) {
     const P = SK.profit;
     const wrap = el('div', 'buyline');
-    const amount = el('input');
-    amount.type = 'number';
-    amount.min = '0';
-    amount.step = 'any';
+    const amount = decimalInput(el('input'));
     amount.value = l.buyPrice > 0 ? String(l.buyPrice) : '';
     amount.placeholder = l.buy && l.buy.source !== 'typed on the listing' ? String(l.buy.amount) : 'per ticket';
     amount.title = 'What one of these tickets cost you. Empty uses the ticket site\'s price where there is one.';
@@ -1537,7 +1634,9 @@
    * o: { event: the state's event (with .features), host: where help opens,
    *      onClose(), onFix(fix, event): 'addSite' | 'addViagogo' (the page's
    *      own flows; without it those two show no button) } */
-  const FIX_LABEL = { addSite: 'Add ticket-site link', addViagogo: 'Edit event', sweepDefault: 'Sweep: Default', putBack: 'Put it back' };
+  const FIX_LABEL = { addSite: 'Add ticket-site link', addViagogo: 'Edit event', sweepDefault: 'Sweep: Default', putBack: 'Put it back', pricePc: 'Settings → Price watch' };
+  /* fixes only the popup can do (it passes onFix) */
+  const POPUP_FIX = new Set(['addSite', 'addViagogo', 'pricePc']);
   function featuresForm(ctx, o) {
     const F = SK.features;
     const ev = o.event;
@@ -1587,7 +1686,21 @@
         /* a box that can't run here can't be ticked; one already ticked can be unticked */
         if (s.state === 'cannot' && !s.ticked) cb.querySelector('input').disabled = true;
         line.append(cb);
-        if (f.number) {
+        if (f.number && f.number.choices) {
+          /* a number with set choices and no default of its own (Price
+           * watch's every): your setting, or one of them for this event */
+          const yours = f.key === 'priceWatch' && ctx.state && ctx.state.settings && ctx.state.settings.priceWatch
+            ? ctx.state.settings.priceWatch.everyMin : null;
+          const sel = el('select', 'ff-num');
+          const cur = view.numbers[f.number.key];
+          const add = (value, label) => { const opt = el('option', null, label); opt.value = value; opt.selected = value === (cur === null || cur === undefined ? '' : String(cur)); sel.append(opt); };
+          add('', `your setting${yours ? ` (${yours} ${f.number.unit})` : ''}`);
+          for (const c of f.number.choices) add(String(c), `${c} ${f.number.unit}`);
+          sel.disabled = !s.ticked;
+          sel.title = s.ticked ? `${f.label}: how often, for this event` : 'Tick the box to change it';
+          sel.addEventListener('change', () => save(null, { [f.number.key]: sel.value === '' ? null : Number(sel.value) }));
+          line.append(el('span', 'ff-num-label', f.number.label), sel);
+        } else if (f.number) {
           const n = numberInput(view.numbers[f.number.key], f.number.min, v => {
             const bad = F.numberError(f.number.key, v);
             if (bad) { if (ctx.notice) ctx.notice(`${f.label}: ${bad}.`, true); return; }
@@ -1602,7 +1715,7 @@
         row.append(line);
         const notes = el('div', 'ff-notes');
         if (s.text) notes.append(el('span', 'ff-state', s.text));
-        if (s.fix && FIX_LABEL[s.fix] && (o.onFix || (s.fix !== 'addSite' && s.fix !== 'addViagogo'))) {
+        if (s.fix && FIX_LABEL[s.fix] && (o.onFix || !POPUP_FIX.has(s.fix))) {
           const b = button(FIX_LABEL[s.fix], 'mini', () => fix(s.fix, b));
           notes.append(b);
         }
@@ -1617,6 +1730,57 @@
   }
 
   /* the event's "Features: Watch seats — you, Ana · Last sale — Aldo" line, or null */
+  /* The PC that runs an event's scheduled listing scans
+   * (docs/plans/scan-devices.md P5, P6, P11), in the popup and the drawer.
+   * o: { pcs: [{ id, label, thisPc }] (SK.listScan.pickable + pickLabel),
+   *      value: the picked id ('' none), prefix?: each option's lead-in,
+   *      cls?, disabled?, onChange(id) } -> a select */
+  function scanPcSelect(o) {
+    const sel = el('select', o.cls || 'auto-select');
+    const lead = o.prefix === undefined ? 'Scan PC: ' : o.prefix;
+    const value = String(o.value || '');
+    const add = (v, label) => {
+      const opt = el('option', null, lead + label);
+      opt.value = v;
+      opt.selected = v === value;
+      sel.append(opt);
+    };
+    add('', (lead ? "the team's PCs" : "Team's PCs") + ' (none picked)');
+    const pcs = o.pcs || [];
+    for (const pc of pcs) add(pc.id, pc.label + (pc.thisPc ? ' (this PC)' : ''));
+    if (value && !pcs.some(pc => pc.id === value)) add(value, 'a PC no longer on the list');
+    sel.disabled = !!o.disabled;
+    sel.title = 'The PC that runs this event\'s scheduled listing scans, in a background tab (shared with the team). '
+      + 'Its "Take part in scheduled listing scans" switch must be on. While it is offline (15 min) or can\'t scan, the team\'s PCs take over and its owner is told.';
+    sel.addEventListener('change', () => o.onChange && o.onChange(sel.value));
+    return sel;
+  }
+
+  /* Price watch on an event (docs/plans/price-watch.md §3, PW30), in the
+   * popup's ⋯ menu and the drawer's Automatic scans box: off, on at your
+   * own interval, or on every 10-30 minutes for this event.
+   * o: { on, every: this event's own minutes (null = yours), yours: your
+   *      setting's minutes, prefix?, cls?, disabled?, onChange({ on, every }) } */
+  function priceWatchSelect(o) {
+    const sel = el('select', o.cls || 'auto-select');
+    const lead = o.prefix === undefined ? 'Price watch: ' : o.prefix;
+    const value = !o.on ? 'off' : o.every ? String(o.every) : '';
+    const add = (v, label) => {
+      const opt = el('option', null, lead + label);
+      opt.value = v;
+      opt.selected = v === value;
+      sel.append(opt);
+    };
+    add('off', 'off');
+    add('', `on · every ${o.yours || 15} min (your setting)`);
+    for (const m of (SK.pricewatch ? SK.pricewatch.EVERY_CHOICES : [10, 15, 20, 30])) add(String(m), `on · every ${m} min`);
+    sel.disabled = !!o.disabled;
+    sel.title = 'Price watch (yours): your price watch PC compares your viagogo listings on this event with the cheapest '
+      + 'competitors in their section, tells you when one is ahead, and offers Update price (Settings → Price watch)';
+    sel.addEventListener('change', () => o.onChange && o.onChange(sel.value === 'off' ? { on: false, every: o.every || null } : { on: true, every: sel.value === '' ? null : Number(sel.value) }));
+    return sel;
+  }
+
   /* Pick sectors (docs/plans/listing-scans.md D7), in the drawer and the
    * popup: an event's sectors as ticks, grouped by stand when its venue has
    * them (a stand's tick ticks its sectors).
@@ -2301,13 +2465,13 @@
   }
 
   SK.ui = {
-    alive, requestMatches, searchInput, matchSectors, connectionNote, retrySync, recentError, profitChip, moneyBox, calculator, priceCalculator, teamLine, messageBox,
+    alive, requestMatches, searchInput, matchSectors, connectionNote, retrySync, recentError, profitChip, moneyBox, minBadge, minField, minNote, calculator, priceCalculator, teamLine, messageBox,
     updateRequiredOf, updateRequiredCard, updateNowButton,
     el, secText, secEl, send, applyTheme, typingIn, statusClass, eventOf, siteOf, sectorIn,
-    button, dot, labelled, checkbox, numberInput, textInput, segmented, busy,
+    button, dot, labelled, checkbox, numberInput, decimalInput, textInput, segmented, busy,
     helpButton, openHelp, priceChips, fieldBox, sectorPicker, requestCard, requestList, addForm, sectorCard, sectorLabel, sectorHintText,
     listingCard, listingGroups, forgetListingsButton, listingTotals, listingStateHint, trackToggle, sortRequests, sortListings,
     stagePill, stageCounts, vitalBanner,
-    linkChips, venuePicker, venueForm, shortenBox, eventForm, featuresForm, featuresLine, sectorChecklist
+    linkChips, venuePicker, venueForm, shortenBox, eventForm, featuresForm, featuresLine, sectorChecklist, scanPcSelect, priceWatchSelect
   };
 })(globalThis);

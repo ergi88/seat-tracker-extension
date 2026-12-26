@@ -22,6 +22,23 @@ test('money as the sites write it', () => {
   assert.equal(P.parseNumber('1,045'), 1045);
 });
 
+test('a price box takes a comma or a dot, typed or pasted', () => {
+  assert.equal(P.typedNumber('12,5'), '12.5');
+  assert.equal(P.typedNumber('12,'), '12.');
+  assert.equal(P.typedNumber(',5'), '.5');
+  assert.equal(P.typedNumber('1.2.5'), '1.25');
+  assert.equal(P.typedNumber('1,2.5'), '1.25');
+  assert.equal(P.typedNumber('84.00'), '84.00');
+  assert.equal(P.typedNumber(' $84a '), '84');
+  assert.equal(P.typedNumber('-3'), '3');
+  assert.equal(P.typedNumber(''), '');
+  assert.equal(P.typedNumber(null), '');
+  assert.equal(P.typedNumber('1.045,50', true), '1045.5');
+  assert.equal(P.typedNumber('1,045.50', true), '1045.5');
+  assert.equal(P.typedNumber('84,50', true), '84.5');
+  assert.equal(P.typedNumber('abc', true), '');
+});
+
 test('eBileta price block, in the seat page and as page text', () => {
   const block = `<div class="tabprezzi" id="ordine-0">
       <div class="colore-ordine" style="background: #FF0000;"></div>
@@ -161,6 +178,12 @@ test("viagogo's share is learned from the listings it has paid out on", () => {
   assert.ok(Math.abs(P.keepRatio([{ money: { ratio: 0.9 } }, { money: { ratio: 0.8 } }]) - 0.85) < 1e-9, 'the middle of an even list');
   assert.equal(P.keepRatio([{ money: { missing: 'buy' } }, {}, null]), null, 'nothing to learn from');
   assert.equal(P.keepRatio([]), null);
+  /* each market learned apart: StubHub's listings never move viagogo's share */
+  const mixed = [{ money: { ratio: 0.9 } }, { market: 'viagogo', money: { ratio: 0.92 } }, { market: 'stubhub', money: { ratio: 0.85 } }];
+  assert.equal(P.keepRatio(mixed, 'stubhub'), 0.85);
+  assert.ok(Math.abs(P.keepRatio(mixed, 'viagogo') - 0.91) < 1e-9, 'a listing with no market is viagogo\'s');
+  assert.equal(P.keepRatio([{ market: 'viagogo', money: { ratio: 0.9 } }], 'stubhub'), null, 'no StubHub listing: nothing learned');
+  assert.equal(P.keepOf('stubhub'), 0.88);
 });
 
 test('the prices to aim at: x1.5, x2, x2.5, x3 of what the tickets cost', () => {
@@ -185,4 +208,179 @@ test('the prices to aim at: x1.5, x2, x2.5, x3 of what the tickets cost', () => 
   assert.equal(P.askFor(50, 0), null);
   /* viagogo keeping nothing: the ask is simply the multiple of the cost */
   assert.equal(P.askFor(P.breakEvenAsk({ buy: 10, buyCurrency: 'ALL', sellCurrency: 'ALL', keep: 1 }, rates), 2), 20);
+});
+
+/* ---------------- minimum profit (docs/plans/min-profit.md) ---------------- */
+
+test('minimum profit: the listing wins, then the request, then x1.3 of the cost', () => {
+  assert.deepEqual(P.minProfit({ listing: 3000, request: 2000, costL: 8000 }), { perTicket: 3000, source: 'listing' });
+  assert.deepEqual(P.minProfit({ listing: '', request: '2000', costL: 8000 }), { perTicket: 2000, source: 'request' });
+  /* a typed 0 is a choice, not "nothing typed" */
+  assert.deepEqual(P.minProfit({ listing: 0, costL: 8000 }), { perTicket: 0, source: 'listing' });
+  const d = P.minProfit({ listing: null, request: undefined, costL: 8000 });
+  assert.equal(d.source, 'default');
+  near(d.perTicket, 2400);
+  /* nothing typed and no cost: nothing to go by (C1) */
+  assert.deepEqual(P.minProfit({}), { missing: 'buy' });
+  assert.deepEqual(P.minProfit({ request: -5, costL: 0 }), { missing: 'buy' });
+  assert.equal(P.DEFAULT_WIN, 1.3);
+});
+
+test('minimum profit: what each marketplace hands over', () => {
+  assert.equal(P.keepOf('viagogo'), 0.9);
+  assert.equal(P.keepOf('stubhub'), 0.88);
+  assert.equal(P.keepOf('elsewhere'), 0.9);
+  assert.equal(P.keepOf(), 0.9);
+});
+
+test('minimum profit: the floor is counted over the whole listing (C2)', () => {
+  const base = { costL: 8000, perTicket: 2400, sellRate: 83.36, ratio: 0.9 };
+  /* nothing sold yet: 4 tickets must bring in (8,000 + 2,400) x 4 = 41,600 L */
+  const fresh = P.minFloor(Object.assign({ left: 4, sold: [] }, base));
+  assert.equal(fresh.targetL, 41600);
+  assert.equal(fresh.needL, 41600);
+  assert.equal(fresh.reached, false);
+  assert.equal(fresh.price, 138.63);
+  /* the plan's example: 2 sold brought 24,000 L, so the 2 left need 17,600 L, 8,800 L each */
+  const later = P.minFloor(Object.assign({ left: 2, sold: [{ tickets: 2, payoutL: 24000 }] }, base));
+  assert.equal(later.total, 4);
+  assert.equal(later.earnedL, 24000);
+  assert.equal(later.needL, 17600);
+  assert.equal(later.price, 117.3);
+  /* the floor is rounded up, so asking it really keeps the minimum */
+  assert.ok(later.price * base.sellRate * base.ratio * 2 >= later.needL);
+  /* earlier sales already brought in the target: any price keeps it */
+  const done = P.minFloor(Object.assign({ left: 1, sold: [{ tickets: 3, payoutL: 50000 }] }, base));
+  assert.equal(done.reached, true);
+  assert.equal(done.price, null);
+  /* a free ticket still has a floor: the minimum itself */
+  assert.ok(P.minFloor(Object.assign({}, base, { costL: 0, left: 1 })).price > 0);
+  /* without a ratio the whole price is handed over */
+  assert.equal(P.minFloor({ costL: 0, perTicket: 100, left: 1, sellRate: 1 }).price, 100);
+});
+
+test('minimum profit: what the floor cannot do without', () => {
+  const base = { costL: 8000, perTicket: 2400, sellRate: 83.36, ratio: 0.9, left: 2 };
+  assert.deepEqual(P.minFloor(Object.assign({}, base, { costL: null })), { missing: 'buy' });
+  assert.deepEqual(P.minFloor(Object.assign({}, base, { perTicket: undefined })), { missing: 'buy' });
+  assert.deepEqual(P.minFloor(Object.assign({}, base, { sellRate: 0 })), { missing: 'rate' });
+  assert.deepEqual(P.minFloor(Object.assign({}, base, { left: 0 })), { missing: 'left' });
+});
+
+test('minimum profit: minimumOf puts the minimum and its floor together', () => {
+  const m = P.minimumOf({ costL: 8000, left: 4, sellRate: 83.36, ratio: 0.9 });
+  assert.equal(m.source, 'default');
+  near(m.perTicket, 2400);
+  assert.equal(m.price, 138.63);
+  const typed = P.minimumOf({ request: 1000, costL: 8000, left: 1, sellRate: 1, ratio: 1 });
+  assert.equal(typed.source, 'request');
+  assert.equal(typed.price, 9000);
+  assert.deepEqual(P.minimumOf({ left: 2, sellRate: 1 }), { missing: 'buy' });
+  /* no rate: no floor, but the minimum itself still shows */
+  assert.deepEqual(P.minimumOf({ costL: 8000, left: 2 }), { missing: 'rate', perTicket: 2400, source: 'default' });
+});
+
+test('minimum profit: how far under the floor a price is', () => {
+  assert.deepEqual(P.minCheck(90, 92.8), { below: true, pct: 3 });
+  assert.deepEqual(P.minCheck(92.8, 92.8), { below: false, pct: 0 });
+  assert.deepEqual(P.minCheck(100, 92.8), { below: false, pct: 0 });
+  assert.deepEqual(P.minCheck(0, 92.8), { below: false, pct: 0 });
+  assert.deepEqual(P.minCheck(90, null), { below: false, pct: 0 });
+  assert.equal(P.minCheck(92.5, 92.8).pct, 0.3);
+  assert.equal(P.pctText(3), '3%');
+  assert.equal(P.pctText(12.6), '13%');
+  assert.equal(P.pctText(0.4), '0.4%');
+  assert.equal(P.pctText(0.04), 'under 0.1%');
+});
+
+test('minimum profit: locked once the whole listing is sold or the event is over (M6)', () => {
+  assert.deepEqual(P.minLocked({ over: true, left: 4 }), { locked: true, why: 'over' });
+  assert.deepEqual(P.minLocked({ status: 'Sold' }), { locked: true, why: 'sold' });
+  assert.deepEqual(P.minLocked({ left: 0, soldTickets: 4 }), { locked: true, why: 'sold' });
+  /* part sold: still editable, the floor for the rest moves */
+  assert.deepEqual(P.minLocked({ status: 'Active', left: 2, soldTickets: 2 }), { locked: false, why: '' });
+  /* nothing listed and nothing sold is not "sold" */
+  assert.deepEqual(P.minLocked({ left: 0, soldTickets: 0 }), { locked: false, why: '' });
+  assert.deepEqual(P.minLocked(), { locked: false, why: '' });
+});
+
+test('minimum profit: the words under the price box', () => {
+  const m = P.minimumOf({ costL: 8000, left: 4, sellRate: 83.36, ratio: 0.9 });
+  const below = P.minLine(130, m, 'USD');
+  assert.equal(below.kind, 'below');
+  assert.equal(below.text, "You're setting $130.00, 6% under $138.63, the lowest price that keeps your 2,400 L/ticket minimum (x1.3 default).");
+  const ok = P.minLine(140, m, 'USD');
+  assert.equal(ok.kind, 'ok');
+  assert.equal(ok.text, '$140.00 keeps your 2,400 L/ticket minimum (x1.3 default) (the lowest is $138.63).');
+  assert.equal(P.minLine(null, m, 'USD').text, 'Lowest price for your 2,400 L/ticket minimum (x1.3 default): $138.63.');
+  const typed = P.minimumOf({ listing: 3000, costL: 8000, left: 1, sellRate: 1, ratio: 1 });
+  assert.ok(!/default/.test(P.minLine(10000, typed, 'ALL').text));
+  assert.equal(P.minLine(1, { missing: 'buy' }).text, 'Add a buy price to check your minimum profit.');
+  assert.equal(P.minLine(1, { missing: 'rate' }, 'GBP').text, "No exchange rate for GBP yet, so the minimum profit can't be checked.");
+  assert.equal(P.minLine(1, { missing: 'left' }).kind, 'missing');
+  assert.equal(P.minLine(1, { reached: true, price: null, perTicket: 2400 }).kind, 'reached');
+});
+
+test('minimum profit: minState, the one object every screen shows', () => {
+  /* a listing at $84, 6 left, 3,000 L typed on it (1,000 on its request: the listing wins) */
+  const l = P.minState({ listing: 3000, request: 1000, costL: 8000, price: 84, currency: 'USD', market: 'viagogo', left: 6, ratio: 0.9, sellRate: 83.36, status: 'Active' });
+  assert.equal(l.typed, 3000);
+  assert.equal(l.typedOn, 'listing');
+  assert.equal(l.source, 'listing');
+  assert.equal(l.price, 146.62);
+  assert.equal(l.below, true);
+  assert.equal(l.pct, 42.7);
+  assert.equal(l.locked, false);
+  /* nothing typed, no ratio: StubHub's 12 % */
+  const sh = P.minState({ costL: 8000, price: 200, currency: 'USD', market: 'stubhub', left: 2, sellRate: 83.36 });
+  assert.equal(sh.typed, null);
+  assert.equal(sh.source, 'default');
+  assert.equal(sh.ratio, 0.88);
+  assert.equal(sh.below, false);
+  /* part sold (C2): the sales count, and it stays editable */
+  const part = P.minState({ costL: 8000, request: 2400, price: 100, currency: 'USD', left: 2, sold: [{ tickets: 2, payoutL: 24000 }], ratio: 0.9, sellRate: 83.36, status: 'Active' });
+  assert.equal(part.price, 117.3);
+  assert.equal(part.soldTickets, 2);
+  assert.equal(part.earnedL, 24000);
+  assert.equal(part.locked, false);
+  /* sold whole: locked, its minimum still shown */
+  const sold = P.minState({ listing: 2000, costL: 8000, left: 0, sold: [{ tickets: 4, payoutL: 50000 }], status: 'Sold' });
+  assert.equal(sold.locked, true);
+  assert.equal(sold.why, 'sold');
+  assert.equal(sold.typed, 2000);
+  /* locked: no Below minimum any more, even priced under */
+  const late = P.minState({ listing: 3000, costL: 8000, price: 10, currency: 'USD', left: 2, sellRate: 83.36, over: true });
+  assert.equal(late.locked, true);
+  assert.equal(late.below, false);
+  /* a request alone: no buy price, nothing to check */
+  const none = P.minState({ left: 2 });
+  assert.equal(none.missing, 'buy');
+  assert.equal(none.below, false);
+});
+
+/* ---------------- a lot's money: face value, fees, total paid, Spent (2026-12-24) ---------------- */
+
+test('a lot: face value and total paid typed, the fees worked out', () => {
+  /* 2 tickets of 30 € face, 65.45 € paid for the order */
+  const m = P.lotMoney('30', '65.45', 2, 'EUR');
+  assert.deepEqual([m.price, m.fees, m.paid, m.problem], [30, 5.45, 65.45, '']);
+  const lot = { price: m.price, fees: m.fees, qty: 2, currency: 'EUR' };
+  assert.equal(P.paidOf(lot), 65.45);
+  assert.equal(P.eachOf(lot), 32.73, 'a ticket: the order shared evenly, to the cent');
+  assert.deepEqual([P.lotMoney('30', '', 2).fees, P.lotMoney('30', '', 2).paid], [0, 60], 'no total: no fees');
+  const nf = P.lotMoney('', '65.45', 2);
+  assert.deepEqual([nf.price, nf.fees], [32.72, 0.01], 'no face value: the total shared over the tickets, the cent left as fees');
+  assert.match(P.lotMoney('30', '50', 2, 'EUR').problem, /less than the face value of 2 tickets/, 'a total under the face values is refused');
+  assert.equal(P.paidOf({ price: null, fees: 5, qty: 2 }), null, 'no face value: no total');
+  assert.equal(P.paidOf({ price: 30, qty: 2 }), 60, 'a lot from before the fees: none');
+});
+
+test("a lot's Spent while auto: the total paid at the rate of the day it was bought", () => {
+  const fx = { '2026-12-01': { EUR: 100 }, '2026-12-10': { EUR: 98 } };
+  const lot = { price: 30, fees: 5.45, qty: 2, currency: 'EUR', boughtOn: '2026-12-05' };
+  near(P.autoSpent(lot, fx, {}, Date.parse('2026-12-20')), 6545);
+  near(P.autoSpent(Object.assign({}, lot, { boughtOn: '2026-12-12' }), fx, { EUR: 90 }, Date.parse('2026-12-20')), 6414.1, 0.02);
+  near(P.autoSpent(Object.assign({}, lot, { boughtOn: '' }), fx, { EUR: 90 }, Date.parse('2026-12-20')), 5890.5, 0.02);
+  assert.equal(P.autoSpent({ price: 1000, fees: 96, qty: 2, currency: 'ALL', boughtOn: '2026-12-05' }, fx, {}, Date.now()), 2096, 'in lek: what was paid');
+  assert.equal(P.autoSpent({ price: null, qty: 2, currency: 'EUR' }, fx, {}, Date.now()), null);
 });

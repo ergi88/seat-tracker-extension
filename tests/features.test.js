@@ -40,20 +40,25 @@ const row = (userId, eventKey, features, numbers) => F.normalize({ user_id: user
 const mapOf = (...rows) => Object.fromEntries(rows.map(r => [F.rowKey(r.userId, r.eventKey), r]));
 const ctx = (over) => Object.assign({ ev: ev(), archived: false, team: {}, scanned: true, summaryDaily: true, leftOut: [], now: NOW }, over);
 
-test('normalize: the eight keys, true or false; numbers whole and in range; defaults filled', () => {
+test('normalize: the nine keys, true or false; numbers whole and in range; defaults filled', () => {
   const r = F.normalize({ user_id: A, event_key: 'k', features: { seats: true, bogus: true, lastSale: 'yes', vgSales: false }, numbers: { vgSalesMin: 2000, vgPricePct: 7.4, x: 1 } });
   assert.deepEqual(Object.keys(r.features), F.KEYS);
   assert.equal(r.features.seats, true);
   assert.equal(r.features.lastSale, false, 'only a real true ticks');
   assert.equal('bogus' in r.features, false);
-  assert.deepEqual(r.numbers, { vgSalesMin: 999, vgPricePct: 7 }, 'clamped and rounded');
-  assert.deepEqual(F.normalize({}).numbers, { vgSalesMin: 4, vgPricePct: 10 }, 'defaults: 4 tickets, 10 %');
+  assert.deepEqual(r.numbers, { vgSalesMin: 999, vgPricePct: 7, priceWatchMin: null }, 'clamped and rounded');
+  assert.deepEqual(F.normalize({}).numbers, { vgSalesMin: 4, vgPricePct: 10, priceWatchMin: null },
+    'defaults: 4 tickets, 10 %, and Price watch: the person\'s own interval (null)');
+  assert.equal(F.normalize({ numbers: { priceWatchMin: 45 } }).numbers.priceWatchMin, 30, 'Price watch every 10 to 30 min');
+  assert.equal(F.numberError('priceWatchMin', null), '', 'Price watch: none = your setting');
+  assert.equal(F.numberError('priceWatchMin', 5), 'a whole number from 10 to 30');
   assert.equal(F.numberError('vgSalesMin', 0), 'a whole number from 1 to 999');
   assert.equal(F.numberError('vgPricePct', '12'), '');
   assert.equal(F.numberError('vgPricePct', 2.5), 'a whole number from 1 to 100');
   assert.deepEqual(F.toRow(A, 'k', { seats: true }, { vgSalesMin: 6 }).features,
-    { seats: true, sectorsOpen: false, scanFailing: false, inSummary: false, vgStale: false, lastSale: false, vgSales: false, vgPrice: false },
+    { seats: true, sectorsOpen: false, scanFailing: false, inSummary: false, vgStale: false, lastSale: false, vgSales: false, vgPrice: false, priceWatch: false },
     'an untick is sent as false');
+  assert.equal(F.toRow(A, 'k', {}, {}).numbers.priceWatchMin, null, 'no Price watch interval is sent as null (the DB keeps none)');
 });
 
 test('stateOf: each state, in order', () => {
@@ -77,6 +82,22 @@ test('stateOf: each state, in order', () => {
   assert.equal(s('inSummary', { summaryDaily: false }).text, 'waiting: your Summary isn\'t Daily (Settings → Notifications)');
   assert.equal(s('vgSales', { scanned: false }).state, 'running', 'the market boxes never wait for seat scans');
   assert.deepEqual(s('scanFailing'), { state: 'running', text: '', fix: null });
+  /* Price watch (docs/plans/price-watch.md T1): viagogo only; waits for the person's PC and a listing */
+  assert.deepEqual(s('priceWatch', { ev: ev({ links: [{ market: 'stubhub', id: '107524102' }] }) }), { state: 'cannot', text: 'needs a viagogo link', fix: 'addViagogo' });
+  assert.equal(s('priceWatch', { archived: true }).state, 'paused');
+  assert.deepEqual(s('priceWatch', { pricePc: '' }), { state: 'waiting', text: 'waiting: no price watch PC set (Settings → Price watch)', fix: 'pricePc' });
+  assert.equal(s('priceWatch', { pricePc: 'pc-1', vgListings: 0 }).text, 'waiting: you have no active viagogo listing in this event');
+  assert.equal(s('priceWatch', { pricePc: 'pc-1', vgListings: 2, scanned: false }).state, 'running', 'it never waits for seat scans');
+  assert.equal(s('priceWatch').state, 'running', 'not known here (a teammate\'s PC): not waited on');
+});
+
+test('running: Price watch, with what each person has', () => {
+  const e = ev();
+  const all = mapOf(row(A, e.key, { priceWatch: true }), row(B, e.key, { priceWatch: true }), row(C, e.key, { priceWatch: true }));
+  const base = { team: {}, now: NOW, pricePcOf: uid => (uid === C ? '' : `pc-${uid}`), vgListingsOf: uid => (uid === B ? 0 : 1) };
+  assert.deepEqual(F.running(all, e, 'priceWatch', base), [A], 'B has no listing in it, C no price watch PC');
+  assert.deepEqual(F.running(all, e, 'priceWatch', { team: {}, now: NOW }), [A, B, C], 'not known: running for all of them');
+  assert.equal(F.featureOf('priceWatch').own, true, 'its work is its owner\'s, not the team\'s');
 });
 
 test('running: who a box reaches — paused by archive, ended, team off, waiting', () => {

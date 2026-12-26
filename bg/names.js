@@ -39,11 +39,8 @@ const Names = (() => {
     for (const s of mapNames || []) {
       const label = String((s && s.label) || '').trim();
       const k = NM().keyOf(label);
-      if (!k) continue;
-      const id = /^\d+$/.test(String(s.sprite || '')) ? String(s.sprite) : '';
-      const was = byKey.get(k);
-      if (was) { if (!was.platformId) was.platformId = id; continue; }
-      const x = { label, platformId: id, listings: 0 };
+      if (!k || byKey.has(k)) continue;
+      const x = { label, listings: 0 };
       byKey.set(k, x);
       seen.push(x);
     }
@@ -118,8 +115,7 @@ const Names = (() => {
     if (how === 'picked' && !codes.length) throw new Error('Pick at least one sector, or mark it Not a section.');
     if (codes.length > NM().MAX_CODES) throw new Error(`A name covers ${NM().MAX_CODES} sectors at most.`);
     const scope = msg.only || !ev.venueId ? { venueId: null, eventKey: ev.key } : NM().scopeOf(ev);
-    const was = NM().find(ev, label, msg.market || 'viagogo');
-    const out = await Remote.mapSectionName(scope, msg.market || 'viagogo', label, codes, how, msg.platformId || (was && was.platformId) || '');
+    const out = await Remote.mapSectionName(scope, msg.market || 'viagogo', label, codes, how);
     try { await Remote.pull(); } catch (e) { /* the next sync brings the listings read again */ }
     return out;
   }
@@ -141,7 +137,7 @@ const Names = (() => {
     if (!sec) return null;
     const was = NM().find(ev, section, 'viagogo');
     if (was && (was.how === 'off' || (was.how === 'picked' && was.codes.length))) return null;
-    return Remote.mapSectionName(NM().scopeOf(ev), 'viagogo', section, [sec.code], 'picked', (was && was.platformId) || '');
+    return Remote.mapSectionName(NM().scopeOf(ev), 'viagogo', section, [sec.code], 'picked');
   }
 
   /* D9: the names become the venue's sections, for an event with no sectors
@@ -163,7 +159,7 @@ const Names = (() => {
       .filter(r => r.how === 'auto' && !r.codes.length)
       .map(r => ({ r, hit: NM().match(r.label, fresh.sectors, fresh.site) }))
       .filter(x => x.hit.how === 'matched')
-      .map(x => ({ label: x.r.label, platform_id: x.r.platformId, codes: x.hit.codes }));
+      .map(x => ({ label: x.r.label, codes: x.hit.codes }));
     const filled = rows.length ? await Remote.addSectionNames(NM().scopeOf(fresh), 'viagogo', rows) : { filled: 0 };
     try { await Remote.pull(); } catch (e) { /* as above */ }
     return { sections: list.length, filled: filled.filled || 0 };

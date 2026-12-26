@@ -918,6 +918,30 @@
     return out;
   }
 
+  /* viagogo's discount on this event for this viewer (docs/plans/lot-review.md
+   * T3): r = shown ÷ real price of the scanner's own listings in the scan
+   * (rows marked mine, with their id; real = My listings' price, in the same
+   * currency). r is the same for every listing of the event in one view
+   * (price-watch S5), so one listing is enough; the middle one of several.
+   * Only viagogo (StubHub shows the seller's price). Rounded to 4 places.
+   * listings: { [id]: { price, currency } } -> r | null */
+  function shownRatio(scan, listings) {
+    if (!scan || marketOf(scan) === 'stubhub') return null;
+    const out = [];
+    for (const r of scan.rows || []) {
+      if (!r || !r.mine || !r.id || !(Number(r.price) > 0)) continue;
+      const l = (listings || {})[String(r.id)];
+      if (!l || !(Number(l.price) > 0)) continue;
+      if (r.currency && l.currency && String(r.currency).toUpperCase() !== String(l.currency).toUpperCase()) continue;
+      const x = Number(r.price) / Number(l.price);
+      if (x > 0.2 && x < 3) out.push(x);
+    }
+    if (!out.length) return null;
+    out.sort((a, b) => a - b);
+    const mid = out.length % 2 ? out[(out.length - 1) / 2] : (out[out.length / 2 - 1] + out[out.length / 2]) / 2;
+    return Math.round(mid * 10000) / 10000;
+  }
+
   /* Deleting a stored scan (docs/plans/listing-scans.md D36, T14): the scan
    * whose changes were measured against it gets them measured again, against
    * the scan before it. From the event's stored list (no rows needed):
@@ -1004,7 +1028,8 @@
    *      sections: { [k]: { label, last: [listings, tickets, min, med], low,
    *                         sold: [listings, tickets, value], added: [listings, tickets],
    *                         covered, seen } },
-   *      points: [[at, listings, tickets, min, med, scoped?]] } } }
+   *      points: [[at, listings, tickets, min, med, scoped?]],
+   *      r?: the middle of its scans' summary.r (docs/plans/lot-review.md) } } }
    * Since 7.17.0 (docs/plans/listing-scans.md D21, D33): covered counts the
    * scans that read a section's rows (a scan of Everything reads every
    * section; a scoped one its scope's), seen the scoped StubHub scans that
@@ -1023,12 +1048,13 @@
       const k = kinds[kind] || (kinds[kind] = {
         scans: 0, first: null, last: null, low: null, high: null,
         sold: { listings: 0, tickets: 0, value: 0, partial: 0 }, added: { listings: 0, tickets: 0 }, up: 0, down: 0, gaps: 0,
-        sections: {}, points: []
+        sections: {}, points: [], rs: []
       });
       const at = sum.at !== undefined ? sum.at : s.at;
       const price = sum.price || {};
       const point = { at, listings: sum.listings || 0, tickets: sum.tickets || 0, price };
       k.scans++;
+      if (Number(sum.r) > 0) k.rs.push(Number(sum.r));
       if (!k.first) k.first = point;
       k.last = point;
       if (price.min !== null && price.min !== undefined) k.low = k.low === null ? price.min : Math.min(k.low, price.min);
@@ -1068,6 +1094,10 @@
     }
     for (const k of Object.values(kinds)) {
       k.sold.value = r2(k.sold.value);
+      /* the day's r (shownRatio): the middle one of its scans', when any had one */
+      const rs = k.rs.sort((a, b) => a - b);
+      delete k.rs;
+      if (rs.length) k.r = Math.round((rs.length % 2 ? rs[(rs.length - 1) / 2] : (rs[rs.length / 2 - 1] + rs[rs.length / 2]) / 2) * 10000) / 10000;
       for (const t of Object.values(k.sections)) t.sold[2] = r2(t.sold[2]);
     }
     /* each section as the kind's last scan that read it had it, and how
@@ -1256,7 +1286,7 @@
   SK.market = {
     marketOf, goneWord, marketLabel, marketChip, mergeScans, MERGE_STALE, PAIR_GAP,
     scanToRow, scanFromRow, mergeSaved, storeOf, compactRows, expandRows, isScoped, overlapOf,
-    kindOf, scanSummary, afterDelete, redelta, worthSaving, WORTH, agoText, dayKey, dayOf, dayFromRow,
+    kindOf, scanSummary, shownRatio, afterDelete, redelta, worthSaving, WORTH, agoText, dayKey, dayOf, dayFromRow,
     keyOf, emptyStore, rowsOfSection, putSection, putAll, rememberOwn, rankOf, summarize, sectionsView, totals, axis, isInstant, onlyInstant, fitsQty, qtyWords, byPrice,
     COMPARE_TTL, fingerprintOf, compareFrom, compareLive, packCompare, unpackCompare, compareMine, compareStanding, confirmKey, matchSignedOut, placeOf,
     snapshotOf, diffScans, compareScans

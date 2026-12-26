@@ -50,8 +50,8 @@ const Commands = (() => {
       .trim().replace(/^\//, '');
     const toks = tokenize(raw);
     if (!toks.length) return { verb: '', args: {}, bare: [], raw };
-    let verb = toks.shift().toLowerCase();
-    verb = VERB_ALIASES[verb] || verb;
+    const said = toks.shift().toLowerCase();
+    let verb = VERB_ALIASES[said] || said;
     const args = {}, bare = [];
     for (const t of toks) {
       const eq = t.indexOf('=');
@@ -63,6 +63,8 @@ const Commands = (() => {
         bare.push(t.toLowerCase());
       }
     }
+    /* "price cmp=42" is Price watch's Update price; "price event=1" stays "prices" */
+    if (said === 'price' && args.cmp !== undefined) verb = 'price';
     return { verb, args, bare, raw };
   }
 
@@ -188,12 +190,14 @@ const Commands = (() => {
     'add event=1 sec=A1 qty=10 client=Ana_K warn=2 opts=3 price=65/55 together=on listing=12345678',
     'stop req=7               end a warning\'s reminders (the request stays as it is)',
     'add site=ebileta eid=2154 sec=E105 qty=10',
+    'track https://posttick.com/events/c/<organiser>/<show>/en    track an event from its link (its page read on this PC)',
     'edit req=3 qty=12 warn=4 opts=2 client=Ana price=all together=off listing=12345678 (listing=_ clears)',
     'done req=3 · undo req=3 · del req=3 · del event=4 (nobody has open requests)',
     'set poll=5 newevents=30 (shared) · set together=on warn=2 opts=3 notify=on summary=off|every|daily quiet=on cooldown=10 confirm=on buttons=on',
     'set event=1 poll=2 · set event=1 poll=0 · set event=1 poll=default   (auto-check for one event)',
     'mute 60 · unmute',
     'off listing=sh:123456    the double-sale alarm\'s Taken off: its tickets come off that listing (a PC signed in as you)',
+    'price cmp=42             Price watch\'s Update price: your price watch PC changes that listing\'s price (a PC signed in as you)',
     '',
     'Requests and #numbers are your own. event= is optional when only one event has your open requests.',
     'Links: spaces → +, names with spaces → _, never & or #'
@@ -384,6 +388,35 @@ const Commands = (() => {
       };
     },
 
+    /* track <event link> [ref=<id>] (docs/plans/venue-maps.md §4a): track a
+     * ticket-site event from its link and read its page, here in Chrome. A
+     * phone's Claude session can't read posttick's page (it turns scripts
+     * away), so it asks a PC this way. The last line is for that session,
+     * one line of JSON: the page's facts and the ref it sent, so it knows
+     * its answer (scripts/ask-pc.mjs). */
+    async track(c) {
+      const link = trackLink(c);
+      if (!link) return fail('track needs an event link, e.g. track https://posttick.com/events/c/<organiser>/<show>/en');
+      const reg = await registerFromUrl(link);
+      await ensureEvent(reg.key, { force: true });
+      const m = await fresh();
+      const ev = m.events[reg.key] || reg;
+      const x = ev.extra || {};
+      const keep = ['path', 'workspaceKey', 'eventKey', 'region', 'chartKey', 'currency', 'pagePrices', 'hall'];
+      const facts = {
+        ref: c.args.ref !== undefined ? String(c.args.ref).slice(0, 40) : '',
+        key: ev.key, site: ev.site, siteId: ev.siteId, num: ev.num, title: ev.title || '', date: ev.date || '',
+        sectors: (ev.sectors || []).length,
+        extra: Object.fromEntries(keep.filter(k => x[k] !== undefined && x[k] !== null).map(k => [k, x[k]]))
+      };
+      const where = [x.hall, U.plural((ev.sectors || []).length, 'sector')].filter(Boolean).join(' · ');
+      return {
+        title: `Tracked · ${eventTag(m, ev.key)}`,
+        message: `${where}\n\nseat-tracker:${JSON.stringify(facts)}`,
+        click: eventUrlOf(ev), tags: ['link']
+      };
+    },
+
     async add(c) {
       let m = await fresh();
       if (c.args.sec === undefined) return fail('add needs sec=, e.g. add sec=A1 qty=4');
@@ -528,10 +561,31 @@ const Commands = (() => {
         message: `${T.listingName(a.listing, a.mine ? '' : a.ownerName)}: the alarm stops for ${n === 1 ? 'it' : 'them'}${a.share ? ', for everyone in the share' : ''}.`,
         tags: ['white_check_mark'], to
       };
+    },
+
+    /* Price watch's Update price from the phone (docs/plans/price-watch.md
+     * T9): request_price_update as you, so a PC signed in as you runs it;
+     * your price watch PC then changes the price and answers with Price
+     * updated / Price update failed */
+    async price(c) {
+      const m = await fresh();
+      if (c.uid !== m.meId) return fail('A PC signed in as someone else got this: press Update in the app instead.');
+      const id = String(c.args.cmp || c.bare[0] || '').trim();
+      if (!/^\d+$/.test(id)) return fail('Say which alert: price cmp=<its number>');
+      const r = await PriceWatch.press(id, 'phone');
+      if (r.ok) return { title: 'Price update asked', message: 'Your price watch PC changes it now; "Price updated" follows.', tags: ['hourglass'] };
+      return { title: 'Price update refused', message: `Nothing was changed: ${r.text}.`, tags: ['x'] };
     }
   };
-  /* "off" needs your own tickets: only a PC signed in as you runs it */
-  const ownOnly = text => parse(text).verb === 'off';
+  /* "off" and "price" need your own things: only a PC signed in as you runs them */
+  const ownOnly = text => ['off', 'price'].includes(parse(text).verb);
+
+  /* the event link in "track <link>" or "track url=<link>", taken from the
+   * text itself: a link's own "?x=y" would read as an argument */
+  function trackLink(c) {
+    const m = /https?:\/\/[^\s,;"']+/i.exec(String(c.raw || ''));
+    return m ? m[0] : '';
+  }
 
   async function flag(c, done) {
     const m = await fresh();
@@ -648,7 +702,9 @@ const Commands = (() => {
    * Taken off (shared tickets) comes here too; its answer goes to them. */
   async function pollOwn(m) {
     const cfg = m.settingsFor(m.meId);
-    if (!cfg.cmdTopic || !vitalState(m, m.meId).tickets) return;
+    /* while the alarm is on, or Price watch has an Update button out */
+    const watching = !!SK.pricewatch.settingsOf(cfg).device && PriceWatch.watchedOf(m, m.meId).length > 0;
+    if (!cfg.cmdTopic || (!vitalState(m, m.meId).tickets && !watching)) return;
     const nowS = Math.floor(Date.now() / 1000);
     let msgs = [];
     try { msgs = (await readTopic(cfg, nowS)).filter(x => ownOnly(x.message || '')); } catch (e) { return; }

@@ -79,7 +79,7 @@
   background: var(--panel); color: var(--ink); width: 100%; min-width: 0;
 }
 .sk-app input[type=checkbox] { width: auto; accent-color: var(--accent); margin: 0; }
-.sk-app input[type=number] { padding-right: 2px; }
+.sk-app input[type=number], .sk-app input[inputmode=decimal] { padding-right: 2px; }
 .sk-app input:focus-visible, .sk-app select:focus-visible, .sk-app button:focus-visible {
   outline: 2px solid var(--accent); outline-offset: 1px;
 }
@@ -438,11 +438,12 @@
 /* the calculator that stands on its own, in the sidebar */
 .sk-app .pcalc { gap: 5px; }
 .sk-app .pcalc-row { display: flex; align-items: center; gap: 6px; }
-.sk-app .pcalc-row input[type=number] { width: 88px; font-variant-numeric: tabular-nums; }
+.sk-app .pcalc-row input[type=number], .sk-app .pcalc-row input[inputmode=decimal] { width: 88px; font-variant-numeric: tabular-nums; }
 .sk-app .pcalc-row select { width: auto; }
 .sk-app .pcalc-label { font-size: 11px; color: var(--muted); font-weight: 600; min-width: 34px; }
 .sk-app .pcalc-label.wide { min-width: 0; margin-left: auto; }
 .sk-app .pcalc .calc-out { margin-top: 3px; border-top: 1px solid var(--line); padding-top: 4px; }
+.sk-app .pcalc .calc-out .pcalc-mk { margin-top: 4px; padding-top: 4px; border-top: 1px dashed var(--line); font-weight: 600; }
 
 /* the prices to aim at, kept under the calculators */
 .sk-app .calc-targets { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
@@ -570,6 +571,13 @@
 .sk-app .pill.shared { color: #fff; background: #0f766e; }
 /* a listing or sale holding tickets sold for someone else (background.js buildState: forTag) */
 .sk-app .pill.for-other { color: #fff; background: #9a3412; }
+/* a listing priced under its minimum profit's floor (docs/plans/min-profit.md, M7) */
+.sk-app .pill.below-min { color: #fff; background: var(--bad); }
+.sk-app .buyline.minline input { width: 96px; }
+.sk-app .buyfield.minline { flex-wrap: wrap; align-items: center; }
+.sk-app .minline input:disabled { opacity: .7; }
+.sk-app .minline .note { font-size: 10.5px; color: var(--muted); }
+.sk-app .minline.below .note { color: var(--bad); }
 .sk-app .money-others { color: var(--muted); }
 .sk-app .shform { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .sk-app .shtick { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; }

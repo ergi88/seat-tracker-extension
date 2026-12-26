@@ -234,17 +234,19 @@ const pageVals = id => `['cognome','nome','dataNascita','email'].map(k => docume
 
     console.log('\n== the purchase');
     const pre = await t.eval(`(() => { const cards = ${R}.querySelectorAll('.ck-card'); const c = cards[1]; return { acc: c.querySelector('.ck-line select').value, req: c.querySelector('.ck-group select').value, group: c.querySelector('.ck-group').innerText }; })()`);
-    expect(pre.acc === 'a1' && pre.req === 'r1' && /N104 · 2 tickets/.test(pre.group) && /1,048/.test(pre.group),
-      'the account eBileta names as the client (doe john) is picked, with request #7 in N104, 2 tickets at 1,048 L, fee included', pre);
+    expect(pre.acc === 'a1' && pre.req === 'r1' && /N104 · 2 tickets/.test(pre.group) && /2,096/.test(pre.group) && /Fees 96/.test(pre.group) && /cost a ticket 1,048/.test(pre.group),
+      'the account eBileta names as the client (doe john) is picked, with request #7 in N104, 2 tickets: 2,096 L paid, the fees (2 × 48 L) apart, 1,048 L a ticket', pre);
+    const boxes = await t.eval(`[...${R}.querySelectorAll('.ck-money input')].map(i => i.placeholder)`);
+    expect(Array.isArray(boxes) && boxes[0] === '1000' && boxes[1] === '2096', 'the face value and what was paid, read off the page, stand in their boxes to type over', boxes);
     console.log('   screenshot:', await t.shot('ebileta-checkout.png'));
     await t.eval(`[...${R}.querySelectorAll('button')].find(x => /^Add 2 tickets to/.test(x.textContent)).click()`);
     const sent = await until(() => t.eval(`(() => { const m = window.__log.find(x => x.type === 'savePurchases'); return m && m.items; })()`), 3000);
     const it = sent && sent[0];
     expect(sent && sent.length === 1 && it.accountId === 'a1' && it.eventKey === 'ebileta:2182' && it.sectorId === '1601' && it.requestId === 'r1'
-      && it.qty === 2 && it.price === 1048 && it.currency === 'ALL' && it.orderRef === 'alb00test01' && it.notes === 'RQ S10, RQ S11',
-      'one purchase: account, event, sector N104, request #7, 2 tickets at 1,048 ALL, the order code and the seats', sent);
-    expect(it && JSON.stringify((it.tickets || []).map(x => [x.place, x.row, x.seat, x.price, x.currency])) === JSON.stringify([['TRIBUNA N104', 'Q', '10', 1048, 'ALL'], ['TRIBUNA N104', 'Q', '11', 1048, 'ALL']]),
-      'and each of its tickets, to be saved waiting for its PDF: sector as printed, row, seat, price', it && it.tickets);
+      && it.qty === 2 && it.price === 1000 && it.paid === 2096 && it.spentAll === null && it.currency === 'ALL' && it.orderRef === 'alb00test01' && it.notes === 'RQ S10, RQ S11',
+      'one purchase: account, event, sector N104, request #7, 2 tickets of 1,000 ALL face value, 2,096 ALL paid, the order code and the seats', sent);
+    expect(it && JSON.stringify((it.tickets || []).map(x => [x.place, x.row, x.seat, x.price, x.currency])) === JSON.stringify([['TRIBUNA N104', 'Q', '10', 1000, 'ALL'], ['TRIBUNA N104', 'Q', '11', 1000, 'ALL']]),
+      'and each of its tickets, to be saved waiting for its PDF: sector as printed, row, seat, face value', it && it.tickets);
     const said = await until(() => t.eval(`(() => { const n = [...${R}.querySelectorAll('*')].find(x => /each waiting for its PDF/.test(x.textContent) && !x.children.length); return n && n.textContent; })()`), 3000);
     expect(!!said, 'the drawer says the tickets wait for their PDF', said);
     const done = await until(() => t.eval(`(() => { const d = ${R}.querySelector('.ck-done'); return d && d.textContent; })()`), 3000);

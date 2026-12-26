@@ -84,6 +84,12 @@ test('check: what a hand-made event needs', () => {
   assert.ok(E.check(form({ startsTime: '25:00' }), ctx()).errors.some(e => /20:45/.test(e)));
   assert.ok(E.check(form({ faceCurrency: 'euro' }), ctx()).errors.some(e => /three-letter/.test(e)));
   assert.ok(E.check(form({ ticketUrl: 'ticketmaster' }), ctx()).errors.some(e => /web address/.test(e)));
+  /* the picture: a web address, or nothing (the type's art) */
+  assert.ok(E.check(form({ imageUrl: 'stadium.jpg' }), ctx()).errors.some(e => /image link must be a web address/.test(e)));
+  assert.ok(E.check(form({ imageUrl: 'https://x.y/' + 'a'.repeat(2000) }), ctx()).errors.some(e => /image link is too long/.test(e)));
+  assert.equal(E.check(form({ imageUrl: ' https://images.x.com/p/1?w=800 ' }), ctx()).imageUrl, 'https://images.x.com/p/1?w=800');
+  assert.deepEqual(E.imageCheck(''), { errors: [], warnings: [], imageUrl: '' });
+  assert.ok(E.imageCheck('http://x.y/a.png').warnings.some(w => /https/.test(w)), 'http:// may not show: a warning, saved anyway');
   /* a typed title stops the building */
   assert.equal(E.check(form({ titleAuto: false, title: 'Shqipëri – Serbi' }), ctx()).title, 'Shqipëri – Serbi');
   /* a ticket-site event keeps its own title, date and venue */
@@ -223,7 +229,11 @@ test('rows both ways, the form, sellers and the database\'s words', () => {
   const ev = E.eventFromRow({ venue_id: 'air-albania', kind: 'football', details: { home: 'A' }, title_auto: true, starts_on: '2027-03-25', starts_time: '20:45:00',
     status: 'postponed', links: [{ market: 'viagogo', id: '161600001', url: '' }], ticket_url: 'https://x.y/z', face_currency: 'EUR', notes: 'n' });
   assert.deepEqual(ev, { venueId: 'air-albania', kind: 'football', details: { home: 'A' }, titleAuto: true, startsOn: '2027-03-25', startsTime: '20:45',
-    status: 'postponed', links: [{ market: 'viagogo', id: '161600001', url: '' }], ticketUrl: 'https://x.y/z', faceCurrency: 'EUR', notes: 'n', stagePin: null, pinnedOver: null });
+    status: 'postponed', links: [{ market: 'viagogo', id: '161600001', url: '' }], ticketUrl: 'https://x.y/z', faceCurrency: 'EUR', notes: 'n', stagePin: null, pinnedOver: null, imageUrl: '' });
+  assert.equal(E.eventFromRow({ image_url: 'https://i.x/a.jpg' }).imageUrl, 'https://i.x/a.jpg');
+  assert.deepEqual(E.eventRow({ imageUrl: ' https://i.x/a.jpg ' }), { image_url: 'https://i.x/a.jpg' });
+  assert.deepEqual(E.eventRow({ notes: 'n' }), { notes: 'n' }, 'no imageUrl given: the picture is left as it is');
+  assert.equal(E.formFields(E.formOf({ key: 'ev:1', imageUrl: 'https://i.x/a.jpg' })).imageUrl, 'https://i.x/a.jpg');
   assert.deepEqual(E.eventFromRow({}).links, []);
   assert.deepEqual(E.eventRow({ startsTime: '', faceCurrency: 'eur', kind: 'concert', details: { artist: 'X', home: 'Y' } }),
     { kind: 'concert', details: { artist: 'X' }, starts_time: null, face_currency: 'EUR' });

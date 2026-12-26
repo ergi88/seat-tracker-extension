@@ -142,12 +142,12 @@ test('scanPlan: the team\'s list adds events, leaves some out and sets their int
     watch: {
       '161600003': { mode: 'off' },
       '161699999': { mode: 'add', title: 'Research: Serbia vs England', when: 'Sun 22 Nov', every: 60 },
-      '161613530': { every: 5 }
+      '161613530': { every: 2 }
     }
   };
   const plan = L.scanPlan(src, now);
   assert.deepEqual(plan.on.map(x => [x.vgEventId, x.source, x.every]),
-    [['161613530', 'yours', 15], ['161699999', 'added', 60]], 'own interval, never under 15 min');
+    [['161613530', 'yours', 5], ['161699999', 'added', 60]], 'own interval, never under 5 min');
   assert.deepEqual(plan.off.map(x => [x.vgEventId, x.source]), [['161600003', 'team']]);
   assert.equal(plan.on[1].title, 'Research: Serbia vs England');
 });
@@ -253,6 +253,21 @@ test('compare: viagogo\'s display price moves by cents, and the same sale stays 
 /* the team's rates on 1 Dec: 82 lek a dollar */
 const FX = { '2026-12-01': { USD: 82, EUR: 95.6 } };
 const DEC1 = new Date(2026, 11, 1, 23, 38).getTime();
+
+test('sectorsIn / inSectors: the per-sector filter of an event\'s sales', () => {
+  const sales = [
+    { section: 'E', tickets: 2 }, { section: '105', tickets: 4 }, { section: 'BLOCK E', tickets: 3 },
+    { section: '101', tickets: 1 }, { section: '', tickets: 9 }, { section: 'S205', tickets: '2' },
+  ];
+  const secs = L.sectorsIn(sales);
+  assert.deepEqual(secs.map(s => s.key), ['101', '105', 'e', 's205'], 'by name, numbers in order, no blank section');
+  assert.deepEqual(secs.find(s => s.key === 'e'), { key: 'e', section: 'E', sales: 2, tickets: 5 }, '"BLOCK E" and "E" are one sector');
+  assert.equal(L.inSectors(sales, []), sales, 'none picked: every sale');
+  assert.equal(L.inSectors(sales, null), sales);
+  assert.deepEqual(L.inSectors(sales, ['e', '101']).map(s => s.section), ['E', 'BLOCK E', '101'], 'several picked, order kept');
+  assert.deepEqual(L.inSectors(sales, ['nope']), []);
+  assert.deepEqual(L.sectorsIn(null), []);
+});
 
 test('sectionKey: viagogo\'s "BLOCK E" and the toast\'s "E" are one section', () => {
   assert.equal(L.sectionKey('BLOCK E'), 'e');
@@ -430,4 +445,109 @@ test("a sale's event as the lists name it: its name and day, no #number (owner 2
   assert.equal(L.eventLine({ eventTitle: '', title: 'Albania vs Belarus - Nations League', when: 'Sat, 26 Sep' }, now), 'Albania vs Belarus - Nations League · Sat 26 Sep', "not matched: viagogo's title and date");
   assert.equal(L.eventLine({ title: 'Albania vs Finland', when: '' }, now), 'Albania vs Finland');
   assert.equal(L.eventLine({}, now), '');
+});
+
+test('answerText: what Get last sale now came back with, the same words in the drawer and the app', () => {
+  const sale = { section: 'E106', tickets: 2, price: 170, currency: 'USD' };
+  assert.equal(L.answerText({ kind: 'sale', sale }, s => `${s.section}!`), 'New sale saved: E106!.', 'the caller says how a sale reads');
+  assert.match(L.answerText({ kind: 'sale', sale }), /^New sale saved: E106 · 2 tickets · 170 USD \| 85 USD\/pc\.$/, 'with no caller wording, a plain one');
+  assert.match(L.answerText({ kind: 'same', sale }), /still shows the last saved sale \(E106/);
+  assert.equal(L.answerText({ kind: 'none' }), 'viagogo has no sale to show for this event.');
+  assert.match(L.answerText({ kind: 'blocked', blockedUntil: Date.now() + 3600000 }), /^Not asked: viagogo's bot check is on until /);
+  assert.equal(L.answerText({ kind: 'blocked' }), "Not asked: viagogo's bot check is on.");
+  assert.match(L.answerText({ kind: 'timeout' }), /^No PC answered\./, 'the app: no PC took the ask');
+  assert.equal(L.answerText({ kind: 'error', why: 'HTTP 500' }), 'No answer: HTTP 500.');
+  assert.equal(L.answerText(null), 'No answer.');
+  assert.ok(L.answerOk({ kind: 'sale' }) && L.answerOk({ kind: 'none' }) && !L.answerOk({ kind: 'blocked' }) && !L.answerOk({ kind: 'timeout' }));
+  assert.equal(L.BY_TEXT.app, 'from the app, with Get last sale now');
+});
+
+/* ---------------- the charts (the app's Sold tab) ---------------- */
+
+test('median and quantile: the middle of the prices', () => {
+  assert.equal(L.median([]), null);
+  assert.equal(L.median(null), null);
+  assert.equal(L.median([5]), 5);
+  assert.equal(L.median([9, 1, 5]), 5, 'sorted first');
+  assert.equal(L.median([1, 2, 3, 10]), 2.5, 'even: the mean of the two middle ones');
+  assert.equal(L.median([2, NaN, 'x', 4]), 3, 'only numbers count');
+  assert.equal(L.quantile([], 0.5), null);
+  assert.equal(L.quantile([10, 20, 30, 40, 50], 0.25), 20);
+  assert.equal(L.quantile([10, 20], 0.5), 15, 'between the two nearest');
+});
+
+test('eachUsd: a sale\'s price per ticket, in dollars', () => {
+  const toUsd = L.dollarsWith(FX, {});
+  assert.equal(L.eachUsd({ price: 100, tickets: 4, currency: 'USD', firstSeen: DEC1 }, toUsd), 25);
+  assert.equal(L.eachUsd({ price: 8722, tickets: 2, currency: 'ALL', firstSeen: DEC1 }, toUsd), 53.19, 'lek at the rate of its day');
+  assert.equal(L.eachUsd({ price: 8722, tickets: 2, currency: 'ALL', firstSeen: DEC1 }, null), null, 'no rate: no price');
+  assert.equal(L.eachUsd({ price: 100, tickets: 0 }, toUsd), null, 'no ticket count: no price per ticket');
+  assert.equal(L.eachUsd({ price: 0, tickets: 2 }, toUsd), null);
+});
+
+test('topSectors: the sectors with the most tickets keep the colours', () => {
+  const sales = [
+    { section: 'E', tickets: 2 }, { section: '105', tickets: 4 }, { section: 'BLOCK E', tickets: 3 },
+    { section: '101', tickets: 1 }, { section: '102', tickets: 1 }
+  ];
+  assert.deepEqual(L.topSectors(sales, 2), ['e', '105'], '"BLOCK E" and "E" add up');
+  assert.deepEqual(L.topSectors(sales, 4), ['e', '105', '101', '102'], 'a tie goes by name');
+  assert.deepEqual(L.topSectors(sales, 0), []);
+  assert.deepEqual(L.topSectors(null, 3), []);
+});
+
+test('overTime: one point per priced sale, every day from first to last', () => {
+  const at = (d, h) => new Date(2026, 11, d, h).getTime();
+  const sales = [
+    { section: 'E', tickets: 2, price: 100, currency: 'USD', firstSeen: at(3, 20) },
+    { section: '105', tickets: 1, price: 40, currency: 'USD', firstSeen: at(1, 9) },
+    { section: 'BLOCK E', tickets: 4, price: 200, currency: 'USD', firstSeen: at(1, 18) },
+    { section: '105', tickets: 2, price: 0, currency: 'USD', firstSeen: at(3, 21) },
+    { section: '105', tickets: 1, price: 10, currency: 'USD', firstSeen: 0 }
+  ];
+  const t = L.overTime(sales);
+  assert.deepEqual(t.points.map(p => [p.each, p.key]), [[40, '105'], [50, 'e'], [50, 'e']], 'oldest first, per ticket');
+  assert.equal(t.noPrice, 1, 'the sale with no price is counted, not drawn');
+  assert.deepEqual(t.days.map(d => d.day), ['2026-12-01', '2026-12-02', '2026-12-03'], 'the empty day in between too');
+  assert.deepEqual(t.days.map(d => d.tickets), [5, 0, 4]);
+  assert.deepEqual(t.days.map(d => d.median), [45, null, 50]);
+  assert.deepEqual(t.days[0].bySector, { 105: 1, e: 4 });
+  assert.deepEqual(t.days[2].bySector, { e: 2, 105: 2 }, 'a sale with no price still sold its tickets');
+  assert.equal(t.days[1].at, new Date(2026, 11, 2).getTime(), 'a day starts at its midnight');
+  const longer = L.overTime(sales, { to: at(5, 12) });
+  assert.equal(longer.days.length, 5, 'the days run on to `to`');
+  assert.deepEqual(L.overTime([]), { points: [], days: [], noPrice: 0 });
+  assert.deepEqual(L.overTime(null).days, []);
+});
+
+test('overTime: a clock change does not skip or repeat a day', () => {
+  const from = new Date(2026, 2, 27, 12).getTime(), to = new Date(2026, 3, 1, 12).getTime();
+  const t = L.overTime([{ section: 'A', tickets: 1, price: 5, firstSeen: from }, { section: 'A', tickets: 1, price: 5, firstSeen: to }]);
+  assert.deepEqual(t.days.map(d => d.day), ['2026-03-27', '2026-03-28', '2026-03-29', '2026-03-30', '2026-03-31', '2026-04-01']);
+});
+
+test('sectorPrices: each sector\'s prices per ticket, the best-paying first', () => {
+  const toUsd = L.dollarsWith(FX, {});
+  const sales = [
+    { section: 'E', tickets: 2, price: 100, currency: 'USD', firstSeen: DEC1 },
+    { section: 'BLOCK E', tickets: 1, price: 70, currency: 'USD', firstSeen: DEC1 },
+    { section: 'E', tickets: 1, price: 30, currency: 'USD', firstSeen: DEC1 },
+    { section: '105', tickets: 2, price: 8722, currency: 'ALL', firstSeen: DEC1 },
+    { section: '101', tickets: 2, price: 0, firstSeen: DEC1 },
+    { section: '', tickets: 2, price: 50, firstSeen: DEC1 }
+  ];
+  const s = L.sectorPrices(sales, { toUsd });
+  assert.deepEqual(s.map(x => x.key), ['105', 'e'], 'by median, highest first; no priced sale or no section: left out');
+  const e = s[1];
+  assert.deepEqual(e.prices, [30, 50, 70]);
+  assert.equal(e.median, 50);
+  assert.equal(e.low, 30);
+  assert.equal(e.high, 70);
+  assert.equal(e.q1, 40);
+  assert.equal(e.q3, 60);
+  assert.equal(e.sales, 3);
+  assert.equal(e.tickets, 4);
+  assert.equal(e.section, 'E', 'the name its first sale gave');
+  assert.equal(s[0].median, 53.19, 'lek turned into dollars');
+  assert.deepEqual(L.sectorPrices(null), []);
 });

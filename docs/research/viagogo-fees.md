@@ -42,8 +42,18 @@ if lastSale = buyer total:   listing = (lastSale - 2.74) / 1.41 / r
 if lastSale = ticket price:  listing = lastSale / r
 ```
 
-Open problem: the first known sale ($45 listing, lastSale $60.76) does not fit
-r = 0.711. It would need r = 0.914 (total) or 1.35 (ticket price only).
+**Real sales (2026-12-17, Max Amini, see the sales CSV)**
+
+- Seller fee is a flat **10%**: payout = 0.9 x listing on all 3 sales.
+- The sales view's "sold for" = **listing x k**, with no fixed part. In the
+  Jan 4 event both sales give k = 1.3502 to the cent ($45 -> $60.76,
+  $50 -> $67.51). The Dec 15 event has k = 1.2936.
+- So the sales view uses a different basis from checkout (no +$2.74). A guess
+  to test: sold for = shown price x 1.41.
+- Practical reverse within one event: **k = our sold for / our listing**, then
+  **other seller's listing = their sold for / k**.
+- Face value (Dec 15: $25, Jan 4: EUR 30) might explain the different k, but
+  that needs two face values within one event to test.
 
 ## Steps to collect the data
 

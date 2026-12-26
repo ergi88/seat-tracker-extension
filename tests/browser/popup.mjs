@@ -53,7 +53,7 @@ const STUB = `(() => {
     /* an event made with New event: no ticket site, so no requests (core/events.js) */
     const venue = { id: 'air-albania', name: 'Air Albania Stadium', city: 'Tirana', country: 'AL', tz: 'Europe/Tirane', kind: 'stadium',
       aliases: ['AIR ALBANIA STADIUM'], sections: [{ code: 'N101', name: 'North lower' }], events: 1 };
-    const hand = { key: 'ev:e1', num: 2, site: null, siteLabel: 'Football', siteId: null, hasSite: false, kind: 'football', kindLabel: 'Football',
+    const hand = { key: 'ev:e1', num: 2, site: null, siteLabel: 'Football', siteId: null, hasSite: false, kind: 'football', kindLabel: 'Football', scanDevice: window.__pc || '',
       details: { home: 'Albania', away: 'Serbia' }, titleAuto: true, title: 'Albania vs Serbia', date: '25.03.2027 20:45', archived: false,
       open: 0, total: 0, teamOpen: 0, teamTotal: 0, otherOwners: [], worst: null, cats: {}, currency: '', autoMin: null, autoEvery: 0,
       lastScanAt: 0, lastScanBy: '', scanner: '', health: null, url: 'https://fshf.org/bileta', viagogo: null,
@@ -73,7 +73,10 @@ const STUB = `(() => {
         track: 'auto', state: 'tracked', options: 12, requestId: 'r7', num: 7, reqStatus: 'OK',
         eventKey: ev.key, eventNum: 1, eventTitle: ev.title, sectorId: '445',
         /* two of its sales, and where their money stands */
-        sales: [{ id: '700001', tickets: 2, soldOn: '2026-10-01', stage: 'awaiting_payout' }, { id: '700002', tickets: 1, soldOn: '2026-09-20', stage: 'done' }] }),
+        sales: [{ id: '700001', tickets: 2, soldOn: '2026-10-01', stage: 'awaiting_payout' }, { id: '700002', tickets: 1, soldOn: '2026-09-20', stage: 'done' }],
+        /* its minimum profit (docs/plans/min-profit.md): the x1.3 default, priced 3% under its floor, part sold */
+        minProfit: { typed: null, typedOn: null, perTicket: 2400, source: 'default', missing: null, price: 86.6, currency: 'USD', costL: 8000,
+          left: 6, earnedL: 24000, soldTickets: 3, sold: [], reached: false, below: true, pct: 3, locked: false, why: '', ratio: 0.9 } }),
       Object.assign({}, base, { id: '13990000001', section: 'J2', code: 'J2', status: 'Pending', statusKind: 'pending',
         track: 'auto', state: 'linkable', options: null, requestId: null, num: null, reqStatus: null,
         eventKey: ev.key, eventNum: 1, eventTitle: ev.title,
@@ -88,7 +91,10 @@ const STUB = `(() => {
         eventKey: ev.key, eventNum: 1, eventTitle: ev.title }),
       /* a listing the service worker never stamped: an older worker, still running */
       Object.assign({}, base, { id: '13955550000', section: 'W101', code: 'W101', status: 'Sold', statusKind: 'sold',
-        eventKey: ev.key, eventNum: 1, eventTitle: ev.title })
+        eventKey: ev.key, eventNum: 1, eventTitle: ev.title,
+        /* sold whole: its minimum stays, locked */
+        minProfit: { typed: 3000, typedOn: 'listing', perTicket: 3000, source: 'listing', missing: 'left', price: null, currency: 'USD', costL: 8000,
+          left: 0, earnedL: 0, soldTickets: 6, sold: [], reached: false, below: false, pct: 0, locked: true, why: 'sold', ratio: 0.9 } })
     ];
     /* Features per event (core/features.js): your boxes, in the shape viewOf
      * sends; Ana has Watch seats on the ticket-site event */
@@ -125,7 +131,20 @@ const STUB = `(() => {
     const arena = { id: 'arena-durres', name: 'Arena Durres', city: 'Durres', country: 'AL', tz: 'Europe/Tirane', kind: 'arena', aliases: [], events: 0,
       sections: window.__shortened ? [{ code: '101', name: '' }, { code: 'GA', name: 'Standing area' }, { code: '102', name: '' }]
         : [{ code: 'Section 101', name: '' }, { code: 'Floor General Admission', name: '' }, { code: 'GA', name: 'Standing area' }] };
+    /* Price watch (bg/pricewatch.js status): yours, with this PC picked once window.__pwPc is set */
+    const pwOn = !!(ticks['ev:e1'] || {}).priceWatch;
+    const pwEvery = (nums['ev:e1'] || {}).priceWatchMin || 15;
+    const priceWatch = { settings: { device: window.__pwPc || '', everyMin: 15, gap: 2, maxDrop: 0.1 },
+      device: window.__pwPc ? { id: 'pc1', name: 'This PC', online: true, since: Date.now(), version: '' } : null,
+      pcs: [{ id: 'pc1', label: 'This PC (this PC)', online: true, thisPc: true }, { id: 'pc9', label: 'Old laptop · offline', online: false, thisPc: false }],
+      here: !!window.__pwPc, recent: [],
+      events: pwOn ? { 'ev:e1': { ticked: true, every: pwEvery, own: !!(nums['ev:e1'] || {}).priceWatchMin, state: window.__pwPc ? 'running' : 'waiting',
+        text: window.__pwPc ? '' : 'waiting: no price watch PC set (Settings → Price watch)',
+        line: window.__pwPc ? 'Price watch · 1 listing in N101 · on This PC · next 14:15' : 'Price watch · waiting: no price watch PC set (Settings → Price watch)',
+        listings: [], nextAt: null, last: null } } : {},
+      jobs: window.__pwJob ? [{ id: 3, user_id: 'me', event_key: 'ev:e1', listing_id: '15305347609', status: 'running', to_price: 74, currency: 'USD' }] : [] };
     return {
+      priceWatch,
       stale, sweepLoad: { events: 1, perHour: { 'ebileta-ks': 4 }, text: 'The team sweeps 1 event: about 4 eBileta Kosovo requests an hour.' },
       now: Date.now(),
       auth: { signedIn: true, email: 'you@example.com', userId: 'me', displayName: 'Sam Rivers', problem: '' },
@@ -136,7 +155,8 @@ const STUB = `(() => {
       events: [ev, hand], venues: [venue, arena], requests: [req, Object.assign({}, req, { id: 'r8', num: 8, code: 'J2', sec: '444', listing: '', listingUrl: null }),
         Object.assign({}, req, { id: 'r9', num: 9, listing: '', listingUrl: null })].filter(r => !(window.__deleted || []).includes(r.id)),
       scans: {}, catalog: [], listings, teamPrices: [], scopePrices: [],
-      devices: [{ id: 'pc1', name: 'This PC', owner: 'Sam Rivers', lastSeen: Date.now(), online: true, thisPc: true }],
+      devices: [{ id: 'pc1', name: 'This PC', owner: 'Sam Rivers', lastSeen: Date.now(), online: true, thisPc: true, scan: { viagogo: { on: true, pausedUntil: 0, since: 0 }, stubhub: { on: false, pausedUntil: 0, since: 0, site: false } } },
+        { id: 'home', name: 'Home laptop', owner: 'Ana', lastSeen: Date.now() - 60000, online: true, thisPc: false, scan: { viagogo: { on: true, pausedUntil: 0, since: 0 }, stubhub: { on: true, pausedUntil: 0, since: 0, site: true } } }],
       team: [{ userId: 'me', name: 'Sam Rivers', me: true }],
       fx: { day: '2026-09-17', rates: { USD: 83.36 }, fetched: { USD: 83.36 }, manual: [], source: "Iliria'98", ratesAt: Date.parse('2026-09-17T07:30:00Z') },
       /* the last-sales scan: one listed event, one added by hand, one left out */
@@ -207,13 +227,26 @@ const STUB = `(() => {
             return window.__lsSetting;
           },
           vgUnblock: () => { window.__vgPaused = 0; return true; },
+          /* Price watch on an event (docs/plans/price-watch.md): the 9th box and its minutes */
+          setPriceWatch: () => {
+            const ticks = window.__ticks[msg.eventKey] = window.__ticks[msg.eventKey] || {};
+            ticks.priceWatch = !!msg.on;
+            (window.__nums[msg.eventKey] = window.__nums[msg.eventKey] || {}).priceWatchMin = msg.every === undefined ? null : msg.every;
+            return {};
+          },
+          /* the scan PC of an event (docs/plans/scan-devices.md) */
+          setEventScanDevice: () => {
+            window.__pc = msg.deviceId || '';
+            window.__pcState = window.__pc ? { deviceId: window.__pc, name: 'Home laptop', mode: 'picked', why: '', since: 0, market: 'viagogo', text: 'on Home laptop' } : null;
+            return { device: window.__pc };
+          },
           listScanStatus: () => {
             const s = Object.assign({ scope: 'all', codes: [], every: null }, window.__lsSetting || {});
             return { on: true, every: 60, here: { viagogo: true, stubhub: false }, job: null, waiting: null, last: null,
               sites: { viagogo: { here: true, holder: '', blockedUntil: window.__vgPaused || 0, nextAt: Date.now(), due: 2, behindMs: 0, next: { eventKey: 'ev:e1', id: '159000001', title: 'Albania vs Serbia' } } },
               recent: [{ at: Date.now() - 600000, result: 'stored', eventKey: 'ev:e1', market: 'viagogo', id: '159000001', title: 'Albania vs Serbia', listings: 120, kept: null, loaded: null, filtered: false, kind: 'all', problem: '' },
                 { at: Date.now() - 900000, result: 'skipped', eventKey: 'ev:e1', market: 'viagogo', id: '159000002', title: 'Albania vs Serbia', why: 'no-listings', kind: 'listed' }],
-              events: { 'ev:e1': { every: s.every === null ? 60 : s.every, own: s.every !== null, scope: s.scope, pages: 1, state: window.__lsFirst ? 'first' : 'later', nextAt: Date.now() + 40 * 60000 } } };
+              events: { 'ev:e1': { every: s.every === null ? 60 : s.every, own: s.every !== null, scope: s.scope, pages: 1, state: window.__lsFirst ? 'first' : 'later', nextAt: Date.now() + 40 * 60000, pc: window.__pcState || null } } };
           }
         };
         setTimeout(() => cb({ ok: true, data: msg.type === 'state' ? window.__state() : msg.type === 'deleteDevices' ? { removed: msg.ids.length } : answers[msg.type] ? answers[msg.type]() : null }), 10);
@@ -420,6 +453,19 @@ const READ = `window.__t = {
     const conf = await until(() => t.eval(`(window.__sent || []).find(m => m.type === 'confirmReservation')`), 2000);
     expect(conf && conf.id === 'rz1', 'Confirm asks the service worker to confirm that reservation', conf);
 
+    console.log('\n== minimum profit');
+    const badges = await t.eval(`[...document.querySelectorAll('#listings .pill.below-min')].map(x => x.textContent)`);
+    expect(badges.length === 1 && badges[0] === 'Below minimum −3%', 'a listing priced under its floor wears Below minimum, the others nothing', badges);
+    const mins = await t.eval(`[...document.querySelectorAll('#listings .minline')].map(x => ({ ph: x.querySelector('input').placeholder, value: x.querySelector('input').value, off: x.querySelector('input').disabled, note: (x.querySelector('.note') || {}).textContent || '' }))`);
+    const dflt = mins.find(x => /x1\.3 default: 2,400 L/.test(x.ph));
+    expect(!!dflt && dflt.value === '' && !dflt.off && /Lowest price \$86\.60 · 6 left, 24,000 L already in/.test(dflt.note),
+      'empty, the field shows the x1.3 default greyed, with the floor and the sold part', mins);
+    const locked = mins.find(x => x.value === '3000');
+    expect(!!locked && locked.off && /whole listing is sold/.test(locked.note), 'a listing sold whole keeps its minimum, locked', mins);
+    await t.eval(`(() => { const i = [...document.querySelectorAll('#listings .minline input')].find(x => !x.disabled); i.value = '2600'; i.dispatchEvent(new Event('change')); return true; })()`);
+    const setMin = await until(() => t.eval(`(window.__sent || []).find(m => m.type === 'setMinProfit')`), 2000);
+    expect(setMin && setMin.kind === 'listing' && setMin.id === '13988951528' && setMin.lek === 2600, 'typing a minimum saves it on that listing', setMin);
+
     console.log('\n== sale stages');
     const stages = await t.eval(`[...document.querySelectorAll('#listings .stageline')].map(x => [...x.querySelectorAll('.stageitem')].map(i => [i.querySelector('.pill').textContent, i.querySelector('.stagen').textContent, i.querySelector('.pill').className]))`);
     expect(stages.length === 1 && JSON.stringify(stages[0].map(x => x.slice(0, 2))) === JSON.stringify([['Awaiting payout', '2 tickets'], ['Done', '1 ticket']])
@@ -511,9 +557,9 @@ const READ = `window.__t = {
       await sleep(120);
     }
     const lsSels = await t.eval(`[...document.querySelectorAll('#events .event.hand .event-menu select')].map(s => ({ value: s.value, options: [...s.options].map(o => o.textContent) }))`);
-    expect(lsSels.length === 2 && lsSels[0].options.join('|') === 'Listing scans: team default (every hour)|Listing scans: off|Listing scans: every hour|Listing scans: every 2 h|Listing scans: every 3 h|Listing scans: every 6 h|Listing scans: every 12 h|Listing scans: every 24 h'
+    expect(lsSels.length === 4 && lsSels[0].options.join('|') === 'Listing scans: team default (every hour)|Listing scans: off|Listing scans: every hour|Listing scans: every 2 h|Listing scans: every 3 h|Listing scans: every 6 h|Listing scans: every 12 h|Listing scans: every 24 h'
       && lsSels[1].options.join('|') === 'Scan scope: Everything|Scan scope: Sectors with listings|Scan scope: Tribunes with listings|Scan scope: Pick sectors…' && lsSels[0].value === '' && lsSels[1].value === 'all',
-      'its ⋯ menu: how often (the team\'s by default) and what (D16)', lsSels);
+      'its ⋯ menu: how often (the team\'s by default) and what (D16), the scan PC and Price watch', lsSels);
     const lsSel = (i, v) => t.eval(`(() => { const s = document.querySelectorAll('#events .event.hand .event-menu select')[${i}]; s.value = '${v}'; s.dispatchEvent(new Event('change')); return true; })()`);
     await lsSel(0, '120');
     const setEvery = await until(() => t.eval(`(window.__log || []).filter(x => x.type === 'setEventListScan')[0] || null`), 3000);
@@ -542,24 +588,48 @@ const READ = `window.__t = {
     await t.eval(`(() => { [...document.querySelector('#events .event.hand').querySelectorAll('button')].find(b => b.textContent === '⋯').click(); return true; })()`);
     await sleep(120);
     const menuNow = await t.eval(`[...document.querySelectorAll('#events .event.hand .event-menu select')].map(s => s.options[s.selectedIndex].textContent).concat([...document.querySelectorAll('#events .event.hand .event-menu button')].filter(b => b.textContent === 'Sectors…').map(b => b.textContent))`);
-    expect(menuNow.join('|') === 'Listing scans: every 2 h|Scan scope: Picked sectors (1)|Sectors…', 'the menu shows its own interval and picked sectors, with Sectors… to change them', menuNow);
+    expect(menuNow.join('|') === "Listing scans: every 2 h|Scan scope: Picked sectors (1)|Scan PC: the team's PCs (none picked)|Price watch: off|Sectors…", 'the menu shows its own interval and picked sectors, with Sectors… to change them', menuNow);
     await lsSel(0, '');
     const ls4 = await until(async () => { const x = await handLs(); return x && x.text === 'listings every hour · picked sectors (1)' ? x : null; }, 4000);
     expect(!!ls4 && ls4.own, 'back to the team\'s interval; its own scope still marks it', ls4 || await handLs());
 
+    /* the scan PC (docs/plans/scan-devices.md P5, P6, P11, P22) */
+    if (!(await t.eval(`!!document.querySelector('#events .event.hand .event-menu')`))) {
+      await t.eval(`(() => { [...document.querySelector('#events .event.hand').querySelectorAll('button')].find(b => b.textContent === '⋯').click(); return true; })()`);
+      await sleep(120);
+    }
+    const pcSel = await t.eval(`(() => { const s = document.querySelectorAll('#events .event.hand .event-menu select')[2]; return s ? { value: s.value, options: [...s.options].map(o => o.textContent), title: s.title } : null; })()`);
+    expect(!!pcSel && pcSel.value === '' && pcSel.options.join('|') === "Scan PC: the team's PCs (none picked)|Scan PC: Home laptop · Ana · online|Scan PC: This PC · Sam Rivers · online · StubHub off (this PC)"
+      && /Take part in scheduled listing scans/.test(pcSel.title),
+      'the ⋯ menu offers the team\'s PCs by name, with who uses them and what they can do (none picked yet)', pcSel);
+    await lsSel(2, 'home');
+    const setPc = await until(() => t.eval(`(window.__log || []).filter(x => x.type === 'setEventScanDevice')[0] || null`), 3000);
+    const ls5 = await until(async () => { const x = await handLs(); return x && /on Home laptop$/.test(x.text) ? x : null; }, 4000);
+    expect(!!setPc && setPc.key === 'ev:e1' && setPc.deviceId === 'home' && /now run on Home laptop\./.test(await t.eval(`document.getElementById('statusbar').textContent`)),
+      'picking Home laptop saves it on the event and says so', { setPc, bar: await t.eval(`document.getElementById('statusbar').textContent`) });
+    expect(!!ls5 && ls5.text === 'listings every hour · picked sectors (1) · on Home laptop' && ls5.own, 'the event line says which PC scans it', ls5 || await handLs());
+
     /* the Listing scans box: who scans, what is due, what happened; a robot check's pause */
     const lsLines = await until(() => t.eval(`(() => { const l = [...document.querySelectorAll('#listScan .ls-card:not(.bad) .ls-line')].map(x => x.textContent.trim()); return l.length ? l : null; })()`), 3000);
-    expect(!!lsLines && /^Scans: each event every hour unless it has its own, one at a time per site, in a background tab of the last window\. Only pages someone scanned once by hand\.$/.test(lsLines[0])
-      && /^viagogo: paused until .+ \(its robot check\) · 2 pages due · next: Albania vs Serbia$/.test(lsLines[1]) && lsLines.length === 2,
+    expect(!!lsLines && /^Scans: each event every hour unless it has its own, one at a time per site, in a background tab of the last window \(a minimized window when none is open\)\. Only pages someone scanned once by hand\. An event with a picked PC is scanned by that PC while it can\.$/.test(lsLines[0])
+      && /^viagogo: paused until .+ \(its robot check\) · 2 pages due · next: Albania vs Serbia$/.test(lsLines[1]) && lsLines[2] === 'Picked PCs: Home laptop (1 event)' && lsLines.length === 3,
       'the box says how often, one PC per site in a background tab, and that this PC\'s viagogo scans are paused', lsLines);
     expect(await t.eval(`document.getElementById('listScanSum').textContent`) === 'paused', 'its heading says paused');
     const recent = await t.eval(`[...document.querySelectorAll('#listScan .set-log .detail')].map(x => x.textContent)`);
     expect(recent.length === 2 && /^\d\d?:\d\d(?: [AP]M)? · Albania vs Serbia \(viagogo\) — stored 120 listings$/.test(recent[0]) && /— skipped: the team has no live listing on it$/.test(recent[1]),
       'this PC\'s last scans, in words', recent);
+    /* the picked PC goes offline: the next refresh shows the takeover */
+    await t.eval(`window.__pcState = { deviceId: 'home', name: 'Home laptop', mode: 'takeover', why: 'offline', since: Date.now() - 20 * 60000, market: 'viagogo', text: 'Home laptop offline since 14:02 · team PCs scanning' }; true`);
     await t.eval(`(() => { [...document.querySelectorAll('#listScan .ls-card.bad button')].find(b => b.textContent === 'Start again now').click(); return true; })()`);
     expect(!!(await until(() => t.eval(`(window.__log || []).some(x => x.type === 'vgUnblock')`), 3000)), 'Start again now lifts the pause');
     const lsDue = await until(() => t.eval(`(() => { const l = [...document.querySelectorAll('#listScan .ls-card .ls-line')].map(x => x.textContent.trim()); return /this PC scans them/.test(l[1] || '') ? l[1] : null; })()`), 4000);
     expect(lsDue === 'viagogo: this PC scans them · 2 pages due · next: Albania vs Serbia', 'then this PC scans them: what is due and what comes next', lsDue);
+    const takenOver = await until(() => t.eval(`(() => { const l = [...document.querySelectorAll('#listScan .ls-card .ls-line.warn')].map(x => x.textContent.trim()); return l.length ? l : null; })()`), 3000);
+    const ls6 = await handLs();
+    const ls6warn = await t.eval(`!!document.querySelector('#events .event.hand .event-sub .ls.warn')`);
+    expect(!!takenOver && takenOver.join() === '#2 Albania vs Serbia: Home laptop offline since 14:02 · team PCs scanning'
+      && !!ls6 && ls6.text === 'listings every hour · picked sectors (1) · Home laptop offline since 14:02 · team PCs scanning' && ls6warn,
+      'the picked PC offline: the Listing scans box and the event line say the team\'s PCs scan it, as a warning', { takenOver, ls6, ls6warn });
     const takePart = await t.eval(`[...document.querySelectorAll('#settings label.check span')].map(s => s.textContent).filter(x => /listing scans/.test(x))`);
     const teamSel = await t.eval(`(() => { const l = [...document.querySelectorAll('#settings label')].find(x => /^Listing scans/.test(x.textContent)); const s = l && l.querySelector('select'); return s ? { value: s.value, options: [...s.options].map(o => o.textContent) } : null; })()`);
     expect(takePart.join('|') === 'Take part in scheduled viagogo listing scans (opens a background tab)' && !!teamSel && teamSel.value === '60'
@@ -595,8 +665,8 @@ const READ = `window.__t = {
           notes: r.querySelector('.ff-notes') ? r.querySelector('.ff-notes').innerText.replace(/\\s+/g, ' ').trim() : '' })) }; })()`;
     const siteForm = await until(() => t.eval(formOf('#events .event:not(.hand)')), 2000);
     const rowOf = (form, label) => form && form.rows.find(r => r.label === label);
-    expect(!!siteForm && siteForm.rows.length === 8 && siteForm.groups.join('|') === 'Seats on the ticket site|Marketplace',
-      'Features… opens the 8 boxes, in their two groups', siteForm);
+    expect(!!siteForm && siteForm.rows.length === 9 && siteForm.groups.join('|') === 'Seats on the ticket site|Marketplace',
+      'Features… opens the 9 boxes, in their two groups', siteForm);
     const seatsRow = rowOf(siteForm, 'Watch seats');
     expect(!!seatsRow && !seatsRow.on && !seatsRow.disabled && /also on for Ana/.test(seatsRow.notes) && /The team sweeps 1 event: about 4 eBileta Kosovo requests an hour\./.test(seatsRow.notes),
       'Watch seats: tickable, who else has it, and what the team\'s sweeping costs', seatsRow);
@@ -649,6 +719,65 @@ const READ = `window.__t = {
     await t.eval(`[...document.querySelectorAll('#events .event.hand .features-form .ff-row')].find(x => x.querySelector('label').textContent.trim() === 'Watch seats').querySelectorAll('button')[0].click()`);
     const linkBox = await until(() => t.eval(`!document.querySelector('#events .event.hand .features-form') && !!document.querySelector('#events .event.hand .event-extras') && document.querySelector('#events .event.hand .event-extras').innerText.length > 0`), 2000);
     expect(!!linkBox, 'Add ticket-site link closes the checklist and opens the ticket-site box', linkBox);
+
+    console.log('\n== Price watch (docs/plans/price-watch.md)');
+    if (!(await t.eval(`!!document.querySelector('#events .event.hand .event-menu')`))) {
+      await t.eval(`(() => { [...document.querySelector('#events .event.hand').querySelectorAll('button')].find(b => b.textContent === '⋯').click(); return true; })()`);
+      await sleep(120);
+    }
+    const pwSel = () => t.eval(`(() => { const s = [...document.querySelectorAll('#events .event.hand .event-menu select')].find(x => /^Price watch/.test(x.options[0].textContent)); return s ? { value: s.value, options: [...s.options].map(o => o.textContent) } : null; })()`);
+    const pw0 = await pwSel();
+    expect(!!pw0 && pw0.value === 'off' && pw0.options.join('|') === 'Price watch: off|Price watch: on · every 15 min (your setting)|Price watch: on · every 10 min|Price watch: on · every 15 min|Price watch: on · every 20 min|Price watch: on · every 30 min',
+      'a viagogo event\'s ⋯ menu: Price watch off, or on at your setting or every 10–30 min', pw0);
+    await t.eval(`(() => { [...document.querySelector('#events .event:not(.hand)').querySelectorAll('button')].find(b => b.textContent === '⋯').click(); return true; })()`);
+    await sleep(120);
+    expect(await t.eval(`![...document.querySelectorAll('#events .event:not(.hand) .event-menu select')].some(x => /^Price watch/.test(x.options[0].textContent))`),
+      'an event with no viagogo link has no Price watch');
+    await t.eval(`(() => { [...document.querySelector('#events .event.hand').querySelectorAll('button')].find(b => b.textContent === '⋯').click(); return true; })()`);
+    await sleep(120);
+    await t.eval(`(() => { const s = [...document.querySelectorAll('#events .event.hand .event-menu select')].find(x => /^Price watch/.test(x.options[0].textContent)); s.value = '20'; s.dispatchEvent(new Event('change')); return true; })()`);
+    const pwSet = await until(() => t.eval(`(window.__log || []).filter(x => x.type === 'setPriceWatch')[0] || null`), 3000);
+    expect(!!pwSet && pwSet.eventKey === 'ev:e1' && pwSet.on === true && pwSet.every === 20, 'on every 20 min: sent for that event', pwSet);
+    const pwBar = await until(async () => /Pick your price watch PC in Settings → Price watch/.test(await t.eval(`document.getElementById('statusbar').textContent`)), 3000);
+    expect(!!pwBar, 'with no price watch PC it says where to pick one');
+    const pwLineOf = () => t.eval(`(() => { const s = document.querySelector('#events .event.hand .event-sub .pw'); return s ? { text: s.textContent, warn: s.classList.contains('warn'), own: s.classList.contains('own') } : null; })()`);
+    const pl0 = await until(async () => { const x = await pwLineOf(); return x && /waiting/.test(x.text) ? x : null; }, 3000);
+    expect(!!pl0 && pl0.text === 'Price watch · waiting: no price watch PC set (Settings → Price watch)' && pl0.warn && pl0.own, 'the event\'s line says why it waits, in the warning colour', pl0);
+
+    /* Settings → Price watch: your own PCs only */
+    const pwGroup = () => t.eval(`(() => { const g = document.querySelector('#settings [data-group=pricewatch]'); if (!g) return null;
+      const sels = g.querySelectorAll('select'); const inputs = g.querySelectorAll('input');
+      return { pcs: [...sels[0].options].map(o => o.textContent), pc: sels[0].value, every: sels[1].value, gap: inputs[0].value, drop: inputs[1].value, note: g.querySelector('p.note:last-of-type').textContent }; })()`);
+    const g0 = await until(pwGroup, 3000);
+    expect(!!g0 && g0.pcs.join('|') === 'none (price watch stops)|This PC (this PC)|Old laptop · offline' && g0.pc === '' && g0.every === '15' && g0.gap === '2' && g0.drop === '10'
+      && /No price watch PC/.test(g0.note), 'Settings → Price watch: your PCs, every 15 min, gap 2, max drop 10%', g0);
+    await t.eval(`(() => { const s = document.querySelector('#settings [data-group=pricewatch] select'); s.value = 'pc1'; s.dispatchEvent(new Event('change')); return true; })()`);
+    const pcSaved = await until(() => t.eval(`(window.__log || []).find(x => x.type === 'saveSettings' && x.changes && x.changes.priceWatch) || null`), 3000);
+    expect(!!pcSaved && JSON.stringify(pcSaved.changes) === '{"priceWatch":{"device":"pc1"}}', 'picking a PC saves only that', pcSaved);
+    await t.eval(`(() => { const i = document.querySelectorAll('#settings [data-group=pricewatch] input')[1]; i.value = '40'; i.dispatchEvent(new Event('change')); return true; })()`);
+    const dropSaved = await until(() => t.eval(`(window.__log || []).filter(x => x.type === 'saveSettings' && x.changes && x.changes.priceWatch && x.changes.priceWatch.maxDrop)[0] || null`), 3000);
+    expect(!!dropSaved && dropSaved.changes.priceWatch.maxDrop === 0.25, 'a max drop over 25% is saved as 25%', dropSaved);
+
+    /* with the PC picked: running, and an update under way */
+    await t.eval(`window.__pwPc = 'pc1'; true`);
+    await t.eval(`(() => { [...document.querySelectorAll('#events .event.hand .event-menu select')].find(x => /^Price watch/.test(x.options[0].textContent)).dispatchEvent(new Event('change')); return true; })()`);
+    const pl1 = await until(async () => { const x = await pwLineOf(); return x && /on This PC/.test(x.text) ? x : null; }, 3000);
+    expect(!!pl1 && pl1.text === 'Price watch · 1 listing in N101 · on This PC · next 14:15' && !pl1.warn, 'running: its listings, the PC and the next round', pl1);
+    await t.eval(`window.__pwJob = true; true`);
+    await t.eval(`(() => { [...document.querySelectorAll('#events .event.hand .event-menu select')].find(x => /^Price watch/.test(x.options[0].textContent)).dispatchEvent(new Event('change')); return true; })()`);
+    const pl2 = await until(async () => { const x = await pwLineOf(); return x && /Updating/.test(x.text) ? x : null; }, 3000);
+    expect(!!pl2 && pl2.text === 'Updating listing 15305347609 to $74…', 'while an update runs the line says so', pl2);
+    await t.eval(`window.__pwJob = false; true`);
+
+    /* Features: the 9th box's minutes are a choice, never an empty number */
+    await t.eval(`[...document.querySelectorAll('#events .event.hand .event-menu button')].find(b => b.textContent === 'Features…').click()`);
+    const pwRow = await until(async () => { const f = await t.eval(formOf('#events .event.hand')); return rowOf(f, 'Price watch'); }, 2000);
+    expect(!!pwRow && pwRow.on && pwRow.num && pwRow.num.value === '20' && !pwRow.num.disabled, 'Features shows Price watch ticked, at this event\'s 20 min', pwRow);
+    await t.eval(`(() => { const s = [...document.querySelectorAll('#events .event.hand .features-form .ff-row')].find(x => x.querySelector('label').textContent.trim() === 'Price watch').querySelector('select.ff-num'); s.value = ''; s.dispatchEvent(new Event('change')); return true; })()`);
+    const backToYours = await until(() => t.eval(`(() => { const m = (window.__log || []).filter(x => x.type === 'saveFeatures' && x.numbers && 'priceWatchMin' in x.numbers).pop(); return m || null; })()`), 2000);
+    expect(!!backToYours && backToYours.numbers.priceWatchMin === null, '"your setting" saves no number of its own (null, not 0)', backToYours);
+    await t.eval(`(() => { const b = [...document.querySelectorAll('#events .event.hand .features-form button')].find(x => x.textContent === 'Close'); if (b) b.click(); return true; })()`);
+    await t.eval(`window.__ticks['ev:e1'].priceWatch = false; window.__pwPc = ''; true`);
 
     console.log('\n== New event');
     await t.eval('window.__t.press("#addForm .seg button", "New event")');
@@ -820,6 +949,12 @@ const READ = `window.__t = {
       'the section says it runs here, when it asked last and what, and what comes next', lsCard);
     const sum = await t.eval(`document.getElementById('lastSalesSum').textContent`);
     expect(sum === '· 2 events', 'its heading counts the events', sum);
+    const teamEvery = await t.eval(`(() => { const s = document.querySelector('#lastSales .ls-scan .form select'); return s ? { opts: [...s.options].map(o => o.textContent), value: s.value } : null; })()`);
+    expect(!!teamEvery && teamEvery.opts.join(',') === 'Off,5 min,10 min,15 min,30 min,1 h,2 h,4 h' && teamEvery.value === '30',
+      'the team interval is a list from 5 min to 4 h, on the team\'s 30', teamEvery);
+    await t.eval(`(() => { const s = document.querySelector('#lastSales .ls-scan .form select'); s.value = '5'; s.dispatchEvent(new Event('change')); return true; })()`);
+    const everySaved = await until(() => t.eval(`(window.__log || []).find(x => x.type === 'saveSettings' && x.changes && x.changes.lastSaleScanMin !== undefined) || null`), 3000);
+    expect(!!everySaved && everySaved.changes.lastSaleScanMin === 5, 'picking 5 min saves it for the team', everySaved);
     const hist = await t.eval(`[...document.querySelectorAll('.ls-blocks .detail')].map(x => x.textContent)`);
     expect(hist.length === 1 && /by the scan, asking about Kosovo vs Sweden, asking for the last sale, HTTP 403 · ended by itself at/.test(hist[0]),
       'past bot checks: when, what was being asked, how it ended', hist);
@@ -1023,11 +1158,12 @@ const READ = `window.__t = {
     const vgFields = await t.eval(`(() => {
       const head = [...document.querySelectorAll('#settings .set-title')].find(h => h.textContent.trim() === 'viagogo score');
       const grp = head && head.closest('.set-group');
-      const ins = grp ? [...grp.querySelectorAll('input[type=number]')] : [];
+      /* the % boxes are text boxes (ui.decimalInput): a comma typed in one is a dot */
+      const ins = grp ? [...grp.querySelectorAll('input[type=number], input[inputmode=decimal]')] : [];
       if (ins.length !== 5) return null;
-      const set = (i, v) => { i.value = v; i.dispatchEvent(new Event('change', { bubbles: true })); };
+      const set = (i, v) => { i.value = v; i.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: v.slice(-1) })); i.dispatchEvent(new Event('change', { bubbles: true })); };
       const shown = ins.map(i => i.value);
-      set(ins[0], '20'); set(ins[1], '12.5'); set(ins[3], '30');
+      set(ins[0], '20'); set(ins[1], '12,5'); set(ins[3], '30');
       return shown; })()`);
     expect(!!vgFields && vgFields.join(',') === '25,10,8,8,6', 'the viagogo score block shows the defaults (margin %, cut %, three weights)', vgFields);
     const vgSaved = await until(() => t.eval(`(() => { const m = (window.__log || []).filter(x => x.type === 'saveSettings' && x.changes && x.changes.vgScore); return m.length === 3 ? JSON.stringify(m.map(x => x.changes.vgScore)) : null; })()`), 3000);

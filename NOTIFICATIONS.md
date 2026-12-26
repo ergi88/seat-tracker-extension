@@ -43,6 +43,7 @@ A request belongs to one person, and so does every alert about it.
 | New event on a site | everyone on the team |
 | A sector with no seats now has some | whoever ticked **Sectors on sale** on that event |
 | Last sale on viagogo · Estimated sales · Cheapest moved · Not scanned lately | whoever ticked that box on the event (see below) |
+| Scan PC offline · Scheduled scan failed | the owner of the PC picked to scan that event |
 | Summary | each person, with their own requests, and the events where they ticked **In my summary** |
 | No tickets yet · Reservation not confirmed | the person who bought those tickets |
 | Double sale risk | the person who bought those tickets, and everyone they are **shared** with |
@@ -147,6 +148,15 @@ notification, their mute and their quiet hours all apply.
 | **Estimated sales / Removed** | a newly stored viagogo or StubHub scan shows your number of tickets or more gone since the scan before | on | on | 4 | the viagogo or StubHub event | Open on viagogo / StubHub |
 | **Cheapest moved** | a newly stored scan shows a section's cheapest moved your percent or more, against the scan before (viagogo: the same viewer's) | on | on | 3 | the viagogo or StubHub event | Open on viagogo / StubHub |
 | **Not scanned lately** | a viagogo or StubHub event you set a Scan reminder on has no stored scan in 3 hours: once per stale stretch | on | on | 2 | the viagogo or StubHub event | Open on viagogo / StubHub |
+| **Scan PC offline** | an event's scheduled scan is due and its picked PC can't do it (offline for 15 minutes, or online but can't scan), so a team PC scans it instead: once per outage per event, to the PC's owner | on | on | 3 | the viagogo or StubHub event | Open on viagogo / StubHub |
+| **Scheduled scan failed** | the picked PC's scheduled scan of an event failed: once per failure streak, to the PC's owner | on | on | 3 | the viagogo or StubHub event | Open on viagogo / StubHub |
+| **Competitor ahead** | Price watch: a cheaper listing that can sell your quantity moved ahead of one of your viagogo listings (or, the first time, some already are) | on | on | 4, through mute and quiet hours (a refresh: 2) | My listings, searched for your listing | Update to $N · Open listing |
+| **Price updated** | Price watch: an Update price went through and viagogo shows the new price | on | on | 3, through mute and quiet hours | My listings, searched for your listing | My listings |
+| **Price update failed** | Price watch: an Update price did not go through; says why | on | on | 4, through mute and quiet hours | My listings, searched for your listing | Open listing |
+| **Price watch PC offline** | your price watch PC has been offline for 15 minutes while an event is watched: once per outage | on | on | 3 | the popup | — |
+| **Listing sync started** | Sync listings (the app's Inventory): your Listings sync PC started reading your viagogo listings | off (no Inbox row) | on | 3, through mute and quiet hours | My listings | My listings |
+| **Listing sync done** | that read ended: how many were read, new, changed and no longer on viagogo | Inbox only, never a pop-up | on | 3, through mute and quiet hours | My listings | My listings |
+| **Listing sync failed** | a Sync listings did not go through (the PC offline, not signed in to viagogo, …); says why | Inbox only, never a pop-up | on | 4, through mute and quiet hours | My listings | My listings |
 | **Message from a teammate** | a teammate typed one and pressed send | on | on | 4 | the event, when the message is about one | — |
 | **No tickets yet** | a ticket you bought still has no PDF (or a mobile transfer is not received) 7 days, and again 2 days, before its event | on | on | 4 | — | — |
 | **Reservation not confirmed** | a reservation you marked is still not confirmed 48 hours later | on | on | 4 | the listing | Viagogo listing (phone) |
@@ -570,6 +580,124 @@ by hand (the schedule only takes pages someone scanned once), its listing scans 
 apart or more, a bot check paused the PCs, or no PC takes part. Opening it and pressing **Scan** in
 the drawer stores one (and, the first time, puts the page on the schedule).
 
+### Scan PC offline
+
+**When:** an event has a picked scan PC (its ⋯ menu in the popup, Auto scans in the drawer, or its page in the app), a
+scheduled listing scan of it is due, and that PC can't do it: offline for 15 minutes, or online with listing scans
+switched off, StubHub off, paused by a robot check or running a Seat Tracker before 7.18.0 (those are taken over at
+once). A team PC that takes part scans it instead, and the first one to do so tells the PC's **owner**, once per
+outage per event (`once:takeover:<PC>:<event>:<since>`), whichever PC takes over.
+
+```
+Scan PC offline
+[12] Albania vs Serbia · Home laptop is offline since 14:05 · Office PC scans viagogo for it meanwhile
+```
+
+### Scheduled scan failed
+
+**When:** the picked PC's own scheduled scan of an event fails (not stored, or over 25 minutes). Once per failure streak
+per event and site, to the PC's owner: the next stored scan ends the streak. A tab you closed or a page that left
+the event is not a failure, and scans by a team PC taking over send nothing here.
+
+### Competitor ahead
+
+**When:** you switched **Price watch** on for a viagogo event (its ⋯ menu in the popup, **Auto scans** in
+the drawer, or its page in the app) and your price watch PC's round finds a listing **ahead** of one of
+yours: in the same section, a lower shown price, and able to sell the number of tickets a buyer of your
+listing takes. Shown prices on both sides, as one viewer sees them. Each listing that moves ahead alerts
+once (a new one, or one that lowered its price); the first round after switching on sends one summary per
+listing that is already behind. A teammate's listing counts too, and says so. To you alone.
+
+```
+Competitor ahead · E106 · Albania - Serbia · Tue 1 Dec 20:45
+Yours: $92.40 shown (listed $125, 2 tickets)
+Them: $90.10 shown (4 tickets) · new          ← or "Ana (teammate)"
+Set $119 → shows ≈ $88.10 (2 below them)
+Profit at $119: +4,820 L (2 tickets) · was +6,110 L
+```
+
+- **Update to $119** asks your price watch PC to set that price on viagogo (desktop button, phone button,
+  or the app's Inbox). The phone button posts `price cmp=<n>` to your shortcuts topic, so it needs one.
+- The suggestion beats the listing that just moved by your **gap** (2 by default), rounded down to a whole
+  price. Below cost the profit line says `LOSS −1,200 L` and the button stays.
+- Over your **max drop** (10% by default) there is no button: `$119 is 15% below $140: over your 10% max
+  drop. Change it by hand or raise the limit.`
+- The button works until that listing's next comparison. If the competitor is still ahead then, the same
+  notification is replaced with the new numbers (desktop in place; on the phone at priority 2, quiet, and in
+  place on an ntfy app recent enough to update messages).
+- This alert and the two below give prices, an exception to "no prices in notifications": only your own
+  listing and the public shown prices of the others, never client names, and only to you.
+
+### Price updated
+
+**When:** after **Update to $N**, your price watch PC changed the price in viagogo's **Adjust price** box and
+read the new price back from My listings.
+
+```
+Price updated · E106 · Albania - Serbia
+Listing 14000000001: $125 → $119 (shows ≈ $88.10)
+```
+
+### Price update failed
+
+**When:** an Update price did not go through. Nothing was changed on viagogo; there is no retry.
+
+```
+Price update failed · E106 · Albania - Serbia
+Listing 14000000001 stays at $125: its price changed on viagogo since the alert ($130).
+```
+
+The reasons: its price changed on viagogo since the alert · out of date (a newer comparison exists) ·
+over your max drop · the price watch PC is offline · not signed in to viagogo · the edit page looked
+different (viagogo changed its layout) · viagogo showed an error · the price after Update was not the new
+one · the listing was not found on My listings · its price is in another currency · 6 price changes in
+the last hour on that PC · viagogo asked the PC to prove it is not a robot. A press while the PC is offline
+waits until the button expires (its next comparison + 5 minutes), then fails here.
+
+### Price watch PC offline
+
+**When:** an event is watched and your price watch PC (Settings → Price watch) has not been seen for 15
+minutes. Once per outage: nothing scans or updates until it is back.
+
+```
+Price watch PC offline
+Home laptop has been offline since 14:05: Price watch is not scanning and Update price waits. Open Chrome on it, or pick another PC (Settings → Price watch).
+```
+
+### Listing sync started
+
+**When:** you pressed **Sync listings** in the app, and your Listings sync PC (Settings → Sync listings;
+none: your Price watch PC) took it, within 30 s. A push only, no Inbox row.
+
+```
+Listing sync started
+Home laptop is reading your viagogo listings now.
+```
+
+### Listing sync done
+
+**When:** that PC read every listing of yours on My listings and saved them. In Inbox too, never a pop-up
+on a PC.
+
+```
+Listing sync done
+24 listings read: 2 new, 1 changed, 1 not on viagogo, on Home laptop.
+```
+
+### Listing sync failed
+
+**When:** a Sync listings did not go through. Nothing was changed; press again (2 minutes after a run).
+
+```
+Listing sync failed
+Home laptop: the PC is not signed in to viagogo. Nothing was changed.
+```
+
+The reasons: no Listings sync PC is set · your Listings sync PC is offline (not seen for 2 minutes: the
+press fails at once) · the PC is not signed in to viagogo · viagogo asked the PC to prove it is not a
+robot · My listings didn't load on the PC · viagogo answered with an error · the PC did not answer in time
+(it didn't take the job within 3 minutes, or didn't finish it in 5).
+
 ### Summary
 
 Every open request, grouped by event. With **Once a day**, the events where you ticked **In my
@@ -655,6 +783,8 @@ Desktop only, about the PC itself (never sent to a phone):
 - **NOT SCANNED.** A sector without data, or a standing area, never counts as a change.
 - **Sectors that were not part of the scan.** Scanning one sector only compares requests in that sector.
 - **Client names.** They are never included in any notification.
+- **A competitor that was already ahead.** Price watch alerts when a listing *moves* ahead; one that stays
+  ahead only refreshes the alert you already have.
 
 ---
 
@@ -767,6 +897,7 @@ With **Buttons on notifications** on:
 | **Scan again** | phone, desktop | phone: sends `scan event=<n>` to your shortcuts topic; desktop: scans that event right away |
 | **Mark done** | phone, when the alert is about one request | sends `done req=<n>` to your shortcuts topic |
 | **Stop** | both, on a repeating warning | ends its reminders: `stop req=<n>` (or `stop event=<n>`) on the phone, at once on the desktop. Nothing else changes. |
+| **Update to $N** | both, on **Competitor ahead** | phone: sends `price cmp=<n>` to your shortcuts topic; desktop: asks your price watch PC at once. That PC sets the price on viagogo, then **Price updated** or **Price update failed** follows |
 
 The phone buttons post to your **shortcuts topic**, exactly as if you had opened a command link, so they
 only appear when a shortcuts topic is set (the listing button is a plain link and needs no topic).
@@ -782,6 +913,10 @@ Command answers about one request — `get req=3`, `scan req=3`, `add …` — a
 - A notification contains the event title, sector codes, ticket counts, statuses and option counts —
   **never client names**. The alerts about your tickets also give their rows, seats, and listing and
   sale numbers.
+- **Price watch** is the one exception about prices: its alerts give your own listing's price and the
+  public shown prices of the listings ahead of it, the price to set and its profit, to you alone. Its
+  **Update** button is the only thing that ever changes anything on viagogo: that one listing's price,
+  through one guarded file (see the README's Price watch section).
 - Anyone who knows your **ntfy topic** can read your notifications; anyone who knows your **shortcuts
   topic** can change your requests. Use long, hard-to-guess names, and different ones for the two.
 - Topics are per person. Each member has their own pair, and nobody else's alerts arrive on yours.
