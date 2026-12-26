@@ -6,7 +6,9 @@
  * (core/stubhub.js, core/viagogo.js), compact rows, scopes and coverage in
  * stored scans (core/market.js), and the team's interval (core/settings.js).
  * The layouts are made-up stand-ins shaped like Sphere's on StubHub and
- * viagogo (2026-12-08).
+ * viagogo (2026-12-08). The scan PC per event (docs/plans/scan-devices.md,
+ * 7.18.0): the pick, canScan, runnerOf, split, the picker and status texts,
+ * and the two notifications it sends.
  */
 'use strict';
 const test = require('node:test');
@@ -528,4 +530,114 @@ test('the team\'s interval: listScanMin, an hour by default, one of the choices,
   assert.equal(SK.settings.scopeOf('listScanMin'), 'team');
   assert.equal(SK.settings.scopeOf('vgAutoScan'), 'device');
   assert.deepEqual(SK.settings.LIST_SCAN_CHOICES, S.EVERY_CHOICES, 'settings and listscan agree');
+});
+
+/* ---------------- the scan PC (docs/plans/scan-devices.md, 7.18.0) ---------- */
+
+const NOW = Date.parse('2026-12-17T12:00:00Z');
+const MIN = 60e3;
+const ok = { on: true, pausedUntil: 0, since: 0 };
+const PC = (id, extra) => Object.assign({ id, userId: 'u-' + id, name: id, lastSeen: NOW - MIN, scan: { viagogo: ok, stubhub: Object.assign({ site: true }, ok) } }, extra);
+const picked = (id, more) => EV({ extra: Object.assign({ device: { listScan: id } }, more || {}) });
+
+test('the pick lives in extra.device, task by task; setting or clearing it keeps the rest of extra (P21)', () => {
+  assert.equal(S.deviceOf(EV()), '');
+  assert.equal(S.deviceOf(picked('pc-home')), 'pc-home');
+  assert.equal(S.deviceOf(EV({ extra: { device: { later: 'pc-x' } } })), '', 'another task\'s PC is not the scan PC');
+  assert.equal(S.deviceOf(EV({ extra: { device: 'pc-home' } })), '', 'a bad shape reads as none');
+  const extra = { listScan: { every: 180 }, sweepMin: 30 };
+  const set = S.deviceValue(extra, 'pc-home');
+  assert.deepEqual(set, { listScan: { every: 180 }, sweepMin: 30, device: { listScan: 'pc-home' } });
+  assert.deepEqual(extra, { listScan: { every: 180 }, sweepMin: 30 }, 'a new object: the old one is untouched');
+  assert.deepEqual(S.deviceValue(set, null), extra, 'cleared: the empty device goes');
+  assert.deepEqual(S.deviceValue({ device: { listScan: 'a', later: 'b' } }, ''), { device: { later: 'b' } }, 'another task\'s pick stays');
+});
+
+test('canScan: offline after 15 min, a PC before 7.18.0, switched off, StubHub off, paused (P2, P6, P7, P10)', () => {
+  assert.deepEqual(S.canScan(PC('a'), 'viagogo', NOW), { why: '', since: 0 });
+  assert.deepEqual(S.canScan(PC('a', { lastSeen: NOW - 15 * MIN }), 'viagogo', NOW), { why: '', since: 0 }, '15 min exactly is still online');
+  assert.deepEqual(S.canScan(PC('a', { lastSeen: NOW - 16 * MIN }), 'viagogo', NOW), { why: 'offline', since: NOW - 16 * MIN }, 'since: when it was last seen');
+  assert.equal(S.canScan(PC('a', { scan: {} }), 'viagogo', NOW).why, 'old', '{} = before 7.18.0 = can\'t scan');
+  assert.equal(S.canScan(PC('a', { scan: null }), 'stubhub', NOW).why, 'old');
+  const off = { on: false, pausedUntil: 0, since: NOW - 5 * MIN };
+  assert.deepEqual(S.canScan(PC('a', { scan: { viagogo: off, stubhub: ok } }), 'viagogo', NOW), { why: 'off', since: NOW - 5 * MIN });
+  assert.equal(S.canScan(PC('a', { scan: { viagogo: ok, stubhub: Object.assign({}, off, { site: false }) } }), 'stubhub', NOW).why, 'stubhub-off');
+  assert.equal(S.canScan(PC('a', { scan: { viagogo: ok, stubhub: off } }), 'stubhub', NOW).why, 'off', 'StubHub on there, its switch off');
+  const paused = { on: true, pausedUntil: NOW + 60 * MIN, since: NOW - MIN };
+  assert.equal(S.canScan(PC('a', { scan: { viagogo: paused, stubhub: ok } }), 'viagogo', NOW).why, 'paused');
+  assert.equal(S.canScan(PC('a', { scan: { viagogo: Object.assign({}, paused, { pausedUntil: NOW - 1 }), stubhub: ok } }), 'viagogo', NOW).why, '', 'a pause that ended');
+  assert.equal(S.canScan(null, 'viagogo', NOW).why, 'gone');
+});
+
+test('runnerOf: the team, the picked PC, or a takeover; one PC for both platforms, StubHub alone falls back (T1, P7)', () => {
+  const devs = [PC('pc-home'), PC('pc-office', { lastSeen: NOW - 20 * MIN })];
+  const team = S.runnerOf(EV(), 'viagogo', devs, NOW);
+  assert.equal(team.mode, 'team');
+  const r = S.runnerOf(picked('pc-home'), 'viagogo', devs, NOW);
+  assert.deepEqual([r.mode, r.deviceId, r.device.id, r.why], ['picked', 'pc-home', 'pc-home', '']);
+  const t = S.runnerOf(picked('pc-office'), 'viagogo', devs, NOW);
+  assert.deepEqual([t.mode, t.why, t.since], ['takeover', 'offline', NOW - 20 * MIN]);
+  assert.deepEqual(S.runnerOf(picked('pc-gone'), 'viagogo', devs, NOW).mode, 'team', 'a PC no longer listed: the team');
+  const noSh = [PC('pc-home', { scan: { viagogo: ok, stubhub: { on: false, pausedUntil: 0, since: NOW - MIN, site: false } } })];
+  assert.equal(S.runnerOf(picked('pc-home'), 'viagogo', noSh, NOW).mode, 'picked');
+  assert.deepEqual([S.runnerOf(picked('pc-home'), 'stubhub', noSh, NOW).mode, S.runnerOf(picked('pc-home'), 'stubhub', noSh, NOW).why], ['takeover', 'stubhub-off']);
+  assert.equal(S.runnerOf(picked('pc-home'), 'viagogo', { 'pc-home': PC('pc-home') }, NOW).mode, 'picked', 'devices as a map too');
+});
+
+test('split: this PC\'s own, the team\'s (none picked, or a takeover), and others\' left alone, in plan\'s order (T6, P20)', () => {
+  const events = {
+    mine: Object.assign(picked('pc-home'), { key: 'mine' }),
+    free: Object.assign(EV(), { key: 'free' }),
+    down: Object.assign(picked('pc-office'), { key: 'down' }),
+    away: Object.assign(picked('pc-lab'), { key: 'away' })
+  };
+  const devs = [PC('pc-home'), PC('pc-office', { lastSeen: NOW - 60 * MIN }), PC('pc-lab')];
+  const item = (eventKey, overdueBy) => ({ eventKey, market: 'viagogo', platformId: '1' + eventKey, every: 60, dueAt: NOW - overdueBy, overdueBy, never: false });
+  const items = [item('down', 50), item('away', 40), item('free', 30), item('mine', 20)];
+  const s = S.split(items, events, devs, 'pc-home', NOW);
+  assert.deepEqual(s.mine.map(x => x.eventKey), ['mine']);
+  assert.deepEqual(s.team.map(x => x.eventKey), ['down', 'free'], 'the offline PC\'s event goes to the team');
+  assert.deepEqual(s.others.map(x => x.eventKey), ['away']);
+  assert.equal(s.team[0].runner.mode, 'takeover');
+  assert.equal(s.team[1].runner.mode, 'team');
+  assert.deepEqual(S.split(items, Object.values(events), devs, 'pc-lab', NOW).mine.map(x => x.eventKey), ['away'], 'events as a list too');
+  /* P20: a PC with the lease runs both, most overdue first */
+  assert.deepEqual(s.mine.concat(s.team).sort(S.byDue).map(x => x.eventKey), ['down', 'free', 'mine']);
+});
+
+test('the picker: PCs seen in 30 days (and the one picked), by name, saying online, offline or why it can\'t scan (P5, P6)', () => {
+  const devs = [PC('Office'), PC('Attic', { lastSeen: NOW - 31 * 86400e3 }), PC('Home', { name: 'Home laptop', lastSeen: NOW - 3 * 3600e3 }), PC('Den', { name: '' })];
+  assert.deepEqual(S.pickable(devs, NOW).map(d => d.id), ['Den', 'Home', 'Office'], 'Attic is too old; no name sorts as "a PC with no name"');
+  assert.deepEqual(S.pickable(devs, NOW, 'Attic').map(d => d.id), ['Den', 'Attic', 'Home', 'Office'], 'the one picked now stays');
+  const realNow = Date.now;
+  Date.now = () => NOW;
+  try {
+    assert.equal(S.pickLabel(devs[2], 'Ergi', NOW), 'Home laptop · Ergi · offline 3 h');
+    assert.equal(S.pickLabel(PC('Office'), 'Aldo', NOW), 'Office · Aldo · online');
+    assert.equal(S.pickLabel(PC('Office', { scan: { viagogo: { on: false, pausedUntil: 0, since: 0 }, stubhub: ok } }), '', NOW), 'Office · online · ⚠ listing scans off');
+    assert.equal(S.pickLabel(PC('Office', { scan: {} }), '', NOW), 'Office · online · ⚠ needs 7.18.0');
+    assert.equal(S.pickLabel(PC('Office', { scan: { viagogo: ok, stubhub: { on: false, pausedUntil: 0, since: 0, site: false } } }), '', NOW), 'Office · online · StubHub off');
+  } finally { Date.now = realNow; }
+});
+
+test('the status line: nothing for the team, "on <PC>", or who can\'t and since when (P22)', () => {
+  const devs = [PC('pc-home', { name: 'Home laptop', lastSeen: NOW - 20 * MIN }), PC('pc-office', { name: 'Office' })];
+  assert.equal(S.runnerText(S.runnerOf(EV(), 'viagogo', devs, NOW)), '');
+  assert.equal(S.runnerText(S.runnerOf(picked('pc-office'), 'viagogo', devs, NOW)), 'on Office');
+  assert.match(S.runnerText(S.runnerOf(picked('pc-home'), 'viagogo', devs, NOW)), /^Home laptop offline since .*\d\d:\d\d · team PCs scanning$/);
+  const paused = [PC('pc-office', { name: 'Office', scan: { viagogo: { on: true, pausedUntil: NOW + MIN, since: NOW - MIN }, stubhub: ok } })];
+  assert.equal(S.runnerText(S.runnerOf(picked('pc-office'), 'viagogo', paused, NOW)), 'Office is paused after a robot check · team PCs scanning');
+  assert.deepEqual(S.assignedCounts([picked('a'), picked('a'), picked('b'), EV()]), { a: 2, b: 1 });
+});
+
+test('the two new notifications: to the picked PC\'s owner, on for desktop and phone, priority 3 (P16-P18)', () => {
+  for (const key of ['scanTakeover', 'scanFailedPc']) {
+    const t = SK.settings.notifyType(key);
+    assert.ok(t, key);
+    assert.deepEqual([t.priority, t.desktop, t.phone, !!t.locked], [3, true, true, false]);
+    const n = SK.settings.normalize({});
+    assert.deepEqual(n.notify[key], { desktop: true, phone: true }, 'filled into everyone\'s switches');
+  }
+  assert.equal(SK.settings.notifyType('scanTakeover').title, 'Scan PC offline');
+  assert.equal(SK.settings.notifyType('scanFailedPc').title, 'Scheduled scan failed');
 });

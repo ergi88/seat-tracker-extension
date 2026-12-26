@@ -15,7 +15,8 @@
  * the /format/<n> suffix return 404 since seats.io's October 2026 change.
  *
  * Buyable = not booked/held, not excluded by the for-sale config and not
- * fenced inside a private sales channel (seats.io's own `selectable`).
+ * fenced inside a private sales channel (seats.io's own `selectable`), and
+ * of a category posttick sells a ticket for (one priced on the event page).
  * A seat's price is its category for this event (rendering-info's
  * objectCategories) over the one it was drawn with.
  * On posttick taken seats are grey; CAT 1 is drawn crimson but is free.
@@ -134,13 +135,28 @@
     return m ? (m[2] ? `${m[1]} ${m[2]}` : m[1]) : '';
   }
 
+  /* The hall the show is in, from its schema.org event ("location":
+   * {"@type":"Place","name":"Tonhalle Düsseldorf", ...}). The newer pages'
+   * titles end in the city and country alone ("... - Düsseldorf - Germany"),
+   * which both Düsseldorf shows share (Mitsubishi Electric Halle on 4 January,
+   * Tonhalle on 5 January 2027), so the hall is what tells them apart.
+   * '' when the page does not say. */
+  function parseVenue(html) {
+    const m = /"location"\s*:\s*\{[^{}]*?"name"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(String(html));
+    if (!m) return '';
+    let name = m[1];
+    try { name = JSON.parse(`"${m[1]}"`); } catch (e) { /* as written */ }
+    return SK.util.decodeHtml(name).replace(/\s+/g, ' ').trim();
+  }
+
   function parsePage(html) {
     const uuid = key => (new RegExp(`\\b${key}\\s*:\\s*["']([0-9a-f-]{36})["']`, 'i').exec(html) || [])[1] || null;
     const title = ((/<title>([^<]*)<\/title>/i.exec(html) || [])[1] || '')
       .replace(/\s*-\s*posttick\.com\s*$/i, '').replace(/\s+/g, ' ').trim();
     return {
       workspaceKey: uuid('publicKey') || uuid('workspaceKey'), eventKey: uuid('event'),
-      prices: parsePrices(html), currency: parseCurrency(html), date: parseStart(html), title: SK.util.decodeHtml(title)
+      prices: parsePrices(html), currency: parseCurrency(html), date: parseStart(html), venue: parseVenue(html),
+      title: SK.util.decodeHtml(title)
     };
   }
 
@@ -293,6 +309,20 @@
     return out;
   }
 
+  /* posttick's cart takes a seat only when its category has a ticket on the
+   * event page, the same list as the chart's prices: a seat of any other
+   * category ("NO FOR SALE", "FOH", "D") is turned away with an error and
+   * deselected, even though seats.io calls it selectable. In Tonhalle
+   * Düsseldorf 15 "NO FOR SALE" seats of 2. Parkett B links were left open
+   * that way, while their twins in 2. Parkett F rechts are booked. With no
+   * price known at all (the page has never been read), seats.io's word stands.
+   * -> cat => whether posttick sells a seat of it */
+  function onSale(cats) {
+    const priced = new Set(Object.values(cats || {})
+      .filter(c => c && c.price !== null && c.price !== undefined).map(c => String(c.key)));
+    return cat => !priced.size || priced.has(String(cat));
+  }
+
   /* an event tracked before both paths existed has no extra.path: it is on /c/ */
   function pathOf(ev) {
     const p = ev && ev.extra && ev.extra.path;
@@ -310,6 +340,8 @@
     pages: [{ key: 'map', label: 'seat map page' }],
     badges: 'badge strip under the map',
     sectorMaxAgeMs: 12 * 3600 * 1000,
+    /* the venue is the hall the page names (extra.hall), not the title's city */
+    venueOnPage: true,
 
     /* https://posttick.com/c/<organiser>/<show>/<lang>/ and
      * https://posttick.com/events/c/<organiser>/<show>/<lang> -> "<organiser>/<show>" */
@@ -347,7 +379,9 @@
       const extra = {
         workspaceKey, eventKey, region, chartKey: info.chartKey, path,
         currency: known.currency || page.currency || had.currency || '€',
-        pagePrices: page.prices || had.pagePrices || null
+        pagePrices: page.prices || had.pagePrices || null,
+        /* always set once loaded, '' when the page names no hall: the venue waits for it */
+        hall: page.venue || had.hall || ''
       };
       const layout = await layoutFor(ctx, extra, info);
       return {
@@ -368,6 +402,9 @@
       const statuses = await fetchSeatsio(ctx, `events/object-statuses?event_key=${x.eventKey}`, keys, formatOf(info));
       const isFree = unavailableSet(info, statuses, x.eventKey);
       const catOf = eventCategories(info);
+      const known = KNOWN[ev.siteId] || {};
+      const cats = buildCategories(info, x.pagePrices, known.prices);
+      const sells = onSale(cats);
 
       const bySec = new Map(layout.map(s => [s.label, s]));
       const results = {};
@@ -377,16 +414,18 @@
         if (!sec) { errors.push(`${shortSec(id)}: no longer on the chart`); continue; }
         const seats = [];
         for (const row of sec.rows) {
-          for (const s of row.seats) seats.push({ row: row.label, label: s.label, x: s.x, y: s.y, free: isFree(s.id), cat: catOf(s.id, s.cat), id: s.id });
+          for (const s of row.seats) {
+            const cat = catOf(s.id, s.cat);
+            seats.push({ row: row.label, label: s.label, x: s.x, y: s.y, free: isFree(s.id) && sells(cat), cat, id: s.id });
+          }
         }
         results[id] = { seats };
       }
-      const known = KNOWN[ev.siteId] || {};
-      return { results, errors, cats: buildCategories(info, x.pagePrices, known.prices), extra: { region, chartKey: info.chartKey } };
+      return { results, errors, cats, extra: { region, chartKey: info.chartKey } };
     }
   });
 
-  SK.posttick = { decodeSeatsio, parsePage, parsePrices, parseCurrency, parseStart, buildLayout, eventCategories, shortSec, catSlug, pathOf };
+  SK.posttick = { decodeSeatsio, parsePage, parsePrices, parseCurrency, parseStart, parseVenue, buildLayout, eventCategories, onSale, shortSec, catSlug, pathOf };
 
   if (typeof module === 'object' && module.exports) module.exports = SK;
 })(globalThis);

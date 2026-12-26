@@ -190,6 +190,7 @@
         "core/viagogo.js",
         "core/layouts.js",
         "core/listscan.js",
+        "core/pricewatch.js",
         "core/market.js",
         "core/team.js",
         "core/face.js",
@@ -198,6 +199,16 @@
         "ui/components.js",
         "ui/lastsalewatch.js",
         "content/sites/viagogo-event.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["https://my.viagogo.com/*"],
+      "js": [
+        "core/pricewatch.js",
+        "content/act.js",
+        "content/sites/viagogo-price-read.js",
+        "content/sites/viagogo-price-act.js"
       ],
       "run_at": "document_idle"
     }

@@ -190,3 +190,15 @@ test('sold for someone else: To pass on once its money is in the bank, Done once
   const pinned = S.ticketStatus({ received: true, sold: true, sale: complete, deposited: true, held, pin: 'done', pinnedOver: 'to_pass_on', now: BEFORE });
   assert.equal(pinned.key, 'done', 'it can be pinned by hand, like any status');
 });
+
+/* the minimum profit locks once its event is over (docs/plans/min-profit.md M6),
+ * by the same clock as Awaiting payout */
+test('eventOver: a hand-made event\'s day, a site event\'s date, else the listing\'s own when', () => {
+  const now = Date.parse('2026-12-01T12:00:00Z');
+  const E = SK.stages.eventOver;
+  assert.equal(E({ key: 'a', startsOn: '2026-11-14' }, '', now), true);
+  assert.equal(E({ key: 'b', date: '14.11.2026 20:45', title: 'x' }, '', now), true);
+  assert.equal(E({ key: 'c', date: '14.12.2026 20:45', title: 'x' }, '', now), false);
+  assert.equal(E(null, 'Sat, 14 Nov 2026 • 8:45 PM', now), true);
+  assert.equal(E(null, '', now), false, 'nothing known: never over');
+});

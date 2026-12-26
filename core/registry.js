@@ -12,6 +12,9 @@
  *   badges: 'label' | null       on-site badges, switchable in Settings
  *   pushSelectors: 'css'         fixed site elements to shift in push mode
  *   sectorMaxAgeMs               how long a loaded sector list stays fresh
+ *   venueOnPage                  optional: the venue is the hall the event page
+ *                                names (loadEvent's extra.hall) over the
+ *                                title's; the event is placed once loaded
  *
  *   eventFromUrl(url)            -> siteId | null
  *   eventUrl(event)              -> url of the event / seat map

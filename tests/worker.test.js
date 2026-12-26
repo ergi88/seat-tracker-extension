@@ -147,3 +147,120 @@ test('deleteDevices removes only old PCs, never this one or one online', async (
   assert.equal(r.removed, 2);
   await assert.rejects(() => H.deleteDevices({ ids: ['me', 'live'] }), /Nothing to remove/);
 });
+
+/* The scan PC of an event (docs/plans/scan-devices.md P3, P5, T8): any team
+ * PC seen in 30 days, written into the event's extra with the rest kept. */
+test('setEventScanDevice picks a team PC for an event, keeps the rest of extra, refuses an old or unknown PC, and clears', async () => {
+  const vm = require('node:vm');
+  const src = fs.readFileSync(path.join(ROOT, 'background.js'), 'utf8');
+  const listed = [...(/importScripts\(([\s\S]*?)\);/.exec(src)[1]).matchAll(/'([^']+)'/g)].map(m => m[1]);
+  const anything = () => new Proxy(function () {}, { get: (t, k) => (k === 'then' ? undefined : anything()), apply: () => anything(), has: () => true });
+  const sandbox = { chrome: anything(), fetch: anything(), navigator: { onLine: true }, console, importScripts: () => {} };
+  sandbox.globalThis = sandbox; sandbox.self = sandbox;
+  const ctx = vm.createContext(sandbox);
+  for (const f of listed.concat('background.js')) vm.runInContext(fs.readFileSync(path.join(ROOT, f), 'utf8'), ctx, { filename: f });
+
+  const now = Date.now();
+  ctx.__m = {
+    devices: [{ id: 'home', lastSeen: now - 3600e3 }, { id: 'attic', lastSeen: now - 40 * 86400e3 }],
+    events: { 'ev:1': { key: 'ev:1', extra: { listScan: { every: 180 }, sweepMin: 30 } } }
+  };
+  ctx.__patches = [];
+  vm.runInContext(`
+    model = async () => __m;
+    me = async () => __m;
+    Remote.patchEvent = async (key, ch) => { __patches.push([key, JSON.parse(JSON.stringify(ch))]); __m.events[key].extra = ch.extra; };`, ctx);
+  const H = vm.runInContext('HANDLERS', ctx);
+  const got = x => JSON.parse(JSON.stringify(x));
+
+  assert.deepEqual(got(await H.setEventScanDevice({ key: 'ev:1', deviceId: 'home' })), { device: 'home' });
+  assert.deepEqual(got(ctx.__patches[0]), ['ev:1', { extra: { listScan: { every: 180 }, sweepMin: 30, device: { listScan: 'home' } } }]);
+  assert.deepEqual(got(await H.setEventScanDevice({ key: 'ev:1', deviceId: 'home' })), { device: 'home' });
+  assert.equal(ctx.__patches.length, 1, 'the same pick again writes nothing');
+  await assert.rejects(() => H.setEventScanDevice({ key: 'ev:1', deviceId: 'attic' }), /30 days/);
+  await assert.rejects(() => H.setEventScanDevice({ key: 'ev:1', deviceId: 'nope' }), /not on the team list/);
+  await assert.rejects(() => H.setEventScanDevice({ key: 'ev:9', deviceId: 'home' }), /unknown event/);
+  assert.deepEqual(got(await H.setEventScanDevice({ key: 'ev:1', deviceId: '' })), { device: '' });
+  assert.deepEqual(got(ctx.__patches[1]), ['ev:1', { extra: { listScan: { every: 180 }, sweepMin: 30 } }], 'cleared: the team\'s PCs again');
+});
+
+/* The minimum profit (docs/plans/min-profit.md): your own request or listing
+ * only, saved on both of a linked deal, cleared with null, locked once the
+ * whole listing sold or the event is over; and its state counts the sales (C2). */
+test('setMinProfit saves on your own request and its linked listing, clears, refuses others and a locked one; minStateOf counts the sales', async () => {
+  const vm = require('node:vm');
+  const src = fs.readFileSync(path.join(ROOT, 'background.js'), 'utf8');
+  const listed = [...(/importScripts\(([\s\S]*?)\);/.exec(src)[1]).matchAll(/'([^']+)'/g)].map(m => m[1]);
+  const anything = () => new Proxy(function () {}, { get: (t, k) => (k === 'then' ? undefined : anything()), apply: () => anything(), has: () => true });
+  const sandbox = { chrome: anything(), fetch: anything(), navigator: { onLine: true }, console, importScripts: () => {} };
+  sandbox.globalThis = sandbox; sandbox.self = sandbox;
+  const ctx = vm.createContext(sandbox);
+  for (const f of listed.concat('background.js')) vm.runInContext(fs.readFileSync(path.join(ROOT, f), 'utf8'), ctx, { filename: f });
+
+  ctx.__m = {
+    meId: 'me',
+    events: { 'ev:1': { key: 'ev:1', startsOn: '2099-01-01' }, 'ev:old': { key: 'ev:old', startsOn: '2001-01-01' } },
+    requests: [
+      { id: 'r1', userId: 'me', eventKey: 'ev:1', listing: '111', qty: 4 },
+      { id: 'r2', userId: 'me', eventKey: 'ev:1', listing: '', qty: 2 },
+      { id: 'r3', userId: 'ana', eventKey: 'ev:1', listing: '', qty: 2 },
+      { id: 'r4', userId: 'me', eventKey: 'ev:old', listing: '', qty: 2 }
+    ],
+    listings: {
+      111: { id: '111', userId: 'me', eventKey: 'ev:1', status: 'Active', tickets: 2, price: 100, payout: 180, currency: 'USD' },
+      222: { id: '222', userId: 'me', eventKey: 'ev:1', status: 'Sold', tickets: 0 },
+      333: { id: '333', userId: 'ana', eventKey: 'ev:1', status: 'Active', tickets: 2 }
+    },
+    sales: { s1: { id: 's1', userId: 'me', listingId: '222', tickets: 2 } },
+    fx: {}, team: {}, minProfits: { request: {}, listing: {} }
+  };
+  ctx.__saved = [];
+  vm.runInContext(`
+    model = async () => __m;
+    me = async () => __m;
+    Remote.setMinProfit = async (kind, ref, lek) => { __saved.push([kind, ref, lek]); return lek; };`, ctx);
+  const H = vm.runInContext('HANDLERS', ctx);
+  const got = x => JSON.parse(JSON.stringify(x));
+
+  /* a request with your listing linked: saved on both */
+  assert.deepEqual(got(await H.setMinProfit({ kind: 'request', id: 'r1', lek: 2400 })), { kind: 'request', id: 'r1', lek: 2400 });
+  assert.deepEqual(got(ctx.__saved), [['listing', '111', 2400], ['request', 'r1', 2400]]);
+  /* a request alone, then cleared */
+  ctx.__saved.length = 0;
+  await H.setMinProfit({ kind: 'request', id: 'r2', lek: '' });
+  assert.deepEqual(got(ctx.__saved), [['request', 'r2', null]]);
+  /* the listing finds its request too */
+  ctx.__saved.length = 0;
+  await H.setMinProfit({ kind: 'listing', id: '111', lek: 0 });
+  assert.deepEqual(got(ctx.__saved), [['listing', '111', 0], ['request', 'r1', 0]]);
+  ctx.__saved.length = 0;
+  await assert.rejects(() => H.setMinProfit({ kind: 'request', id: 'r3', lek: 1 }), /someone else/);
+  await assert.rejects(() => H.setMinProfit({ kind: 'listing', id: '333', lek: 1 }), /someone else/);
+  await assert.rejects(() => H.setMinProfit({ kind: 'request', id: 'r2', lek: -1 }), /0 or more/);
+  await assert.rejects(() => H.setMinProfit({ kind: 'listing', id: '222', lek: 1 }), /whole listing is sold/);
+  await assert.rejects(() => H.setMinProfit({ kind: 'request', id: 'r4', lek: 1 }), /event is over/);
+  await assert.rejects(() => H.setMinProfit({ kind: 'request', id: 'nope', lek: 1 }), /gone/);
+  assert.equal(ctx.__saved.length, 0, 'nothing refused was written');
+
+  /* the state: typed on the listing wins; two tickets sold brought 24,000 L (C2) */
+  const minStateOf = vm.runInContext('minStateOf', ctx);
+  ctx.__m.fx = { [vm.runInContext('SK.util.dayStamp(Date.now())', ctx)]: { USD: 83.36 } };
+  ctx.__m.minProfits = { request: { r1: 1000 }, listing: { 111: 2400 } };
+  const l = ctx.__m.listings['111'];
+  const st = minStateOf(ctx.__m, {
+    l: Object.assign({ market: 'viagogo' }, l), r: ctx.__m.requests[0],
+    money: { costL: 8000, ratio: 0.9 }, sales: [{ tickets: 2, money: { payoutL: 24000 } }], ev: ctx.__m.events['ev:1']
+  });
+  assert.equal(st.typed, 2400);
+  assert.equal(st.typedOn, 'listing');
+  assert.equal(st.price, 117.3);
+  assert.equal(st.below, true);
+  assert.equal(st.locked, false);
+  /* a request alone: its minimum, no floor without a currency */
+  const alone = minStateOf(ctx.__m, { r: ctx.__m.requests[1], buy: { amount: 8000, currency: 'ALL' }, ev: ctx.__m.events['ev:1'] });
+  assert.equal(alone.source, 'default');
+  assert.equal(alone.perTicket, 2400);
+  assert.equal(alone.missing, 'rate');
+  /* the event is over: locked */
+  assert.equal(minStateOf(ctx.__m, { r: ctx.__m.requests[3], ev: ctx.__m.events['ev:old'] }).why, 'over');
+});

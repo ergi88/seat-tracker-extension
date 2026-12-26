@@ -1090,8 +1090,11 @@
 .dr-auto-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .dr-auto-head .m { flex: 1 1 160px; color: var(--muted); }
 .dr-auto select { font-size: 12px; padding: 2px 4px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: inherit; }
+.dr-auto-pc { max-width: 280px; text-overflow: ellipsis; }
 .dr-auto-state.m { color: var(--muted); }
 .dr-auto-state.warn { color: var(--low); }
 .dr-auto-state.err { color: var(--bad, #b91c1c); }
+.dr-auto-pw { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding-top: 4px; border-top: 1px solid var(--line); }
+.dr-auto-pwsel { max-width: 280px; }
 .dr-scope-chip { padding: 0 6px; border-radius: 999px; font-size: 10.5px; background: var(--accent-soft); color: var(--accent); white-space: nowrap; }
 .dr-scope-line { margin: 0 0 6px; font-size: 12px; color: var(--muted); }

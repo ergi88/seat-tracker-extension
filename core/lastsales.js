@@ -330,6 +330,143 @@
     return out.sort((a, b) => b.at - a.at);
   }
 
+  /* The sectors a list of sales was in, for the per-sector filter: one per
+   * sectionKey ("BLOCK E" and "E" are one), by name (101 before 105 before E).
+   * section: the name its first sale in the list gave.
+   * -> [{ key, section, sales, tickets }] */
+  function sectorsIn(list) {
+    const index = new Map();
+    for (const s of list || []) {
+      const key = sectionKey(s.section);
+      if (!key) continue;
+      let g = index.get(key);
+      if (!g) { g = { key, section: String(s.section).trim(), sales: 0, tickets: 0 }; index.set(key, g); }
+      g.sales++;
+      g.tickets += Number(s.tickets) || 0;
+    }
+    return [...index.values()].sort((a, b) => a.key.localeCompare(b.key, undefined, { numeric: true }));
+  }
+
+  /* the sales in any of the picked sectors (keys from sectorsIn); none picked: all of them */
+  function inSectors(list, keys) {
+    const picked = new Set(keys || []);
+    if (!picked.size) return list || [];
+    return (list || []).filter(s => picked.has(sectionKey(s.section)));
+  }
+
+  /* ---------------- the charts (the app's Sold tab) ------------------
+   * One event's sales, counted for its three charts: the price per ticket
+   * over time, the tickets sold per day, the price per ticket per sector.
+   * Every price is per ticket and in dollars (inDollars, then priceSplit):
+   * a sale of four and a sale of one are only alike that way. */
+
+  /* the middle of some numbers (the mean of the two middle ones), null for none */
+  function median(nums) {
+    const a = (nums || []).filter(n => typeof n === 'number' && isFinite(n)).sort((x, y) => x - y);
+    if (!a.length) return null;
+    const m = a.length >> 1;
+    return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2;
+  }
+
+  /* the q-quantile (0..1) of sorted numbers, between the two nearest */
+  function quantile(sorted, q) {
+    if (!sorted || !sorted.length) return null;
+    const i = (sorted.length - 1) * q, lo = Math.floor(i), hi = Math.ceil(i);
+    return sorted[lo] + (sorted[hi] - sorted[lo]) * (i - lo);
+  }
+
+  /* a time's day on this computer -> { day: 'YYYY-MM-DD', at: its midnight } */
+  function dayOf(t) {
+    const d = new Date(t || 0);
+    return {
+      day: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`,
+      at: new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
+    };
+  }
+
+  /* one sale's price per ticket in dollars, null when it has none (or no rate) */
+  function eachUsd(s, toUsd) {
+    const d = inDollars(s, toUsd, (s && s.firstSeen) || Date.now());
+    return d ? priceSplit(d).each : null;
+  }
+
+  /* The sectors with the most tickets sold, most first: the ones the charts
+   * colour (the rest are "Other"). Give it ALL the event's sales, not the
+   * period's, so a sector keeps its colour when the period or the picked
+   * sectors change. -> [key] */
+  function topSectors(list, n) {
+    return sectorsIn(list).sort((a, b) => b.tickets - a.tickets || a.key.localeCompare(b.key, undefined, { numeric: true }))
+      .slice(0, Math.max(0, n || 0)).map(s => s.key);
+  }
+
+  /* Sales over time, oldest first, for the price chart and the per-day bars.
+   * points: one per sale with a price, at the time it was first read.
+   * days: every day from the first sale's to the last's (or opts.to's),
+   *   empty ones too, so the bars keep the real spacing of time; a day's
+   *   median is its sales' price per ticket, null on a day with none.
+   * opts: { toUsd, to } (to: a time the days run to, e.g. now)
+   * -> { points: [{ at, each, tickets, key, section, sale }],
+   *      days: [{ day, at, sales, tickets, median, bySector: { key: tickets } }],
+   *      noPrice } (noPrice: sales with no price per ticket, left off the price chart) */
+  function overTime(list, opts) {
+    const toUsd = (opts && opts.toUsd) || null;
+    const sales = (list || []).filter(s => s && s.firstSeen > 0).slice().sort((a, b) => a.firstSeen - b.firstSeen);
+    const points = [];
+    let noPrice = 0;
+    const byDayKey = new Map();
+    for (const s of sales) {
+      const key = sectionKey(s.section);
+      const each = eachUsd(s, toUsd);
+      if (each > 0) points.push({ at: s.firstSeen, each, tickets: Number(s.tickets) || 0, key, section: String(s.section || '').trim(), sale: s });
+      else noPrice++;
+      const d = dayOf(s.firstSeen);
+      let g = byDayKey.get(d.day);
+      if (!g) { g = { day: d.day, at: d.at, sales: 0, tickets: 0, prices: [], bySector: {} }; byDayKey.set(d.day, g); }
+      g.sales++;
+      g.tickets += Number(s.tickets) || 0;
+      if (key) g.bySector[key] = (g.bySector[key] || 0) + (Number(s.tickets) || 0);
+      if (each > 0) g.prices.push(each);
+    }
+    const days = [];
+    if (sales.length) {
+      const last = Math.max(sales[sales.length - 1].firstSeen, Number(opts && opts.to) || 0);
+      const end = dayOf(last).at;
+      const d = new Date(dayOf(sales[0].firstSeen).at);
+      /* by the calendar, not by 24 hours: a clock change leaves a day at 23 or 25 */
+      for (let i = 0; d.getTime() <= end && i < 3660; i++, d.setDate(d.getDate() + 1)) {
+        const k = dayOf(d.getTime());
+        const g = byDayKey.get(k.day);
+        days.push(g ? { day: g.day, at: g.at, sales: g.sales, tickets: g.tickets, median: median(g.prices), bySector: g.bySector }
+          : { day: k.day, at: k.at, sales: 0, tickets: 0, median: null, bySector: {} });
+      }
+    }
+    return { points, days, noPrice };
+  }
+
+  /* Each sector's prices per ticket, the best-paying first (by median, then
+   * by tickets): its sales' prices, low, high, the middle half (q1..q3).
+   * A sector with no priced sale is left out.
+   * -> [{ key, section, sales, tickets, prices, median, low, high, q1, q3 }] */
+  function sectorPrices(list, opts) {
+    const toUsd = (opts && opts.toUsd) || null;
+    const index = new Map();
+    for (const s of list || []) {
+      const key = sectionKey(s && s.section);
+      if (!key) continue;
+      const each = eachUsd(s, toUsd);
+      if (!(each > 0)) continue;
+      let g = index.get(key);
+      if (!g) { g = { key, section: String(s.section).trim(), sales: 0, tickets: 0, prices: [] }; index.set(key, g); }
+      g.sales++;
+      g.tickets += Number(s.tickets) || 0;
+      g.prices.push(each);
+    }
+    return [...index.values()].map(g => {
+      const p = g.prices.slice().sort((a, b) => a - b);
+      return Object.assign(g, { prices: p, median: median(p), low: p[0], high: p[p.length - 1], q1: quantile(p, 0.25), q3: quantile(p, 0.75) });
+    }).sort((a, b) => b.median - a.median || b.tickets - a.tickets || a.key.localeCompare(b.key, undefined, { numeric: true }));
+  }
+
   const MONTH_ABBR = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const DAY_ABBR = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   /* "Today · 6 Nov", "Yesterday · 5 Nov", "Tue 3 Nov" (a year only when it is not this one) */
@@ -560,11 +697,36 @@
     currency: 'not in dollars, and no rate yet to turn it into dollars'
   };
   /* who asked last */
-  const BY_TEXT = { scan: 'by the scan', hand: 'by you, with Get last sale now', page: 'by a sell page you opened' };
+  const BY_TEXT = { scan: 'by the scan', hand: 'by you, with Get last sale now', page: 'by a sell page you opened', app: 'from the app, with Get last sale now' };
   const SOURCE_TEXT = { yours: 'you list on it', team: 'the team lists on it', event: 'an event links it', added: 'added by hand' };
 
+  /* What "Get last sale now" came back with, in words: the drawers, the sell
+   * sidebar and the app's event page (its asks, last_sale_asks: a PC asks for
+   * it). r: { kind, sale, why, at, result, blockedUntil }; saleText(sale): how
+   * the caller shows a sale (its section by its short name, its money). */
+  function answerText(r, saleText) {
+    const U = SK.util || {};
+    const fmtAt = ts => (U.fmtAt ? U.fmtAt(ts) : new Date(ts).toISOString());
+    const ago = ts => (U.ago ? U.ago(ts) : '');
+    const sale = s => (s ? (saleText ? saleText(s) : `${s.section} · ${U.plural ? U.plural(s.tickets, 'ticket') : `${s.tickets} tickets`} · ${priceText(s, (n, c) => `${n} ${c}`)}`) : '');
+    switch ((r = r || {}).kind) {
+      case 'sale': return `New sale saved: ${sale(r.sale)}.`;
+      case 'same': return `viagogo still shows the last saved sale${r.sale ? ` (${sale(r.sale)})` : ''}: skipped.`;
+      case 'none': return 'viagogo has no sale to show for this event.';
+      case 'currency': return 'viagogo showed the last sale in another currency, and there is no exchange rate yet to keep it in dollars: not saved.';
+      case 'recent': return `Asked ${ago(r.at)} already${r.result ? `: ${RESULT_TEXT[r.result] || r.result}` : ''}.`;
+      case 'blocked': return `Not asked: viagogo's bot check is on${r.blockedUntil ? ` until ${fmtAt(r.blockedUntil)}` : ''}.`;
+      case 'signed-out': return 'viagogo is signed out in this browser. Sign in there, then try again.';
+      case 'no-sell': return 'viagogo has no sell page for this event (over?).';
+      case 'timeout': return 'No PC answered. A PC with Seat Tracker open, signed in and taking part in the last-sales scan asks viagogo for the app.';
+      default: return `No answer${r.why ? `: ${r.why}` : ''}.`;
+    }
+  }
+  /* the answers that are fine (a sale, or none to show) */
+  const answerOk = r => ['sale', 'same', 'none', 'recent'].includes((r || {}).kind);
+
   /* the intervals one event can have; null = the team's */
-  const EVENT_EVERY = [15, 30, 60, 120, 240];
+  const EVENT_EVERY = [5, 10, 15, 30, 60, 120, 240];
 
   /* ---------------- asking viagogo, with no page open ---------------- */
 
@@ -618,14 +780,14 @@
   const SCAN_GAP_MS = [45 * 1000, 75 * 1000];
   const scanGap = rand => Math.round(SCAN_GAP_MS[0] + (SCAN_GAP_MS[1] - SCAN_GAP_MS[0]) * (typeof rand === 'number' ? rand : Math.random()));
   /* no event is asked about more often than this, whatever the setting says */
-  const SCAN_MIN_EVERY = 15;
+  const SCAN_MIN_EVERY = 5;
   /* a sell session older than this is renewed when it answers {} */
   const SESSION_FRESH_MS = 24 * 3600 * 1000;
 
   SK.lastSales = {
     isSellPage, pipelineIdOf, eventIdIn, eventIdOnPage, vgKeyOf, parseToast, readToast, whenNear, isBlockPage,
-    clean, fingerprint, sectionKey, compare, PRICE_DRIFT, KEEP_CURRENCY, dollarsWith, inDollars, sameEvent, forEvent, priceSplit, priceText, byDay, dayLabel, dayLine, eventDay, eventLine, nextDelay, EVERY, DEFAULT_EVERY, MIN_GAP_MS, BLOCK_PAUSE_MS,
-    sellUrl, isLoginPage, isPastWhen, scanPlan, scanTargets, nextTarget, scanQueue, requestsPerHour, eventIdFrom, EVENT_EVERY, RESULT_TEXT, SOURCE_TEXT, BY_TEXT, scanGap, SCAN_GAP_MS, SCAN_MIN_EVERY,
+    clean, fingerprint, sectionKey, compare, PRICE_DRIFT, KEEP_CURRENCY, dollarsWith, inDollars, sameEvent, forEvent, priceSplit, priceText, byDay, sectorsIn, inSectors, median, quantile, eachUsd, topSectors, overTime, sectorPrices, dayLabel, dayLine, eventDay, eventLine, nextDelay, EVERY, DEFAULT_EVERY, MIN_GAP_MS, BLOCK_PAUSE_MS,
+    sellUrl, isLoginPage, isPastWhen, scanPlan, scanTargets, nextTarget, scanQueue, requestsPerHour, eventIdFrom, EVENT_EVERY, RESULT_TEXT, SOURCE_TEXT, BY_TEXT, answerText, answerOk, scanGap, SCAN_GAP_MS, SCAN_MIN_EVERY,
     recentSoldUrl, parseRecentSold, sessionsFrom, SESSION_KEY, isBotAnswer, SESSION_FRESH_MS
   };
 

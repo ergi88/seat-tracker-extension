@@ -84,7 +84,20 @@ function featureCtx(m, now) {
     now: now === undefined ? Date.now() : now,
     requested: new Set(openRequests(m).map(r => r.eventKey)),
     archivedOf: (uid, key) => m.settingsFor(uid).archivedEvents.includes(key),
-    summaryDaily: uid => m.settingsFor(uid).summaryMode === 'daily'
+    summaryDaily: uid => m.settingsFor(uid).summaryMode === 'daily',
+    /* Price watch (docs/plans/price-watch.md T1): the person's price watch
+     * PC, and their active viagogo listings on the event (yours from your
+     * listings, a teammate's from the team's prices) */
+    pricePcOf: uid => SK.pricewatch.settingsOf(m.settingsFor(uid)).device,
+    vgListingsOf: (uid, key) => {
+      const ev = m.events[key];
+      if (!ev) return 0;
+      if (uid === m.meId) return PriceWatch.listingsOn(m, ev, uid).length;
+      const ids = new Set(SK.events.vgIdsOf(ev));
+      return Object.values(m.teamPrices || {}).filter(t => t && t.userId === uid && (t.market || 'viagogo') === 'viagogo'
+        && SK.viagogo.listingStatus(t.status) === 'active' && Number(t.tickets) > 0
+        && (t.eventKey === key || (t.vgEventId && ids.has(String(t.vgEventId))))).length;
+    }
   };
 }
 
@@ -125,8 +138,10 @@ async function saveFeatures(fields, userId) {
   for (const k of Object.keys(F.NUMBERS)) {
     if (!fields.numbers || !(k in fields.numbers)) continue;
     const bad = F.numberError(k, fields.numbers[k]);
-    if (bad) throw new Error(`${k === 'vgSalesMin' ? 'Tickets' : 'Percent'}: ${bad}.`);
-    numbers[k] = Number(fields.numbers[k]);
+    if (bad) throw new Error(`${k === 'vgSalesMin' ? 'Tickets' : k === 'priceWatchMin' ? 'Price watch every' : 'Percent'}: ${bad}.`);
+    /* Price watch's interval: none = your own setting */
+    const v = fields.numbers[k];
+    numbers[k] = F.NUMBERS[k].dflt === null && (v === null || v === '' || v === undefined) ? null : Number(v);
   }
   const row = await Remote.saveFeatures(userId, ev.key, want, numbers);
   return { ok: true, row };
@@ -210,7 +225,13 @@ const loadedAt = new Map();         // eventKey -> when this PC last loaded its 
  * itself stays as the site wrote it: viagogo matching and commands read it. */
 function withInfo(extra, title, date, venue) {
   const was = (extra && extra.info) || {};
-  return Object.assign({}, extra, { info: SK.util.splitEventTitle(title, { date, venue: venue || was.venue }) });
+  const info = SK.util.splitEventTitle(title, { date, venue: venue || was.venue });
+  /* the hall the event page itself names (a venueOnPage site, posttick) over
+   * the title's: posttick's newer titles end in the city and country alone,
+   * "Düsseldorf - Germany" for both Mitsubishi Electric Halle and Tonhalle */
+  const hall = extra && typeof extra.hall === 'string' ? extra.hall.trim() : '';
+  if (hall) info.venue = hall;
+  return Object.assign({}, extra, { info });
 }
 
 /* The sector list to store when a load (or the page itself) brings `fresh`.
@@ -335,6 +356,11 @@ async function placeSiteEvent(key) {
     let m = await model();
     let ev = m.events[key];
     if (!ev || !ev.site || (ev.venueId && ev.startsOn)) return null;
+    /* a site whose page names the hall: not before the first load has read it
+     * (extra.hall, '' when the page names none), or the title's city would
+     * place it (ensureEvent places it once loaded) */
+    const site = SK.site(ev.site);
+    if (site && site.venueOnPage && !(ev.extra && typeof ev.extra.hall === 'string')) return null;
     const info = SK.util.eventInfo(ev);
     const text = String(info.venue || '').trim();
     let venueId = ev.venueId || null;
@@ -374,6 +400,24 @@ async function placeSiteEvent(key) {
     console.warn('[Seat Tracker] venue and time of', key, ':', e.message);
     return null;
   }
+}
+
+/* The ticket-site events still without a day (2026-12-23): placeSiteEvent
+ * runs only when an event is registered again, so one made before days
+ * existed (2026-12-04) and never opened since has none, and the database
+ * never deletes its requests once it is over (drop_past_requests in
+ * schema.sql needs starts_on). Once a day, on the PC holding the cleanup
+ * lease (background.js), each is placed from its own title and date text:
+ * Supabase only, no ticket site is asked. -> how many got a day */
+async function placeDaylessEvents() {
+  const m = await model();
+  let n = 0;
+  for (const ev of Object.values(m.events || {})) {
+    if (!ev.site || ev.startsOn) continue;
+    const placed = await placeSiteEvent(ev.key);
+    if (placed && placed.startsOn) n++;
+  }
+  return n;
 }
 
 async function registerFromUrl(url, hint) {
@@ -435,7 +479,10 @@ async function ensureEvent(key, opts) {
     const extra = withInfo(Object.assign({}, ev.extra, got.extra), changes.title || ev.title, changes.date || ev.date);
     if (JSON.stringify(extra) !== JSON.stringify(ev.extra)) changes.extra = extra;
     if (got.cats && Object.keys(got.cats).length && JSON.stringify(got.cats) !== JSON.stringify(ev.cats)) changes.cats = got.cats;
-    return Object.keys(changes).length ? Remote.patchEvent(key, changes) : ev;
+    const saved = Object.keys(changes).length ? await Remote.patchEvent(key, changes) : ev;
+    /* its venue and day once the page has been read (a venueOnPage site waits
+     * for that); an event already placed returns at once */
+    return (await placeSiteEvent(key)) || saved;
   })().finally(() => loadingEvents.delete(key));
 
   loadingEvents.set(key, run);
@@ -501,6 +548,27 @@ async function setEventListScan(key, change) {
   if (value === null) delete extra.listScan; else extra.listScan = value;
   await Remote.patchEvent(key, { extra });
   return LS.settingOf({ extra });
+}
+
+/* The PC that runs an event's scheduled listing scans
+ * (docs/plans/scan-devices.md P3, P5, T8): one for the team, any team PC
+ * seen in the last 30 days (or the one picked now); '' or null: none, the
+ * team's PCs scan it. Lives in the event's `extra` (extra.device.listScan,
+ * task-ready), the rest of extra kept. -> { device: the id stored, '' none } */
+async function setEventScanDevice(key, deviceId) {
+  const m = await model();
+  const ev = m.events[key];
+  if (!ev) throw new Error('unknown event');
+  const LS = SK.listScan;
+  const id = String(deviceId || '').trim();
+  if (id) {
+    const ok = LS.pickable(m.devices || [], Date.now(), LS.deviceOf(ev)).some(d => d.id === id);
+    if (!ok) throw new Error('That PC is not on the team list, or has not run Seat Tracker for 30 days.');
+  }
+  if (id === LS.deviceOf(ev)) return { device: id };
+  const extra = LS.deviceValue(ev.extra, id);
+  await Remote.patchEvent(key, { extra });
+  return { device: LS.deviceOf({ extra }) };
 }
 
 /* Delete an event nobody on the team has an open request, a lot, a listing or
@@ -2065,6 +2133,43 @@ async function setListingBuy(id, price, currency, userId) {
   return Remote.patchListing(l.id, { buy_price: amount, buy_currency: cur });
 }
 
+/* Your minimum profit per ticket, in lek, on a request or a listing
+ * (docs/plans/min-profit.md). On a request with a listing of yours linked it
+ * is saved on both, as the buy price is; null (or empty) clears it, and x1.3
+ * of the cost counts again. Once the whole listing is sold or the event is
+ * over it is locked (M6): kept, shown, no longer changed.
+ * -> { kind, id, lek } (lek null when cleared) */
+async function setMinProfit(kind, id, lek, userId) {
+  const m = await model();
+  const k = kind === 'listing' ? 'listing' : 'request';
+  const key = String(id || '');
+  const n = lek === null || lek === undefined || lek === '' ? null : Number(lek);
+  if (n !== null && !(Number.isFinite(n) && n >= 0)) throw new Error('The minimum profit is lek per ticket: 0 or more.');
+  let r = null, l = null;
+  if (k === 'request') {
+    r = m.requests.find(x => x.id === key) || null;
+    if (!r) throw new Error('That request is gone.');
+    if (r.userId !== userId) throw new Error('That request belongs to someone else.');
+    const linked = r.listing ? m.listings[String(r.listing)] : null;
+    l = linked && linked.userId === userId ? linked : null;
+  } else {
+    l = m.listings[key] || null;
+    if (!l) throw new Error('That listing is not saved yet — read your viagogo listings page first.');
+    if (l.userId !== userId) throw new Error('That listing belongs to someone else.');
+    r = m.requests.find(x => x.userId === userId && x.listing === l.id) || null;
+  }
+  const ev = m.events[r ? r.eventKey : (l && l.eventKey)] || null;
+  const soldTickets = l ? Object.values(m.sales || {}).filter(s => s.userId === userId && s.listingId === l.id).reduce((t, s) => t + (Number(s.tickets) || 0), 0) : 0;
+  const lock = SK.profit.minLocked({
+    status: l ? l.status : '', left: l ? l.tickets : null, soldTickets,
+    over: SK.stages.eventOver(ev, l ? l.when : '', Date.now())
+  });
+  if (lock.locked) throw new Error(lock.why === 'over' ? 'The event is over: the minimum profit is kept as it was.' : 'The whole listing is sold: the minimum profit is kept as it was.');
+  const saved = l ? await Remote.setMinProfit('listing', l.id, n) : null;
+  const onReq = r ? await Remote.setMinProfit('request', r.id, n) : null;
+  return { kind: k, id: key, lek: k === 'listing' || !r ? saved : onReq };
+}
+
 /* "Bought" and back again. With a request of yours behind the listing the
  * switch is the request's own (it shows BOUGHT and keeps its number, history
  * and sector); a listing with no request keeps it on the listing. Nothing on
@@ -2245,12 +2350,16 @@ function checkoutTicketRows(p, checkout, userId) {
 
 /* Purchases of yours, from the eBileta checkout drawer: one per sector of
  * the order, each with its tickets (above), so the app knows every seat
- * before the PDF comes. Like the app: a purchase linked to a request makes
- * it Bought once its purchases cover its tickets, and gives it the price
- * paid when it has none typed. What it cost in lek (Spent) is filled at
- * today's rate, marked auto: the app is where the bank's real charge is
- * typed. The tickets are saved after the lots; if they cannot be (a
- * database without them), the lots stay counted and the app can make them.
+ * before the PDF comes. An item says its face value a ticket (price) and
+ * what the order came to (paid, all its tickets): the fees are worked out
+ * (SK.profit.lotMoney, as the app does; a total under the face values is
+ * refused). Like the app: a purchase linked to a request makes it Bought
+ * once its purchases cover its tickets, and gives it what a ticket cost,
+ * fees in, when it has no price typed. What it cost in lek (Spent): what
+ * the bank took, when typed (spentAll), else the total paid at the rate of
+ * the day it was bought, marked auto. The tickets are saved after the lots;
+ * if they cannot be (a database without them), the lots stay counted and
+ * the app can make them.
  * -> { purchases, tickets: how many were saved, ticketsError } */
 /* the seller of your newest lot that names one ('' = none yet) */
 function lastSeller(m, userId) {
@@ -2272,14 +2381,19 @@ async function savePurchases(items, userId) {
     if (!ev) throw new Error('Pick the event first (+ New event if it is not there): a purchase belongs to an event.');
     const r = it.requestId ? m.requests.find(x => x.id === it.requestId) : null;
     const qty = U.clampInt(it.qty, 1, 1, 999);
-    const price = Number(it.price) > 0 ? Math.round(Number(it.price) * 100) / 100 : null;
     const currency = SK.profit.CURRENCIES.includes(it.currency) ? it.currency : 'ALL';
+    /* the face value and the order's total -> the face value and the fees */
+    const money = SK.profit.lotMoney(it.price, it.paid, qty, currency);
+    if (money.problem) throw new Error(money.problem);
+    const price = money.price, fees = money.fees;
+    const typed = Number(it.spentAll) > 0 ? Math.round(Number(it.spentAll) * 100) / 100 : null;
     return {
       id: U.newId('p'), user_id: userId, account_id: account.id, event_key: it.eventKey,
       request_id: r && r.userId === userId ? r.id : null,
       sector_id: it.sectorId ? String(it.sectorId) : null,
-      qty, price, currency,
-      spent_all: price ? SK.profit.lekAt(price * qty, currency, m.fx, override, Date.now()) : null, spent_auto: true,
+      qty, price, currency, fees,
+      spent_all: typed !== null ? typed : SK.profit.autoSpent({ price, fees, qty, currency, boughtOn: today }, m.fx, override, Date.now()),
+      spent_auto: typed === null,
       bought_on: today, order_ref: String(it.orderRef || '').trim(), notes: String(it.notes || '').trim(),
       /* Bought on: what the form says, else the event's ticket site, else your last one */
       bought_from: String(it.boughtFrom !== undefined ? it.boughtFrom : SK.events.sellerDefault(ev, lastSeller(m, userId))).trim().slice(0, 60)
@@ -2302,7 +2416,9 @@ async function savePurchases(items, userId) {
     const got = Object.values(after.purchases || {}).filter(x => x.requestId === r.id).reduce((n, x) => n + x.qty, 0);
     const changes = {};
     if (got >= Number(r.qty) && !r.bought && !r.done) changes.bought = true;
-    if (p.price > 0 && !(Number(r.buyPrice) > 0)) { changes.buyPrice = p.price; changes.buyCurrency = p.currency; }
+    /* what a ticket cost, fees in (the face value and its share of the fees) */
+    const each = SK.profit.eachOf(p);
+    if (each > 0 && !(Number(r.buyPrice) > 0)) { changes.buyPrice = each; changes.buyCurrency = p.currency; }
     if (Object.keys(changes).length) await updateRequest(r.id, changes);
   }
   await updateBadge();

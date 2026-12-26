@@ -58,7 +58,7 @@ function world(opts) {
     fx: o.fx === undefined ? { '2026-11-06': { USD: 82, EUR: 95.6 } } : o.fx
   };
   const saved = [];
-  const log = { leases: 0, released: 0, blocked: 0, windows: 0 };
+  const log = { leases: 0, released: 0, blocked: 0, windows: 0, claims: [], finished: [] };
   const ctx = {
     console, Date: class extends Date { constructor(...a) { super(...(a.length ? a : [now])); } static now() { return now; } },
     Math, JSON, Object, Array, Set, Map, Promise, String, Number, URLSearchParams, URL, RegExp, Error,
@@ -74,7 +74,10 @@ function world(opts) {
     Remote: {
       claimLease: async () => { log.leases++; return !o.leaseTaken; },
       releaseLease: async () => { log.released++; },
-      saveTeam: async data => { m.team = JSON.parse(JSON.stringify(data)); }
+      saveTeam: async data => { m.team = JSON.parse(JSON.stringify(data)); },
+      /* the app's asks: the database gives each to one PC */
+      claimLastSaleAsk: async (id, pc) => { log.claims.push({ id, pc }); return !o.askTaken; },
+      finishLastSaleAsk: async (id, r) => { log.finished.push({ id, r }); return true; }
     },
     /* the way bg/events.js saveLastSale does it: in dollars, then compared */
     saveLastSale: async item => {
@@ -357,6 +360,83 @@ test('a hand-added event is asked about like the rest; a left-out one never', as
 });
 
 /* ---------------- outside the schedule ------------------------------ */
+
+/* an ask from the app's Get last sale now, as last_sale_asks has it */
+const appAsk = (w, id, extra) => Object.assign({ id, vg_event_id: '161613530', title: 'Albania vs Finland', event_when: 'Thu 12 Nov',
+  status: 'queued', created_at: new Date(w.now()).toISOString() }, extra || {});
+
+test('Get last sale now from the app: this PC takes the ask, asks viagogo at once, saves the sale and gives the answer', async () => {
+  const w = world();
+  await w.S.learn({ '161613530': { id: S1, at: w.now() } });
+  w.m.lastSaleAsks = { 7: appAsk(w, 7) };
+  assert.equal(await w.S.asks(), 1);
+  assert.deepEqual(w.log.claims, [{ id: 7, pc: 'pc1' }], 'claimed as this PC');
+  assert.equal(w.requests.length, 1);
+  assert.match(w.requests[0].url, /GetRecentlySoldListingForEvent/);
+  assert.equal(w.requests[0].credentials, 'include');
+  assert.equal(w.saved.length, 1);
+  assert.equal(w.saved[0].vgEventId, '161613530');
+  assert.equal(w.log.finished.length, 1);
+  assert.equal(w.log.finished[0].id, 7);
+  assert.equal(w.log.finished[0].r.kind, 'sale');
+  assert.equal(w.log.finished[0].r.sale.section, 'N207', 'the answer carries the sale, for the app to show');
+  assert.equal(w.store.local.vgScan.history['161613530'].by, 'app', 'the drawer says who asked');
+});
+
+test('Get last sale now from the app: the PC doing the team\'s scan goes first; this one takes it only if that one is gone', async () => {
+  const w = world();
+  w.m.leases = { 'vg-lastsales': { deviceId: 'pc2', expiresAt: w.now() + 600000 } };
+  w.m.lastSaleAsks = { 8: appAsk(w, 8) };
+  assert.equal(await w.S.asks(), 0);
+  assert.equal(w.log.claims.length, 0, 'a fresh ask is the scan PC\'s');
+  w.later(50000);
+  assert.equal(await w.S.asks(), 1);
+  assert.equal(w.log.claims.length, 1, 'after 45 s with no answer, this PC takes it');
+  assert.equal(w.log.finished[0].r.kind, 'sale');
+});
+
+test('Get last sale now from the app: an ask another PC took, an old one, an answered one, or a PC not taking part: no request', async () => {
+  const taken = world({ askTaken: true });
+  taken.m.lastSaleAsks = { 9: appAsk(taken, 9) };
+  assert.equal(await taken.S.asks(), 0);
+  assert.equal(taken.log.claims.length, 1);
+  assert.equal(taken.requests.length, 0, 'another PC took it: nothing asked here');
+  assert.equal(taken.log.finished.length, 0);
+
+  const w = world();
+  w.m.lastSaleAsks = {
+    1: appAsk(w, 1, { created_at: new Date(w.now() - 4 * 60000).toISOString() }),
+    2: appAsk(w, 2, { status: 'done' }),
+    3: appAsk(w, 3, { status: 'running' })
+  };
+  assert.equal(await w.S.asks(), 0);
+  assert.equal(w.log.claims.length, 0, 'past 3 minutes, answered or running: not taken');
+
+  const off = world({ here: false });
+  off.m.lastSaleAsks = { 4: appAsk(off, 4) };
+  assert.equal(await off.S.asks(), 0);
+  assert.equal(off.log.claims.length, 0, 'a PC that does not take part in the scan leaves it');
+});
+
+test('Get last sale now from the app under the bot check: waits for a PC that is not, then says when it ends', async () => {
+  const w = world();
+  w.store.local.vgBlockedUntil = w.now() + 3600000;
+  w.m.lastSaleAsks = { 5: appAsk(w, 5) };
+  assert.equal(await w.S.asks(), 0, 'a PC under the bot check waits');
+  w.later(50000);
+  assert.equal(await w.S.asks(), 1);
+  assert.equal(w.requests.length, 0, 'not one request to viagogo');
+  assert.equal(w.log.finished[0].r.kind, 'blocked');
+  assert.equal(w.log.finished[0].r.blockedUntil, w.store.local.vgBlockedUntil);
+});
+
+test('Get last sale now from the app: an ask that cannot run is answered, not left waiting', async () => {
+  const w = world();
+  w.m.lastSaleAsks = { 6: appAsk(w, 6, { vg_event_id: '12' }) };
+  assert.equal(await w.S.asks(), 1);
+  assert.equal(w.log.finished[0].r.kind, 'error');
+  assert.match(w.log.finished[0].r.why, /not a viagogo event number/);
+});
 
 test('Get last sale now: one event at once, saved, and its timer starts over', async () => {
   const w = world();

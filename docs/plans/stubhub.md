@@ -306,8 +306,7 @@ phase 2).** Event 107524102, the owner's listing in Section 107 (`?sid=3322292`)
 **Database (`supabase/schema.sql`)**
 - **`section_names`** (the team's):
   - columns: `id`, `venue_id → venues` (cascade), `event_key → events` (cascade, for an override or an
-    event with no venue), `market` (`viagogo` | `stubhub`), `name_key`, `label`, `platform_id` (map
-    sprite or section id), `codes text[]`, `how` (`auto` | `picked` | `off`), `first_seen`,
+    event with no venue), `market` (`viagogo` | `stubhub`), `name_key`, `label`, `codes text[]`, `how` (`auto` | `picked` | `off`), `first_seen`,
     `last_seen`, `updated_by`, `updated_at`;
   - unique on (venue, event, market, name_key);
   - a check trigger: lengths, at most 60 codes;

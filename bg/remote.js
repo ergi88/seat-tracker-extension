@@ -124,7 +124,9 @@ const Remote = (() => {
     id: r.id, userId: r.user_id, email: r.email || '', firstName: r.first_name || '', lastName: r.last_name || '',
     birthday: r.birthday ? String(r.birthday).slice(0, 10) : '', notes: r.notes || ''
   });
-  /* spentAll: what the bank charged for the lot, in lek (null: not known);
+  /* price: the lot's face value, a ticket; fees: the order's fees, the whole
+   * lot (both in its currency: SK.profit.paidOf adds them up);
+   * spentAll: what the bank charged for the lot, in lek (null: not known);
    * spentAuto: filled at the rate of the day it was bought, not typed */
   /* assigned: where a lot with no tickets yet put them, typed in the app
    * ({ listings: { id: qty }, sales: { id: qty }, other: [{ qty, tickets }] });
@@ -133,10 +135,14 @@ const Remote = (() => {
   const toPurchase = r => ({
     id: r.id, userId: r.user_id, accountId: r.account_id, eventKey: r.event_key, requestId: r.request_id || null,
     sectorId: r.sector_id || null, qty: Number(r.qty) || 1, price: numOr(r.price), currency: r.currency || 'ALL',
+    fees: Number(r.fees) || 0,
     boughtOn: r.bought_on ? String(r.bought_on).slice(0, 10) : '', orderRef: r.order_ref || '', notes: r.notes || '',
     spentAll: numOr(r.spent_all), spentAuto: r.spent_auto !== false,
     /* where the tickets were bought (Ticketmaster, eBileta, Official site… SK.events.SELLERS) */
     boughtFrom: r.bought_from || '',
+    /* what the owner expects the whole lot to pay out, in its currency, and
+     * when it was typed (docs/plans/lot-review.md; typed in the app) */
+    expectPayout: numOr(r.expect_payout), expectAt: r.expect_at ? time(r.expect_at) : null,
     vgEventId: r.vg_event_id || '', eventTitle: r.event_title || '', section: r.section || '',
     assigned: r.assigned && typeof r.assigned === 'object' ? r.assigned : {}, frozen: r.frozen === true,
     /* when it was saved: lots sell oldest first, as the app orders them (core/whose.js allocate) */
@@ -207,6 +213,13 @@ const Remote = (() => {
 
   /* one section name (core/names.js), keyed by its id */
   const putName = (m, r) => { const x = SK.names.fromRow(r); if (x.id) (m.sectionNames = m.sectionNames || {})[x.id] = x; };
+
+  /* one minimum profit: m.minProfits.request[<id>] / .listing[<id>] = lek per ticket */
+  const putMin = (m, r) => {
+    if (r.kind !== 'request' && r.kind !== 'listing') return;
+    const all = m.minProfits = m.minProfits || { request: {}, listing: {} };
+    (all[r.kind] = all[r.kind] || {})[String(r.ref)] = Number(r.lek);
+  };
 
   const toScanMeta = r => ({ at: time(r.scanned_at), summary: r.summary || {}, by: r.scanned_by || '' });
   const toLease = r => ({ deviceId: r.device_id, userId: r.user_id, expiresAt: time(r.expires_at) });
@@ -330,6 +343,28 @@ const Remote = (() => {
      * event or a Merge goes here too */
     { name: 'eventFeatures', table: 'event_features', optional: true,
       replace: (m, rows) => { m.features = {}; for (const r of rows || []) putFeature(m, r); } },
+    /* optional: price watch (docs/plans/price-watch.md), your own alone (the
+     * database lets nobody else read them): each listing's latest comparison,
+     * and your newest 40 price updates. Small: fetched whole */
+    { name: 'priceComparisons', table: 'price_comparisons', select: '*&superseded_at=is.null', optional: true,
+      replace: (m, rows) => { m.priceCmp = {}; for (const r of rows || []) m.priceCmp[String(r.listing_id)] = r; } },
+    { name: 'priceUpdates', table: 'price_updates', select: '*&order=id.desc&limit=40', optional: true,
+      replace: (m, rows) => { m.priceJobs = {}; for (const r of rows || []) m.priceJobs[String(r.id)] = r; } },
+    /* optional: Get last sale now from the app (2026-12-22): the team's asks
+     * of the last day, for this PC to run (LastSaleScan.asks). Small: fetched
+     * whole, as the database has them (snake_case) */
+    { name: 'lastSaleAsks', table: 'last_sale_asks', select: '*&order=id.desc&limit=50', optional: true,
+      replace: (m, rows) => { m.lastSaleAsks = {}; for (const r of rows || []) m.lastSaleAsks[String(r.id)] = r; } },
+    /* optional: Sync listings from the app (2026-12-22, core/listingsync.js):
+     * your own newest 20 jobs, for your Listings sync PC to run
+     * (bg/listingsync.js). Small: fetched whole, as the database has them */
+    { name: 'listingSyncs', table: 'listing_syncs', select: '*&order=id.desc&limit=20', optional: true,
+      replace: (m, rows) => { m.listSyncs = {}; for (const r of rows || []) m.listSyncs[String(r.id)] = r; } },
+    /* optional: your minimum profit per request and per listing (docs/plans/
+     * min-profit.md, T1), your own alone. Small: fetched whole, so a cleared
+     * one goes */
+    { name: 'minProfits', table: 'min_profits', select: 'kind,ref,lek', optional: true,
+      replace: (m, rows) => { m.minProfits = { request: {}, listing: {} }; for (const r of rows || []) putMin(m, r); } },
     /* optional: the team's section names (2026-12-05, docs/plans/stubhub.md
      * phase 1, core/names.js); a deleted one goes (idCol) */
     { name: 'sectionNames', table: 'section_names', ts: 'updated_at', optional: true, clear: m => { m.sectionNames = {}; },
@@ -610,10 +645,16 @@ const Remote = (() => {
 
   async function insertPurchases(rows) {
     if (!rows.length) return [];
-    /* a database that has not run the schema with Spent yet: saved without it */
+    /* a database that has not run the schema with Spent (or the fees) yet:
+     * saved without them; fees it cannot keep, it says so */
     const out = await Supa.rest('POST', 'purchases', { body: rows, prefer: 'return=representation' }).catch(e => {
-      if (!/spent_(all|auto)/i.test(String(e && e.message))) throw e;
-      return Supa.rest('POST', 'purchases', { body: rows.map(({ spent_all, spent_auto, ...r }) => r), prefer: 'return=representation' });
+      const msg = String(e && e.message);
+      if (/\bfees\b/i.test(msg)) {
+        if (rows.some(r => Number(r.fees) > 0)) throw new Error('Run supabase/schema.sql again in Supabase: this database cannot keep a lot\'s fees yet.');
+        return Supa.rest('POST', 'purchases', { body: rows.map(({ fees, ...r }) => r), prefer: 'return=representation' });
+      }
+      if (!/spent_(all|auto)/i.test(msg)) throw e;
+      return Supa.rest('POST', 'purchases', { body: rows.map(({ spent_all, spent_auto, fees, ...r }) => r), prefer: 'return=representation' });
     });
     await applyRows('purchases', out);
     return (out || []).map(toPurchase);
@@ -823,12 +864,105 @@ const Remote = (() => {
     return r ? SK.features.normalize(r) : null;
   }
 
+  /* ---------------- minimum profit (docs/plans/min-profit.md) ------- *
+   * Your own rows alone (the database refuses anyone else's: min_not_yours).
+   * A number saves it; null clears it (back to x1.3). In the mirror at once. */
+  async function setMinProfit(kind, ref, lek) {
+    const k = kind === 'listing' ? 'listing' : 'request';
+    if (lek === null || lek === undefined) {
+      await Supa.rest('DELETE', `min_profits?${eq('kind', k)}&${eq('ref', String(ref))}`, { prefer: 'return=minimal' });
+      await mutateMirror(m => { const all = m.minProfits || {}; if (all[k]) delete all[k][String(ref)]; });
+      return null;
+    }
+    const row = { kind: k, ref: String(ref), lek: Math.round(Number(lek) * 100) / 100 };
+    const r = first(await Supa.rest('POST', 'min_profits?on_conflict=user_id,kind,ref', { body: [row], prefer: 'resolution=merge-duplicates,return=representation' }));
+    await mutateMirror(m => { putMin(m, r || row); });
+    return r ? Number(r.lek) : row.lek;
+  }
+
+  /* ---------------- price watch (docs/plans/price-watch.md) ---------- *
+   * Written only through the database's functions (T5, T7). */
+
+  /* one round's comparisons -> { <listing id>: row id }; they are in the
+   * mirror at once (the previous one of each listing goes) */
+  async function savePriceComparisons(rows, keepMin) {
+    const ids = (await Supa.rpc('save_price_comparisons', { p_rows: rows, p_keep_min: Math.round(Number(keepMin) || 150) })) || {};
+    const at = new Date().toISOString();
+    await mutateMirror(m => {
+      m.priceCmp = m.priceCmp || {};
+      for (const r of rows) {
+        const id = ids[r.listing_id];
+        if (id) m.priceCmp[String(r.listing_id)] = Object.assign({}, r, { id, at, superseded_at: null });
+      }
+    });
+    return ids;
+  }
+  /* a press on Update price -> the job's id; the database's refusal (pw_stale:,
+   * pw_max_drop:, pw_busy:…) is thrown as it is */
+  async function requestPriceUpdate(comparisonId, via) {
+    return Number(await Supa.rpc('request_price_update', { p_comparison: Number(comparisonId), p_via: via }));
+  }
+  /* the price watch PC moves its job on -> true when it moved */
+  async function setPriceUpdate(id, status, reason, readBack) {
+    const ok = await Supa.rpc('set_price_update', { p_id: Number(id), p_status: status, p_reason: reason || null, p_read_back: readBack === null || readBack === undefined ? null : Number(readBack) });
+    if (ok) {
+      await mutateMirror(m => {
+        const j = (m.priceJobs || {})[String(id)];
+        if (j) Object.assign(j, { status, reason: status === 'failed' ? reason || 'other' : null, read_back: readBack === undefined ? j.read_back : readBack });
+      });
+    }
+    return !!ok;
+  }
+
+  /* Get last sale now from the app: this PC takes an ask -> true when it is
+   * this PC's to run; then gives viagogo's answer */
+  async function claimLastSaleAsk(id, deviceId) {
+    const ok = !!(await Supa.rpc('claim_last_sale_ask', { p_id: Number(id), p_device: String(deviceId) }));
+    if (ok) await mutateMirror(m => { const a = (m.lastSaleAsks || {})[String(id)]; if (a) Object.assign(a, { status: 'running', device_id: String(deviceId) }); });
+    return ok;
+  }
+  async function finishLastSaleAsk(id, r) {
+    const x = r || {};
+    const ok = !!(await Supa.rpc('finish_last_sale_ask', {
+      p_id: Number(id), p_result: String(x.kind || 'error'), p_why: x.why ? String(x.why).slice(0, 300) : null,
+      p_sale: x.sale && typeof x.sale === 'object' ? x.sale : null,
+      p_blocked_until: x.blockedUntil ? new Date(x.blockedUntil).toISOString() : null
+    }));
+    if (ok) await mutateMirror(m => { const a = (m.lastSaleAsks || {})[String(id)]; if (a) Object.assign(a, { status: ['sale', 'same', 'none', 'currency'].includes(x.kind) ? 'done' : 'failed', result: x.kind }); });
+    return ok;
+  }
+
+  /* Sync listings: a press here -> the job's id (the database's refusal,
+   * lsync_busy:, lsync_pc_offline:…, is thrown as it is); a job moves on ->
+   * true when it moved */
+  async function requestListingSync(via) {
+    return Number(await Supa.rpc('request_listing_sync', { p_via: via || 'desktop' }));
+  }
+  async function setListingSync(id, status, reason, result, deviceId) {
+    const ok = !!(await Supa.rpc('set_listing_sync', {
+      p_id: Number(id), p_status: status, p_reason: reason || null,
+      p_result: result && typeof result === 'object' ? result : null, p_device: deviceId ? String(deviceId) : null
+    }));
+    if (ok) {
+      const at = new Date().toISOString();
+      await mutateMirror(m => {
+        const j = (m.listSyncs || {})[String(id)];
+        if (!j) return;
+        Object.assign(j, { status, reason: status === 'failed' ? reason || 'other' : null, updated_at: at });
+        if (status === 'running') j.started_at = at;
+        if (status === 'done') j.result = result;
+        if (status === 'done' || status === 'failed') j.finished_at = at;
+      });
+    }
+    return ok;
+  }
+
   /* ---------------- section names (docs/plans/stubhub.md phase 1) ---- *
    * Written through the database's functions, each of which reads again the
    * listings, sales and last sales the name covers (everyone's). The mirror
    * catches up on the next pull; a mapped row is put in at once. */
 
-  /* what a stored scan saw: [{ label, platform_id, codes }] -> { added, seen, filled } */
+  /* what a stored scan saw: [{ label, codes }] -> { added, seen, filled } */
   async function addSectionNames(scope, market, names) {
     if (!names || !names.length) return { added: 0, seen: 0, filled: 0 };
     const out = { added: 0, seen: 0, filled: 0 };
@@ -841,10 +975,10 @@ const Remote = (() => {
 
   /* map one name: codes (one, several), [] with how 'auto' (not mapped) or
    * how 'off' (Not a section) -> { row, rematched } */
-  async function mapSectionName(scope, market, label, codes, how, platformId) {
+  async function mapSectionName(scope, market, label, codes, how) {
     const r = await Supa.rpc('map_section_name', {
       p_venue: scope.venueId || null, p_event: scope.eventKey || null, p_market: market || 'viagogo', p_label: String(label || ''),
-      p_codes: codes || [], p_how: how || 'picked', p_platform: platformId || ''
+      p_codes: codes || [], p_how: how || 'picked'
     }).catch(said);
     if (r && r.row) await mutateMirror(m => { putName(m, r.row); });
     return { row: r && r.row ? SK.names.fromRow(r.row) : null, rematched: (r && r.rematched) || null };
@@ -1179,16 +1313,25 @@ const Remote = (() => {
     await mutateMirror(m => { m.team = (r && r.data) || data; });
   }
 
-  async function heartbeat(device, userId) {
-    await Supa.rest('POST', 'devices', {
-      body: [{ id: device.id, user_id: userId, name: device.name || '', last_seen: new Date().toISOString(), version: SK.update ? SK.update.installed() : SK.config.version }],
-      prefer: 'resolution=merge-duplicates,return=minimal'
-    });
+  /* scan: what this PC can scan now (docs/plans/scan-devices.md P9,
+   * ListScan.stateHere); left out, the row keeps the one it has */
+  async function heartbeat(device, userId, scan) {
+    const row = { id: device.id, user_id: userId, name: device.name || '', last_seen: new Date().toISOString(), version: SK.update ? SK.update.installed() : SK.config.version };
+    if (scan && typeof scan === 'object') row.scan = scan;
+    try {
+      await Supa.rest('POST', 'devices', { body: [row], prefer: 'resolution=merge-duplicates,return=minimal' });
+    } catch (e) {
+      /* a database before 7.18.0's schema.sql has no devices.scan: still
+       * say this PC is here, or it would look offline to the team */
+      if (!row.scan || !/\bscan\b/.test(String(e && e.message))) throw e;
+      delete row.scan;
+      await Supa.rest('POST', 'devices', { body: [row], prefer: 'resolution=merge-duplicates,return=minimal' });
+    }
   }
 
   async function fetchDevices() {
     const rows = (await Supa.rest('GET', 'devices?select=*&order=last_seen.desc')) || [];
-    const devices = rows.map(r => ({ id: r.id, userId: r.user_id, name: r.name || '', lastSeen: time(r.last_seen), version: r.version || '' }));
+    const devices = rows.map(r => ({ id: r.id, userId: r.user_id, name: r.name || '', lastSeen: time(r.last_seen), version: r.version || '', scan: r.scan && typeof r.scan === 'object' ? r.scan : {} }));
     await mutateMirror(m => { m.devices = devices; });
     return devices;
   }
@@ -1231,7 +1374,7 @@ const Remote = (() => {
     insertRequest, insertRequests, patchRequest, insertAccount, insertPurchases, insertTickets, insertReservation, confirmReservation, deleteReservation, deleteRequest, deleteRequests, saveListings, patchListing, patchListings, deleteListings, saveSales, patchSales,
     patchTickets, unlinkTickets, shareSell, shareUnlink, insertSale, insertLastSale, patchLastSale, saveVgScan, listVgScans, vgScanRows, deleteVgScan, dueVgScans, compactVgDay, latestVgScans, latestMarketScans, vgScanResets, enrolledPages, saveFx, fxNewest,
     putLayout, fetchLayout, eventLayout, venueLayouts,
-    saveFeatures,
+    saveFeatures, setMinProfit, savePriceComparisons, requestPriceUpdate, setPriceUpdate, claimLastSaleAsk, finishLastSaleAsk, requestListingSync, setListingSync,
     addSectionNames, mapSectionName, dropSectionName, allScanSummaries,
     baselineState, casState, resetState, forgetRequest,
     saveScans, fetchScans, saveHealth,

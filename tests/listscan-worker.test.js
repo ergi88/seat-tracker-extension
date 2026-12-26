@@ -9,7 +9,12 @@
  * at the end; an empty scope, a page someone else is scanning, no window,
  * a closed or moved tab, the 25-minute cap and a bot page each end their
  * own way. A layout is written only when it is new or changed (T1) and
- * adds its names to a venue's list once (T6).
+ * adds its names to a venue's list once (T6). The scan PC per event
+ * (docs/plans/scan-devices.md, 7.18.0): the picked PC scans its events
+ * without the site lease, others leave them, the lease PCs take over when it
+ * is offline or can't scan and tell its owner once per outage, a failure on
+ * it is told once per streak, a minimized window when none is open, and
+ * what this PC can scan for its heartbeat.
  */
 'use strict';
 const test = require('node:test');
@@ -54,13 +59,20 @@ function world(opts) {
   const calls = [];
   const named = n => calls.filter(c => c[0] === n);
   const rec = (name, fn) => async (...args) => { calls.push([name, ...plain(args)]); return fn(...args); };
+  const can = { on: true, pausedUntil: 0, since: 0 };
   const m = {
-    meId: 'me', device: { id: 'pc1', name: 'PC 1' }, devices: [{ id: 'pc1', name: 'PC 1' }, { id: 'pc2', name: 'Ana\'s PC' }],
+    meId: 'me', device: { id: 'pc1', name: 'PC 1' },
+    devices: [
+      { id: 'pc1', userId: 'me', name: 'PC 1', lastSeen: now, scan: { viagogo: can, stubhub: Object.assign({ site: true }, can) } },
+      { id: 'pc2', userId: 'u2', name: 'Ana\'s PC', lastSeen: now, scan: { viagogo: can, stubhub: Object.assign({ site: true }, can) } }
+    ],
     leases: {}, team: { listScanMin: 60 }, settings: { vgAutoScan: true, shAutoScan: true },
-    events: { ev1: EV(o.ev) }, venues: { sphere: VENUE }, teamPrices: {}, profiles: { me: {} },
+    events: { ev1: EV(o.ev) }, venues: { sphere: VENUE }, teamPrices: {}, profiles: { me: { displayName: 'Ergi' }, u2: { displayName: 'Ana' } },
     settingsFor: () => ({ archivedEvents: o.archived || [] })
   };
+  const handled = new Set();
   const remote = Object.assign({
+    markHandled: id => { if (handled.has(id)) return false; handled.add(id); return true; },
     claimLease: () => true,
     releaseLease: () => undefined,
     vgScanResets: () => ({}),
@@ -80,7 +92,16 @@ function world(opts) {
   const answer = o.tabAnswer || (() => ({ rows: 0 }));
   const chrome = {
     storage: { session: area('session'), local: area('local') },
-    windows: { getLastFocused: async () => (o.noWindow ? null : { id: 1 }) },
+    windows: {
+      getLastFocused: async () => (o.noWindow ? null : { id: 1 }),
+      create: rec('windows.create', async p => {
+        if (o.noWindowCreate) throw new Error('no windows here');
+        const t = { id: nextTab++, url: p.url, status: 'loading', active: true, windowId: 50 };
+        tabs.set(t.id, t);
+        return { id: 50, state: p.state, tabs: [Object.assign({}, t)] };
+      }),
+      remove: rec('windows.remove', async id => { for (const [k, t] of tabs) if (t.windowId === id) tabs.delete(k); })
+    },
     tabs: {
       create: rec('tabs.create', async p => { const t = { id: nextTab++, url: p.url, status: 'loading', active: p.active, windowId: p.windowId }; tabs.set(t.id, t); return Object.assign({}, t); }),
       get: async id => { if (!tabs.has(id)) throw new Error('No tab with id: ' + id); return Object.assign({}, tabs.get(id)); },
@@ -102,11 +123,12 @@ function world(opts) {
     StubHub: { status: async () => ({ on: o.stubhub !== false, blockedUntil: o.shBlockedUntil || 0 }), blocked: rec('StubHub.blocked', async () => true) },
     Names: { afterStore: rec('Names.afterStore', async () => ({ added: 1 })) },
     ScanDays: { leaseOf: (id, market) => (market === 'stubhub' ? 'shscan:' : 'vgscan:') + id },
-    noteVgBlocked: rec('noteVgBlocked', async () => true)
+    noteVgBlocked: rec('noteVgBlocked', async () => true),
+    Notify: { send: rec('Notify.send', async () => ({})) }
   };
   sandbox.globalThis = sandbox;
   const ctx = vm.createContext(sandbox);
-  for (const f of ['core/util.js', 'core/profit.js', 'core/events.js', 'core/names.js', 'core/settings.js', 'core/viagogo.js', 'core/stubhub.js',
+  for (const f of ['core/util.js', 'core/profit.js', 'core/events.js', 'core/names.js', 'core/features.js', 'core/settings.js', 'core/viagogo.js', 'core/stubhub.js',
     'core/market.js', 'core/layouts.js', 'core/listscan.js', 'bg/layouts.js', 'bg/listscan.js']) {
     vm.runInContext(fs.readFileSync(path.join(ROOT, f), 'utf8'), ctx, { filename: f });
   }
@@ -178,12 +200,12 @@ test('nothing in scope (D12): logged as skipped with why, no tab, no event lease
   assert.equal(w.named('tabs.create').length, 0, 'not tried again within its interval');
 });
 
-test('a page another PC is scanning (its lease) is set aside for 10 minutes; no window open: nothing opens and the event lease goes back', async () => {
+test('a page another PC is scanning (its lease) is set aside for 10 minutes; no window open and none can be made: nothing opens and the event lease goes back', async () => {
   let w = world({ remote: { claimLease: name => !/^shscan:/.test(name) } });
   await w.L.tick();
   assert.equal(w.named('tabs.create').length, 0);
   assert.ok(w.log().events['stubhub:' + SH_ID].busyUntil > w.clock.now);
-  w = world({ noWindow: true });
+  w = world({ noWindow: true, noWindowCreate: true });
   await w.L.tick();
   assert.equal(w.named('tabs.create').length, 0);
   assert.deepEqual(w.named('releaseLease').map(c => c[1]), ['shscan:' + SH_ID]);
@@ -280,7 +302,7 @@ test('listScanDone: the tab closes, the event lease goes back, the result is log
   assert.equal(sh.nextAt, sh.lastAt + 60 * 60e3);
   assert.equal(vg.state, 'first', 'the viagogo page waits for its first scan by hand (D35)');
   /* the popup's lines: every event with a page, its pages together */
-  assert.deepEqual(st.events.ev1, { every: 60, own: false, scope: 'picked', pages: 2, state: 'later', nextAt: sh.nextAt },
+  assert.deepEqual(st.events.ev1, { every: 60, own: false, scope: 'picked', pages: 2, state: 'later', nextAt: sh.nextAt, pc: null },
     'one page enrolled and stored: the event is later, at its next page');
   assert.equal(st.recent.length, 1);
   assert.equal(st.recent[0].result, 'stored');
@@ -295,7 +317,7 @@ test('status for the popup: an event no page of which was scanned by hand waits 
   assert.deepEqual(Object.keys(st.events).sort(), ['ev1', 'ev2']);
   assert.equal(st.events.ev1.state, 'first');
   assert.equal(st.events.ev1.nextAt, null);
-  assert.deepEqual(st.events.ev2, { every: 0, own: true, scope: 'all', pages: 2, state: 'off', nextAt: null });
+  assert.deepEqual(st.events.ev2, { every: 0, own: true, scope: 'all', pages: 2, state: 'off', nextAt: null, pc: null });
   assert.deepEqual(st.recent, []);
   assert.equal(st.event, undefined, 'no event asked: no event block');
   w.m.meId = '';
@@ -393,6 +415,179 @@ test('the drawer may reload once on the sections its page really has (another la
   assert.equal(plain(await w.L.job({ jobId: job.jobId, reload: { url: 'x', ids: [] } }, w.tabOf(7))).ok, false, 'once');
 });
 
+/* ---------------- the scan PC per event (docs/plans/scan-devices.md) ---- */
+
+const pickedEv = pc => ({ extra: { listScan: { scope: 'picked', codes: ['104', 'FLOOR'] }, device: { listScan: pc } } });
+const leaseClaims = w => w.named('claimLease').map(c => c[1]);
+const sends = (w, type) => w.named('Notify.send').filter(c => !type || c[1] === type);
+
+test('the picked PC scans its event without the site lease, even while another PC holds it (P1, P12); no site lease renewed for it', async () => {
+  const w = world({ ev: pickedEv('pc1') });
+  w.m.leases['listscan:stubhub'] = { deviceId: 'pc2', expiresAt: w.clock.now + 5 * 60e3 };
+  await w.L.tick();
+  assert.equal(w.named('tabs.create').length, 1, 'its own event opens');
+  assert.deepEqual(leaseClaims(w), ['shscan:' + SH_ID], 'only the event\'s own lease');
+  const job = await w.job();
+  assert.equal(job.viaLease, false);
+  assert.deepEqual(job.runner, { mode: 'picked', deviceId: 'pc1', ownerId: 'me', why: '', since: 0 });
+  w.clock.add(30e3);
+  await w.L.tick();
+  assert.ok(!leaseClaims(w).includes('listscan:stubhub'), 'watching it renews no site lease');
+  assert.equal(sends(w).length, 0, 'no alert for its own scan');
+});
+
+test('an event picked for another PC that can scan is left to it, and this PC claims no site lease for it', async () => {
+  const w = world({ ev: pickedEv('pc2') });
+  await w.L.tick();
+  assert.equal(w.named('tabs.create').length, 0);
+  assert.deepEqual(leaseClaims(w), []);
+});
+
+test('takeover (P2, P16, T3): the picked PC offline over 15 min, the lease PC scans it and tells its owner once per outage', async () => {
+  const w = world({ ev: pickedEv('pc2') });
+  const seen = w.clock.now - 16 * 60e3;
+  w.m.devices[1].lastSeen = seen;
+  await w.L.tick();
+  assert.equal(w.named('tabs.create').length, 1);
+  assert.deepEqual(leaseClaims(w), ['listscan:stubhub', 'shscan:' + SH_ID], 'as a team event: the site lease first');
+  const job = await w.job();
+  assert.equal(job.viaLease, true);
+  assert.equal(job.runner.mode, 'takeover');
+  assert.deepEqual(w.named('markHandled').map(c => c.slice(1)), [[`once:takeover:pc2:ev1:${seen}`, 'u2']]);
+  const sent = sends(w, 'scanTakeover');
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0][2].userId, 'u2', 'to the PC\'s owner');
+  assert.match(sent[0][2].message, /^Sphere night · Ana's PC is offline since .*\d\d:\d\d · PC 1 scans StubHub for it meanwhile$/);
+  assert.ok(sent[0][2].click.includes(SH_ID));
+  assert.equal(sent[0][2].clickLabel, 'Open on StubHub');
+  /* a failure while taking over is not the picked PC's failure */
+  await w.L.done({ jobId: job.jobId, ok: false, why: 'x' }, w.tabOf(job.tabId));
+  assert.equal(sends(w, 'scanFailedPc').length, 0);
+  w.clock.add(61 * 60e3);
+  await w.L.tick();
+  assert.equal(w.named('tabs.create').length, 2, 'still offline: taken over again');
+  assert.equal(sends(w, 'scanTakeover').length, 1, 'the same outage: no second alert');
+  /* it came back, then went off again: a new outage */
+  const j2 = await w.job();
+  await w.L.done({ jobId: j2.jobId, ok: true, stored: true }, w.tabOf(j2.tabId));
+  w.m.devices[1].lastSeen = w.clock.now - 20 * 60e3;
+  w.clock.add(61 * 60e3);
+  await w.L.tick();
+  assert.equal(sends(w, 'scanTakeover').length, 2, 'a new outage alerts again');
+});
+
+test('takeover at once (P10): the picked PC online but unable (StubHub off there); only that platform falls back (P7)', async () => {
+  const w = world({ ev: pickedEv('pc2') });
+  w.m.devices[1].scan = { viagogo: { on: true, pausedUntil: 0, since: 0 }, stubhub: { on: false, pausedUntil: 0, since: w.clock.now - 60e3, site: false } };
+  await w.L.tick();
+  assert.equal(w.named('tabs.create').length, 1, 'StubHub\'s page taken over at once');
+  assert.match(sends(w, 'scanTakeover')[0][2].message, /Ana's PC has StubHub off · PC 1 scans StubHub/);
+  const st = plain(await w.L.status(w.m, 'ev1'));
+  const runner = mk => st.event.markets.find(x => x.market === mk).runner;
+  assert.equal(runner('stubhub').mode, 'takeover');
+  assert.equal(runner('viagogo').mode, 'picked', 'its viagogo page stays with it');
+  assert.equal(runner('viagogo').text, 'on Ana\'s PC');
+  assert.equal(st.events.ev1.pc.mode, 'takeover', 'the event line shows the takeover');
+  assert.match(st.events.ev1.pc.text, /^Ana's PC has StubHub off since .* · team PCs scanning$/);
+});
+
+test('a PC holding the lease runs its own events and the team\'s together, most overdue first (P20)', async () => {
+  const SH2 = '200000001';
+  /* the team's timer marks: its own event scanned 90 min ago, the team's 120 */
+  const make = () => {
+    let at = 0;
+    const w = world({ ev: pickedEv('pc1'), remote: { vgScanResets: () => ({ [SH_ID]: { at: at - 90 * 60e3 }, [SH2]: { at: at - 120 * 60e3 } }) } });
+    at = w.clock.now;
+    w.m.events.ev2 = EV({ key: 'ev2', title: 'Other night', links: [{ market: 'stubhub', id: SH2, url: '' }], extra: { listScan: { scope: 'all' } } });
+    return w;
+  };
+  let w = make();
+  await w.L.tick();
+  assert.ok(w.named('tabs.create')[0][1].url.includes(SH2), 'the team\'s event is 60 min overdue, its own 30: the team\'s first');
+  assert.equal((await w.job()).viaLease, true);
+  w = make();
+  w.m.leases['listscan:stubhub'] = { deviceId: 'pc2', expiresAt: w.clock.now + 5 * 60e3 };
+  await w.L.tick();
+  assert.ok(w.named('tabs.create')[0][1].url.includes(SH_ID), 'another PC holds the lease: only its own');
+});
+
+test('a failed scan on the picked PC tells its owner once per streak (P17, T4); a stored scan ends the streak; a closed tab is no failure', async () => {
+  const w = world({ ev: pickedEv('pc1') });
+  const run = async r => {
+    w.clock.add(61 * 60e3);
+    await w.L.tick();
+    const job = await w.job();
+    assert.ok(job, 'due again');
+    await w.L.done(Object.assign({ jobId: job.jobId }, r), w.tabOf(job.tabId));
+  };
+  await run({ ok: false, why: "the page didn't load" });
+  const first = sends(w, 'scanFailedPc');
+  assert.equal(first.length, 1);
+  assert.equal(first[0][2].userId, 'me');
+  assert.equal(first[0][2].message, "Sphere night · the StubHub scan on PC 1 failed: the page didn't load");
+  await run({ ok: false, bot: true });
+  assert.equal(sends(w, 'scanFailedPc').length, 1, 'the same streak');
+  await run({ ok: true, stored: true });
+  await run({ ok: false, bot: true });
+  const all = sends(w, 'scanFailedPc');
+  assert.equal(all.length, 2, 'stored in between: a new streak');
+  assert.match(all[1][2].message, /failed: a robot check \(StubHub scans here wait 6 h\)$/);
+  /* a tab someone closed */
+  w.clock.add(7 * 3600e3);
+  await w.L.tick();
+  const job = await w.job();
+  assert.ok(job);
+  w.tabs.delete(job.tabId);
+  await w.L.tick();
+  assert.equal(w.log().last.why, 'the tab was closed');
+  assert.equal(sends(w, 'scanFailedPc').length, 2);
+});
+
+test('no Chrome window open (P14): a minimized window of its own, closed when the scan ends', async () => {
+  const w = world({ noWindow: true });
+  await w.L.tick();
+  const made = w.named('windows.create');
+  assert.equal(made.length, 1);
+  assert.deepEqual([made[0][1].state, made[0][1].focused], ['minimized', false]);
+  assert.equal(w.named('tabs.create').length, 0);
+  const job = await w.job();
+  assert.equal(job.windowId, 50);
+  assert.ok(!w.log().waiting);
+  await w.L.done({ jobId: job.jobId, ok: true, stored: true }, w.tabOf(job.tabId));
+  assert.deepEqual(w.named('windows.remove').map(c => c[1]), [50]);
+  assert.equal(w.named('tabs.remove').length, 0, 'the window goes, with its tab');
+});
+
+test('stateHere (P9, T2): the switches, StubHub, a pause, and since when; since moves only when the PC turns able or unable', async () => {
+  let w = world();
+  const t0 = w.clock.now;
+  const a = plain(await w.L.stateHere(w.m));
+  assert.deepEqual(a, { viagogo: { on: true, pausedUntil: 0, since: t0 }, stubhub: { on: true, pausedUntil: 0, since: t0, site: true } });
+  w.clock.add(60e3);
+  assert.equal(plain(await w.L.stateHere(w.m)).viagogo.since, t0, 'nothing changed: the same since');
+  w.m.settings.vgAutoScan = false;
+  const b = plain(await w.L.stateHere(w.m));
+  assert.deepEqual(b.viagogo, { on: false, pausedUntil: 0, since: t0 + 60e3 });
+  assert.equal(b.stubhub.since, t0);
+  w = world({ stubhub: false });
+  assert.deepEqual(plain(await w.L.stateHere(w.m)).stubhub, { on: false, pausedUntil: 0, since: w.clock.now, site: false });
+  const until = Date.UTC(2027, 0, 5, 18);
+  w = world({ shBlockedUntil: until });
+  assert.equal(plain(await w.L.stateHere(w.m)).stubhub.pausedUntil, until);
+});
+
+test('status for the picker (P5, P22): the team\'s PCs with labels, this PC as it is now, and the event\'s pick', async () => {
+  const w = world({ ev: pickedEv('pc2') });
+  w.m.devices.push({ id: 'pc3', userId: 'u2', name: 'Old box', lastSeen: w.clock.now - 40 * 86400e3, scan: {} });
+  w.m.devices[0].scan = {};
+  const st = plain(await w.L.status(w.m, 'ev1'));
+  assert.equal(st.event.device, 'pc2');
+  assert.deepEqual(st.event.pcs.map(p => [p.id, p.label, p.thisPc, p.can]),
+    [['pc2', 'Ana\'s PC · Ana · online', false, true], ['pc1', 'PC 1 · Ergi · online', true, true]],
+    'by name; this PC from its own state, not its 2-minute-old row; a PC not seen for 30 days is left out');
+  assert.deepEqual([st.events.ev1.pc.deviceId, st.events.ev1.pc.mode, st.events.ev1.pc.text], ['pc2', 'picked', 'on Ana\'s PC']);
+});
+
 /* ---------------- layouts (bg/layouts.js) ------------------------------ */
 
 test('a layout is written when new, changed or the event moved; not again when the same (T1); its names join the venue\'s list once (T6)', async () => {
@@ -446,7 +641,7 @@ test('forEvent: the team\'s layout fetched once, then this PC\'s copy; none know
 test('the service worker loads the new files and answers the drawer and popup', () => {
   const src = fs.readFileSync(path.join(ROOT, 'background.js'), 'utf8');
   for (const f of ['core/stubhub.js', 'core/layouts.js', 'core/listscan.js', 'bg/layouts.js', 'bg/listscan.js']) assert.ok(src.includes(`'${f}'`), f);
-  for (const h of ['listScanJob', 'listScanDone', 'listScanStatus', 'setEventListScan', 'putLayout', 'layoutFor', 'venueLayouts']) {
+  for (const h of ['listScanJob', 'listScanDone', 'listScanStatus', 'setEventListScan', 'setEventScanDevice', 'putLayout', 'layoutFor', 'venueLayouts']) {
     assert.match(src, new RegExp(`\\b${h}\\b[:(]`), h);
   }
   assert.match(src, /ListScan\.ALARM\]: ListScan\.tick/);

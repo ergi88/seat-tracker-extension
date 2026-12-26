@@ -9,3 +9,7 @@ on conflict (user_id) do nothing;
 
 -- shows who is on the team: every email above should be listed
 select m.email, m.added_at from public.members m order by m.added_at;
+
+-- Optional: a team admin may add and change venue maps (supabase/maps/) from
+-- the app or the API later. Pasting a maps file in the SQL editor needs no role.
+-- update public.members set role = 'admin' where lower(email) = 'owner@example.com';

@@ -24,7 +24,7 @@
  * runs DataDome):
  *   - one PC does it for the team (a lease), and only a PC allowed to;
  *   - one request every 45–75 s, each event at most every `lastSaleScanMin`
- *     minutes (30 by default, never under 15); never without cookies;
+ *     minutes (30 by default, never under 5); never without cookies;
  *   - a 403/429 or DataDome's answer stops all viagogo automation on this PC
  *     for 6 hours (kept in vgBlockLog: when, what was asked, when it ends),
  *     and for a day after it ends the scan goes at half speed; a signed-out
@@ -32,6 +32,7 @@
  *
  * Outside the schedule: checkNow (the "Get last sale now" buttons, and a
  * sell page you open whose toast did not show) asks about one event at once;
+ * asks() does the same for the app's Get last sale now (last_sale_asks);
  * seen() counts a toast read on a sell page as that event's turn.
  *
  * Uses background.js's model() and noteVgBlocked(), and bg/events.js's
@@ -276,13 +277,13 @@ const LastSaleScan = (() => {
   /* Get last sale now: one event, at once, from this PC, whatever the
    * schedule says. Still never while viagogo's bot check is on, never two
    * requests closer than HAND_GAP_MS, always with the browser's cookies.
-   * opts: { sessionId (the page's own), title, when, by: 'hand' | 'page' }
+   * opts: { sessionId (the page's own), title, when, by: 'hand' | 'page' | 'app' }
    * -> { kind: 'sale' | 'same' | 'none' | 'recent' | 'blocked' | 'signed-out' | 'no-sell' | 'error', sale, why, blockedUntil } */
   async function checkNow(vgEventId, opts) {
     const o = opts || {};
     const id = String(vgEventId || '').replace(/\D/g, '');
     if (id.length < 5) throw new Error('That is not a viagogo event number.');
-    const by = o.by === 'page' ? 'page' : 'hand';
+    const by = o.by === 'page' ? 'page' : o.by === 'app' ? 'app' : 'hand';
     const m = await model();
     if (!m.meId) throw new Error('Sign in first.');
     const blocks = await blockInfo();
@@ -360,6 +361,53 @@ const LastSaleScan = (() => {
       return finish('error', { why: e.message, sale: r.sale });
     }
     return finish(saved && saved.isNew ? 'sale' : (saved && saved.skipped) || 'same', { sale: r.sale });
+  }
+
+  /* ---------------- Get last sale now, from the app ----------------- */
+
+  /* The phone cannot ask viagogo, so a press in the app queues an ask in the
+   * database (ask_last_sale) and a PC asks for it, as checkNow, on its sync
+   * tick: the PC doing the team's scan (holding its lease) at once; with no
+   * PC doing it, any PC that takes part; when another PC holds it, only once
+   * the ask has waited ASK_WAIT_MS (that PC is likely gone). A PC under
+   * viagogo's bot check waits as long again, so one that is not goes first.
+   * The database gives each ask to one PC (claim_last_sale_ask), and fails
+   * one no PC took in 3 minutes. -> how many this PC ran */
+  const ASK_WAIT_MS = 45 * 1000;
+  const ASK_LIFE_MS = 3 * 60 * 1000;
+  let asking = false;
+  async function asks() {
+    if (asking) return 0;
+    const m = await model();
+    if (!m.meId || !m.device || (m.settings || {}).lastSaleScan === false) return 0;
+    const now = Date.now();
+    const age = a => now - (Date.parse(a.created_at) || 0);
+    const open = Object.values(m.lastSaleAsks || {})
+      .filter(a => a && a.status === 'queued' && age(a) < ASK_LIFE_MS)
+      .sort((a, b) => a.id - b.id);
+    if (!open.length) return 0;
+    const lease = (m.leases || {})[LEASE];
+    const other = !!(lease && lease.expiresAt > now && lease.deviceId !== m.device.id);
+    const blocked = (await blockInfo()).blockedUntil > now;
+    const wait = (other ? ASK_WAIT_MS : 0) + (blocked ? ASK_WAIT_MS : 0);
+    asking = true;
+    let n = 0;
+    try {
+      for (const a of open) {
+        if (age(a) < wait) continue;
+        let mine = false;
+        try { mine = await Remote.claimLastSaleAsk(a.id, m.device.id); } catch (e) { continue; }
+        if (!mine) continue;                                // another PC took it
+        let r;
+        try { r = await serial(() => checkNow(a.vg_event_id, { title: a.title || '', when: a.event_when || '', by: 'app' })); }
+        catch (e) { r = { kind: 'error', why: e.message }; }
+        try { await Remote.finishLastSaleAsk(a.id, r); } catch (e) { /* the database times it out */ }
+        n++;
+      }
+    } finally {
+      asking = false;
+    }
+    return n;
   }
 
   /* ---------------- sessions a sell page hands over ------------------- */
@@ -470,6 +518,7 @@ const LastSaleScan = (() => {
     resume: () => serial(resume),
     seen: (id, result, by) => serial(() => seen(id, result, by)),
     checkNow: (id, opts) => serial(() => checkNow(id, opts)),
+    asks,
     status
   };
 })();

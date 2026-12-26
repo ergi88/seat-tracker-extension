@@ -27,20 +27,8 @@
   const at = ts => `${U.fmtAt(ts)} (${U.ago(ts)})`;
   const next = ts => `${U.fmtAt(ts)} (${U.until(ts)})`;
 
-  /* what "Get last sale now" came back with, in words */
-  function answerText(r) {
-    switch ((r = r || {}).kind) {
-      case 'sale': return `New sale saved: ${saleText(r.sale)}.`;
-      case 'same': return `viagogo still shows the last saved sale${r.sale ? ` (${saleText(r.sale)})` : ''}: skipped.`;
-      case 'none': return 'viagogo has no sale to show for this event.';
-      case 'currency': return 'viagogo showed the last sale in another currency, and there is no exchange rate yet to keep it in dollars: not saved.';
-      case 'recent': return `Asked ${U.ago(r.at)} already${r.result ? `: ${L.RESULT_TEXT[r.result] || r.result}` : ''}.`;
-      case 'blocked': return `Not asked: viagogo's bot check is on until ${U.fmtAt(r.blockedUntil)}.`;
-      case 'signed-out': return 'viagogo is signed out in this browser. Sign in there, then try again.';
-      case 'no-sell': return 'viagogo has no sell page for this event (over?).';
-      default: return `No answer${r.why ? `: ${r.why}` : ''}.`;
-    }
-  }
+  /* what "Get last sale now" came back with, in words (core/lastsales.js, shared with the app) */
+  const answerText = r => L.answerText(r, saleText);
 
   /* the bot check: when it stopped, what was being asked, when it ends */
   function blockText(x) {
@@ -81,7 +69,7 @@
     if (x.blockedUntil) getNow.disabled = true;
     const answer = () => {
       const a = asked[id];
-      if (a && Date.now() - a.at < 10 * 60000) say(`${U.fmtClock(a.at)}: ${answerText(a.r)}`, ['sale', 'same', 'none', 'recent'].includes(a.r.kind) ? 'ok' : 'warn');
+      if (a && Date.now() - a.at < 10 * 60000) say(`${U.fmtClock(a.at)}: ${answerText(a.r)}`, L.answerOk(a.r) ? 'ok' : 'warn');
     };
 
     if (!x.every) {

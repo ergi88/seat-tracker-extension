@@ -10,6 +10,7 @@ Control Seat Tracker from your phone by opening a link. The answer comes back as
 - [Scan](#scan): `scan`
 - [Change requests](#change-requests): `add` · `edit` · `done` · `undo` · `del`
 - [Alerts and settings](#alerts-and-settings): `mute` · `unmute` · `settings` · `set`
+- [Adding a venue](#adding-a-venue): `track`
 - [Quick reference](#quick-reference)
 
 Building an iPhone Shortcut for these commands? See **[SHORTCUTS.md](SHORTCUTS.md)**.
@@ -271,6 +272,15 @@ post `off listing=<id> by=<your user id>` to **that partner's** command topic in
 (it just pushed), so it works while every PC of yours is off. It is done there, as them, and the answer
 comes back to your phone.
 
+### `price`
+
+`price cmp=42` is what **Update to $N** on a **Competitor ahead** push sends: your price watch PC sets
+the price that alert suggested on that one viagogo listing (Settings → Price watch). It is run by a PC
+signed in as **you**, and refused when the alert is out of date, the price changed on viagogo since, the
+drop is over your max drop, or the PC is offline (it waits until the button expires). The answer:
+**Price update asked**, then **Price updated** or **Price update failed**; or **Price update refused**
+with the reason. `price` without `cmp=` still means `prices`.
+
 ### `settings`
 
 Every setting that can be changed from the phone.
@@ -308,6 +318,35 @@ https://ntfy.sh/YOUR-SHORTCUTS-TOPIC/publish?message=set+quiet=23:30-07:00
 
 ---
 
+## Adding a venue
+
+### `track`
+
+Track an event from its link, and say what the PC read from its page: the hall, its sectors, and the
+seat chart's keys. The [add-venue skill](.claude/skills/add-venue/SKILL.md) sends it from a phone
+session (`scripts/ask-pc.mjs`), as posttick lets only a real browser in. The PC opens the page the
+same polite way it opens any event it tracks. The last line, `seat-tracker:{…}`, is for the script.
+
+| Arguments | |
+|---|---|
+| the event's link | required: any page of a supported ticket site |
+| `ref=1a2b` | optional: repeated in the answer, so the script knows it is its own |
+
+```
+https://ntfy.sh/YOUR-SHORTCUTS-TOPIC/publish?message=track+https://posttick.com/events/c/…/en
+```
+
+```
+Tracked · [7] Max Amini - 05.01.2027
+Tonhalle Düsseldorf · 36 sectors
+
+seat-tracker:{"ref":"1a2b","key":"posttick:…",…}
+```
+
+A link with `&` in it must be sent with the `&` as `%26`, or cut before it ([Building a link](#building-a-link)).
+
+---
+
 ## Quick reference
 
 ```
@@ -318,6 +357,7 @@ scan [event=1 | req=3] [sec=A1] [all] [qty=10] [price=65]
 add [event=1 | site=ebileta eid=2160] sec=A1 [qty=4 client=Ana_K warn=2 opts=3 together=on price=65/55 listing=12345678]
 edit req=3 [qty= warn= opts= client= listing= together= price= sec=]
 done req=3 · undo req=3 · del req=3 · del event=4
+track <event link> [ref=1a2b]
 mute [minutes] · unmute
 set poll=5 newevents=30 together=on warn=2 opts=3 notify=on summary=daily@09:00 quiet=23:00-08:00 cooldown=10 confirm=on buttons=on theme=dark sidebar=push
 set event=1 poll=2 · set event=1 poll=0 · set event=1 poll=default

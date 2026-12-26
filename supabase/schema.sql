@@ -125,6 +125,19 @@ create or replace function public.is_member() returns boolean
 language sql stable security definer set search_path = public
 as $$ select not public.client_outdated() and exists (select 1 from public.members where user_id = auth.uid()) $$;
 
+-- A member's role (docs/plans/venue-maps.md VM5, 2026-12-23): 'admin' or
+-- 'member'. Only admins write the venue drawings (venue_maps, VM12); nothing
+-- else asks. Nobody sets it from the app or a PC (members takes no writes
+-- from them): the owner sets it in the SQL editor,
+--   update public.members set role = 'admin' where email = '<you>';
+alter table public.members add column if not exists role text not null default 'member';
+alter table public.members drop constraint if exists members_role;
+alter table public.members add constraint members_role check (role in ('admin', 'member'));
+
+create or replace function public.is_admin() returns boolean
+language sql stable security definer set search_path = public
+as $$ select public.is_member() and exists (select 1 from public.members where user_id = auth.uid() and role = 'admin') $$;
+
 create or replace function public.touch_updated_at() returns trigger
 language plpgsql as $$
 begin
@@ -257,7 +270,8 @@ $$;
 --   tz        the venue's time zone: an event's local day and time become a
 --             real moment through it (SK.events.startsAt)
 --   aliases   other spellings, as sites write the name ("AIR ALBANIA STADIUM")
---   map_id    the app's drawing of it (src/lib/venues.js VENUES), '' = none
+--   map_id    its drawing (venue_maps.id, below), '' = none; a soft link: an
+--             id with no drawing (yet) draws nothing
 --   sections  [{ code, name }], in order: a hand-made event's sectors
 create table if not exists public.venues (
   id         text primary key,
@@ -276,6 +290,87 @@ create table if not exists public.venues (
   updated_at timestamptz not null default now()
 );
 create unique index if not exists venues_name_city on public.venues (lower(btrim(name)), lower(btrim(city)));
+
+-- ------------------------------------------------------------ venue maps
+-- (docs/plans/venue-maps.md, 2026-12-23) The drawings the app draws a venue
+-- with, as data, so a new venue needs no app deploy and no extension in the
+-- Store: each one's source is supabase/maps/<id>.json, put here by pasting
+-- supabase/maps/<id>.sql in the SQL editor (scripts/map-sql.mjs writes its
+-- drawing block). One drawing can serve several venues (venues.map_id).
+-- Members read them; only admins write (is_admin, VM3); a redraw replaces
+-- the row (VM14). The format is core/maps.js's; check_venue_map refuses a
+-- drawing the app could not draw, with the same rules as SK.maps.check.
+create table if not exists public.venue_maps (
+  id         text primary key,
+  name       text not null default '',
+  drawing    jsonb not null,
+  updated_by uuid default auth.uid(),
+  updated_at timestamptz not null default now()
+);
+
+create or replace function public.check_venue_map() returns trigger
+language plpgsql as $$
+declare
+  d jsonb := new.drawing;
+  s jsonb;
+  i int := 0;
+  at text;
+  v_cols int; v_rows int;
+begin
+  if jsonb_typeof(d) is distinct from 'object' then raise exception 'venue_map: the drawing is not an object'; end if;
+  if btrim(coalesce(new.id, '')) = '' then raise exception 'venue_map: no id'; end if;
+  if (d ->> 'id') is distinct from new.id then raise exception 'venue_map: the drawing''s id is not %', new.id; end if;
+  if jsonb_typeof(d -> 'viewBox') is distinct from 'array' or jsonb_array_length(d -> 'viewBox') <> 4
+     or exists (select 1 from jsonb_array_elements(d -> 'viewBox') x where jsonb_typeof(x) <> 'number') then
+    raise exception 'venue_map %: viewBox is not 4 numbers', new.id;
+  end if;
+  if d ? 'outline' and jsonb_typeof(d -> 'outline') not in ('string', 'null') then raise exception 'venue_map %: outline is not a path', new.id; end if;
+  if d ? 'covered' and jsonb_typeof(d -> 'covered') <> 'null'
+     and (jsonb_typeof(d -> 'covered') <> 'object' or jsonb_typeof(d -> 'covered' -> 'source') is distinct from 'string') then
+    raise exception 'venue_map %: covered is not { source, flags }', new.id;
+  end if;
+  if jsonb_typeof(d -> 'sections') is distinct from 'array' or jsonb_array_length(d -> 'sections') = 0 then
+    raise exception 'venue_map %: no sections', new.id;
+  end if;
+  for s in select x from jsonb_array_elements(d -> 'sections') x loop
+    i := i + 1;
+    at := format('venue_map %s, section %s', new.id, i);
+    if jsonb_typeof(s) <> 'object' then raise exception '%: not an object', at; end if;
+    if btrim(coalesce(s ->> 'code', '')) = '' then raise exception '%: no code', at; end if;
+    at := format('%s (%s)', at, s ->> 'code');
+    if coalesce(s ->> 'shape', '') not in ('rect', 'poly', 'grid') then raise exception '%: shape is not rect, poly or grid', at; end if;
+    if s ->> 'shape' <> 'poly' and exists (select 1 from unnest(array['x', 'y', 'w', 'h']) k where jsonb_typeof(s -> k) is distinct from 'number') then
+      raise exception '%: x, y, w, h are not numbers', at;
+    end if;
+    if s ->> 'shape' = 'poly' and (jsonb_typeof(s -> 'points') is distinct from 'array' or jsonb_array_length(s -> 'points') < 3
+       or exists (select 1 from jsonb_array_elements(s -> 'points') p
+                   where jsonb_typeof(p) <> 'array' or jsonb_array_length(p) <> 2
+                      or jsonb_typeof(p -> 0) <> 'number' or jsonb_typeof(p -> 1) <> 'number')) then
+      raise exception '%: fewer than 3 [x, y] points', at;
+    end if;
+    if s ->> 'shape' = 'grid' then
+      v_cols := case when jsonb_typeof(s -> 'cols') = 'number' and (s ->> 'cols') ~ '^[1-9][0-9]*$' then (s ->> 'cols')::int end;
+      v_rows := case when jsonb_typeof(s -> 'rows') = 'number' and (s ->> 'rows') ~ '^[1-9][0-9]*$' then (s ->> 'rows')::int end;
+      if v_cols is null or v_rows is null then raise exception '%: cols and rows are not whole numbers', at; end if;
+      if jsonb_typeof(s -> 'cells') is distinct from 'array' or jsonb_array_length(s -> 'cells') <> v_cols * v_rows
+         or exists (select 1 from jsonb_array_elements(s -> 'cells') c where jsonb_typeof(c) <> 'number') then
+        raise exception '%: cells do not number cols × rows', at;
+      end if;
+    end if;
+    if s ? 'label' and (jsonb_typeof(s -> 'label') <> 'object'
+       or jsonb_typeof(s -> 'label' -> 'x') is distinct from 'number' or jsonb_typeof(s -> 'label' -> 'y') is distinct from 'number') then
+      raise exception '%: label has no x, y', at;
+    end if;
+  end loop;
+  new.name := coalesce(nullif(btrim(new.name), ''), d ->> 'name', '');
+  new.updated_at := now();
+  new.updated_by := coalesce(auth.uid(), new.updated_by);
+  return new;
+end $$;
+
+drop trigger if exists venue_maps_check on public.venue_maps;
+create trigger venue_maps_check before insert or update on public.venue_maps
+  for each row execute function public.check_venue_map();
 
 -- --------------------------------------------------------------- requests
 create table if not exists public.user_counters (
@@ -369,6 +464,46 @@ create table if not exists public.devices (
   last_seen timestamptz not null default now(),
   version   text
 );
+-- What the PC can scan now (docs/plans/scan-devices.md P9, T2), written by
+-- its heartbeat: { viagogo: { on, pausedUntil, since }, stubhub: { … } }.
+-- on: its "Take part in scheduled listing scans" switch (StubHub: and StubHub
+-- turned on there); pausedUntil: a robot-check pause (ms); since: when the
+-- current can't-scan state began (ms). {} (a PC before 7.18.0) = can't scan.
+alter table public.devices add column if not exists scan jsonb not null default '{}'::jsonb;
+
+-- An event's picked PCs (events.extra.device = { <task>: "<device id>" },
+-- today only listScan, P21) are cleared when that PC is taken off the list
+-- (P19, T5): the event goes back to the team's PCs, and a PC that comes back
+-- is not picked again. Picks of other PCs and the rest of extra are kept;
+-- an empty extra.device goes. Its owner's Price watch PC (profiles.settings.
+-- priceWatch.device, docs/plans/price-watch.md T2) is cleared the same way,
+-- and so is their Listings sync PC (profiles.settings.listingSync.device,
+-- core/listingsync.js).
+create or replace function public.clear_device_picks()
+returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  update public.events e
+     set extra = case when x.left_ = '{}'::jsonb then e.extra - 'device'
+                      else jsonb_set(e.extra, '{device}', x.left_) end
+    from (select k.key, coalesce((select jsonb_object_agg(d.key, d.value)
+                                    from jsonb_each(k.extra -> 'device') d
+                                   where d.value <> to_jsonb(old.id)), '{}'::jsonb) as left_
+            from public.events k
+           where jsonb_typeof(k.extra -> 'device') = 'object'
+             and exists (select 1 from jsonb_each_text(k.extra -> 'device') d where d.value = old.id)) x
+   where e.key = x.key;
+  update public.profiles
+     set settings = jsonb_set(settings, '{priceWatch}', (settings -> 'priceWatch') - 'device')
+   where user_id = old.user_id and settings #>> '{priceWatch,device}' = old.id;
+  update public.profiles
+     set settings = jsonb_set(settings, '{listingSync}', (settings -> 'listingSync') - 'device')
+   where user_id = old.user_id and settings #>> '{listingSync,device}' = old.id;
+  return old;
+end $$;
+drop trigger if exists devices_clear_picks on public.devices;
+create trigger devices_clear_picks after delete on public.devices
+  for each row execute function public.clear_device_picks();
 
 -- "this PC scans event X until …": only one PC does a job at a time
 create table if not exists public.leases (
@@ -1273,7 +1408,7 @@ create or replace view public.team_prices as
 --   page         the page of the PDF it came from (1 = first)
 --   sector_text  the sector as printed ("TRIBUNA E206"); sector_id: the tracked event's
 --   serial       the ticket number printed on it: one per person, never twice
---   price        what it cost, bank fee included, in currency
+--   price        its face value, in currency: its lot's (purchases.price), one for all
 --   event_at     when the event is, as printed: its PDF is deleted 7 days after
 --   sale_id      the sale that took it: viagogo's, or a StubHub one (null: not sold on either)
 --   file_path    its PDF in the private "tickets" bucket: <user id>/<ticket id>.pdf
@@ -1438,14 +1573,25 @@ end $$;
 --   deposited  what reached the bank for a payout (deposits), in both
 --              currencies, so its rate is the bank's own
 --
---   spent_all   a lot's total in lek, bank fees included; its tickets share it
---               in proportion to their own prices (null: not known, worked
---               out at the rate of the day it was bought)
+--   price       a lot's face value, one ticket, in its currency (one for all
+--               its tickets; a lot from before the fees kept what a ticket cost,
+--               fees in, which now counts as its face value with no fees)
+--   fees        the order's fees (booking, service: all of them), the whole
+--               lot, in its currency: what was paid over the face values. The
+--               order's total paid = price x tickets + fees; the app and the
+--               extension work fees out from the total typed (never below 0)
+--   spent_all   a lot's total in lek, what the bank took, fees included; its
+--               tickets share it evenly (null: not known, worked out from the
+--               total paid at the rate of the day it was bought)
 --   spent_auto  true: filled at the rate of the day it was bought, and filled
 --               again when the lot changes; false: typed (as charged), never
 --               changed on its own
 alter table public.purchases add column if not exists spent_all  numeric;
 alter table public.purchases add column if not exists spent_auto boolean not null default true;
+alter table public.purchases add column if not exists fees numeric not null default 0;
+do $$ begin
+  alter table public.purchases add constraint purchases_fees_check check (fees >= 0);
+exception when duplicate_object then null; end $$;
 
 -- A payout that reached the bank, in both currencies: the amount that came
 -- (in the currency viagogo paid out in) and the lek the bank credited for it.
@@ -1997,7 +2143,9 @@ create or replace view public.shared_lots as
            where exists (
              select 1 from jsonb_array_elements_text(case when jsonb_typeof(o->'tickets') = 'array' then o->'tickets' else '[]'::jsonb end) x(id)
              join public.tickets t on t.id = x.id
-             where t.share_id is not null and public.share_has(t.share_id, auth.uid()))), '[]'::jsonb)) as assigned
+             where t.share_id is not null and public.share_has(t.share_id, auth.uid()))), '[]'::jsonb)) as assigned,
+         /* the order's fees: they are shared with the tickets, like the face value */
+         p.fees
   from public.purchases p
   where public.is_member() and p.user_id <> auth.uid()
     and exists (select 1 from public.shares s where s.purchase_id = p.id and public.share_has(s.id, auth.uid()));
@@ -2173,6 +2321,10 @@ alter table public.events add column if not exists links         jsonb not null 
 alter table public.events add column if not exists ticket_url    text not null default '';
 alter table public.events add column if not exists face_currency text not null default '';
 alter table public.events add column if not exists notes         text not null default '';
+-- image_url: the event's picture (2026-12-23), any picture's address on the
+-- web, shown as it is in the app's Events grid and on its page (never copied);
+-- '' = the type's own art. Anyone on the team sets it.
+alter table public.events add column if not exists image_url     text not null default '';
 -- The Stage (docs/plans/listing-score.md, 7) is worked out, never stored;
 -- only "Passed", set by hand for the whole team, is kept, as a pin over the
 -- stage the team saw then (listed or review): it holds while that stays.
@@ -2244,6 +2396,12 @@ begin
   end if;
   new.notes := btrim(coalesce(new.notes, ''));
   if char_length(new.notes) > 2000 then raise exception 'bad_event: the notes are too long (2000 at most)'; end if;
+  -- the picture: a web address (SK.events.imageCheck); one that does not load still saves
+  new.image_url := btrim(coalesce(new.image_url, ''));
+  if new.image_url <> '' and new.image_url !~* '^https?://[^\s/]+\.[^\s]*$' then
+    raise exception 'bad_event: the image link must be a web address';
+  end if;
+  if char_length(new.image_url) > 2000 then raise exception 'bad_event: the image link is too long (2000 at most)'; end if;
 
   -- links: a list of at most 20 { market, id, url }, tidied
   if jsonb_typeof(coalesce(new.links, '[]'::jsonb)) is distinct from 'array' then raise exception 'bad_link: links must be a list'; end if;
@@ -2690,15 +2848,19 @@ begin
   update public.vg_scans set event_key = p_into where event_key = p_from;
   update public.vg_scan_days set event_key = p_into where event_key = p_from;
   update public.alerts set event_key = p_into where event_key = p_from;
+  update public.price_comparisons set event_key = p_into where event_key = p_from;
+  update public.price_updates set event_key = p_into where event_key = p_from;
+  update public.last_sale_asks set event_key = p_into where event_key = p_from;
   -- everyone's Features: one row each on the site event, the ticks put
   -- together (a box ticked on either stays ticked) and the lower of each
-  -- number kept (a missing number counts as its default: 4 tickets, 10 %)
+  -- number kept (a missing number counts as its default: 4 tickets, 10 %;
+  -- a Price watch interval set on either side wins over none)
   update public.event_features ei
      set features = ei.features || coalesce((select jsonb_object_agg(x.k, true)
                                                from jsonb_each(eo.features) x(k, v) where x.v = 'true'::jsonb), '{}'::jsonb),
          numbers = ei.numbers || coalesce((select jsonb_object_agg(d.k, least(coalesce((ei.numbers ->> d.k)::int, d.dflt),
                                                                               coalesce((eo.numbers ->> d.k)::int, d.dflt)))
-                                             from (values ('vgSalesMin', 4), ('vgPricePct', 10)) d(k, dflt)
+                                             from (values ('vgSalesMin', 4), ('vgPricePct', 10), ('priceWatchMin', 999)) d(k, dflt)
                                             where ei.numbers ? d.k or eo.numbers ? d.k), '{}'::jsonb)
     from public.event_features eo
    where eo.event_key = p_from and ei.event_key = p_into and ei.user_id = eo.user_id;
@@ -2747,6 +2909,7 @@ begin
       links = coalesce(t.links, '[]'::jsonb) || coalesce(f.links, '[]'::jsonb),
       ticket_url = coalesce(nullif(t.ticket_url, ''), f.ticket_url),
       face_currency = coalesce(nullif(t.face_currency, ''), f.face_currency),
+      image_url = coalesce(nullif(t.image_url, ''), f.image_url),
       notes = v_notes, num = v_num
      where key = p_into;
   exception when others then
@@ -2760,6 +2923,7 @@ begin
       links = coalesce(t.links, '[]'::jsonb) || coalesce(f.links, '[]'::jsonb),
       ticket_url = coalesce(nullif(t.ticket_url, ''), f.ticket_url),
       face_currency = coalesce(nullif(t.face_currency, ''), f.face_currency),
+      image_url = coalesce(nullif(t.image_url, ''), f.image_url),
       notes = v_notes, num = v_num
      where key = p_into;
   end;
@@ -2767,29 +2931,31 @@ begin
     'moved', jsonb_build_object('lots', coalesce(array_length(v_lots, 1), 0), 'listings', v_listings, 'sales', v_sales));
 end $$;
 
--- ------------------------------------------- the venues table, filled once
--- 1. The app's six drawings, with their sections (the drawing's sections
---    and the sectors it has no place for), only into an empty table: a venue
---    deleted or renamed afterwards is never brought back. (CCH Hamburg joined
---    on 2026-12-05; a table filled before then gets it from Settings → Venues
---    in the app, Drawn map. Its map shows either way: the app knows the hall
---    by its sector codes. Wembley, drawn on 2026-12-11, is not seeded here:
---    the team made that venue, and "Wembley Stadium, London" below fills it.)
+-- ------------------------------------------- the venues and their maps
+-- 1. The venues the app has drawings of, and their drawings, are not here:
+--    each is supabase/maps/<id>.sql (docs/plans/venue-maps.md, 2026-12-23),
+--    pasted in the SQL editor after this file. Until 2026-12-23 this step
+--    seeded seven of them into an empty venues table, and the steps
+--    "Wembley Stadium", "Sphere" and "The O2" below filled three more; all
+--    of that now lives in those files, unchanged. A database set up before
+--    keeps what it has.
+--    venue_seeds: the venues a file has made once. A file makes its venue
+--    only when it is not listed here, and lists it, so a venue the team
+--    deleted on purpose is never brought back (as the old seed, which only
+--    ever filled an empty table). A database whose venues were seeded by
+--    this file before has its seven listed here at once: no file brings one
+--    of those back either. (To have one made again: delete its row here.)
+--    Nobody reads or writes it from the app or a PC: no policy.
+create table if not exists public.venue_seeds (
+  id    text primary key,
+  at    timestamptz not null default now()
+);
+alter table public.venue_seeds enable row level security;
 do $$ begin
-  if not exists (select 1 from public.venues) then
-    insert into public.venues (id, name, city, country, tz, kind, aliases, map_id, sections) values
-      ('air-albania', 'Air Albania Stadium', 'Tirana', 'AL', 'Europe/Tirane', 'stadium', array['Air Albania'], 'air-albania',
-       '[{"code":"E202","name":""},{"code":"E201","name":""},{"code":"N207","name":""},{"code":"N206","name":""},{"code":"E101","name":""},{"code":"N106","name":""},{"code":"E203","name":""},{"code":"E204","name":""},{"code":"E205","name":""},{"code":"E102","name":""},{"code":"E103","name":""},{"code":"E104","name":""},{"code":"N205","name":""},{"code":"N204","name":""},{"code":"N203","name":""},{"code":"N202","name":""},{"code":"N201","name":""},{"code":"N105","name":""},{"code":"N104","name":""},{"code":"N103","name":""},{"code":"N102","name":""},{"code":"N101","name":""},{"code":"W101","name":""},{"code":"W102","name":""},{"code":"W103","name":""},{"code":"E206","name":""},{"code":"E105","name":""},{"code":"W104","name":""},{"code":"E210","name":""},{"code":"E211","name":""},{"code":"S201","name":""},{"code":"S202","name":""},{"code":"E109","name":""},{"code":"S101","name":""},{"code":"E209","name":""},{"code":"E208","name":""},{"code":"E207","name":""},{"code":"E108","name":""},{"code":"E107","name":""},{"code":"E106","name":""},{"code":"W107","name":""},{"code":"W106","name":""},{"code":"W105","name":""},{"code":"S203","name":""},{"code":"S204","name":""},{"code":"S205","name":""},{"code":"V201","name":""},{"code":"V202","name":""},{"code":"S102","name":""},{"code":"S103","name":""},{"code":"S104","name":""},{"code":"V101","name":""},{"code":"V102","name":""},{"code":"V103","name":""},{"code":"V VIP","name":""},{"code":"SKYBOX","name":""},{"code":"MEDIA","name":""},{"code":"TETRAPLEGJIK N","name":""},{"code":"TETRAPLEGJIK S","name":""},{"code":"TETRAPLEGJIK V","name":""}]'::jsonb),
-      ('kongreseve', 'Pallati i Kongreseve', 'Tirana', 'AL', 'Europe/Tirane', 'theatre', array['Kongreseve'], 'kongreseve',
-       '[{"code":"D1","name":""},{"code":"D2","name":""},{"code":"D3","name":""},{"code":"A5","name":""},{"code":"A4","name":""},{"code":"A6","name":""},{"code":"A2","name":""},{"code":"A1","name":""},{"code":"A3","name":""},{"code":"B","name":""},{"code":"C","name":""}]'::jsonb),
-      ('istanbul-congress-center', 'Istanbul Congress Center', 'Istanbul', 'TR', 'Europe/Istanbul', 'theatre', array['Istanbul Congress Center'], 'istanbul-congress-center',
-       '[{"code":"VIP C","name":""},{"code":"VIP B","name":""},{"code":"VIP A","name":""},{"code":"C","name":""},{"code":"B","name":""},{"code":"A","name":""},{"code":"F","name":""},{"code":"E","name":""},{"code":"D","name":""}]'::jsonb),
-      ('mitsubishi-electric-halle', 'Mitsubishi Electric Halle', 'Düsseldorf', 'DE', 'Europe/Berlin', 'arena', array['Mitsubishi Electric Halle'], 'mitsubishi-electric-halle',
-       '[{"code":"A","name":""},{"code":"B","name":""},{"code":"C","name":""},{"code":"D","name":""},{"code":"E","name":""},{"code":"F","name":""},{"code":"G","name":""},{"code":"H","name":""},{"code":"J","name":""},{"code":"2","name":""},{"code":"3","name":""},{"code":"4","name":""},{"code":"5","name":""},{"code":"22","name":""},{"code":"23","name":""},{"code":"24","name":""},{"code":"25","name":""},{"code":"11","name":""},{"code":"12","name":""},{"code":"13","name":""},{"code":"14","name":""},{"code":"15","name":""},{"code":"16","name":""},{"code":"31","name":""},{"code":"32","name":""},{"code":"33","name":""},{"code":"34","name":""},{"code":"35","name":""},{"code":"36","name":""},{"code":"Sperrsitz links","name":""},{"code":"Sperrsitz rechts","name":""}]'::jsonb),
-      ('cch-hamburg', 'CCH - Congress Center Hamburg', 'Hamburg', 'DE', 'Europe/Berlin', 'theatre', array['CCH - Congress Center Hamburg', 'Congress Center Hamburg'], 'cch-hamburg',
-       '[{"code":"Parkett Links","name":""},{"code":"Parkett Mitte","name":""},{"code":"Parkett Rechts","name":""},{"code":"Hochparkett Mitte","name":""},{"code":"Hochparkett Links","name":""},{"code":"Hochparkett Rechts","name":""},{"code":"Rang Rechts","name":""},{"code":"Rang Mitte","name":""},{"code":"Rang Links","name":""},{"code":"Seitenrang Rechts","name":""},{"code":"Seitenrang Links","name":""}]'::jsonb),
-      ('senidah-arena', 'Senidah arena', 'Belgrade', 'RS', 'Europe/Belgrade', 'arena', array['Stark Arena', 'Štark Arena'], 'senidah-arena',
-       '[{"code":"E TRIBINE","name":""},{"code":"F TRIBINE","name":""},{"code":"F DOLE","name":""},{"code":"G TRIBINE","name":""},{"code":"H TRIBINE","name":""},{"code":"I TRIBINE","name":""},{"code":"J TRIBINE","name":""},{"code":"K TRIBINE","name":""},{"code":"L TRIBINE","name":""},{"code":"M TRIBINE","name":""},{"code":"N TRIBINE","name":""},{"code":"N DOLE","name":""},{"code":"O TRIBINE","name":""},{"code":"P TRIBINE","name":""},{"code":"A TRIBINE","name":""},{"code":"B TRIBINE","name":""},{"code":"C TRIBINE","name":""},{"code":"D TRIBINE","name":""},{"code":"PARTER","name":""},{"code":"FAN PIT DESNO","name":""},{"code":"FAN PIT LEVO","name":""},{"code":"Bar Table","name":""}]'::jsonb)
+  if exists (select 1 from public.venues) and not exists (select 1 from public.venue_seeds) then
+    insert into public.venue_seeds (id)
+    select unnest(array['air-albania', 'kongreseve', 'istanbul-congress-center', 'mitsubishi-electric-halle',
+                        'cch-hamburg', 'tonhalle-duesseldorf', 'senidah-arena'])
     on conflict do nothing;
   end if;
 end $$;
@@ -2805,21 +2971,6 @@ select 'v' || substr(md5(public.norm_key(t.txt)), 1, 12), left(t.txt, 120), arra
          order by public.norm_key(x.txt), x.txt) t
  where public.match_venue(t.txt) is null
 on conflict do nothing;
-
--- 2b. Air Albania's stands (docs/plans/listing-scans.md D6): each section the
---     stand of its letter (N, E, S, V, W) and the corners their own
---     ('Corners'), as SK.ebileta.standOf groups them. Only while none of its
---     sections has a stand yet: stands the team sets or changes later stay.
-update public.venues v set sections = (
-    select jsonb_agg(case
-        when x.s ? 'stand' then x.s
-        when upper(x.s ->> 'code') = any (array['N106', 'N206', 'N207', 'E101', 'E201', 'E202', 'E210', 'E109', 'E211', 'S201', 'S101', 'S202'])
-          then x.s || '{"stand": "Corners"}'::jsonb
-        when upper(x.s ->> 'code') ~ '^[NESVW][0-9]{3}$' then x.s || jsonb_build_object('stand', upper(left(x.s ->> 'code', 1)))
-        else x.s end order by x.n)
-      from jsonb_array_elements(v.sections) with ordinality x(s, n))
- where v.id = 'air-albania' and jsonb_typeof(v.sections) = 'array' and jsonb_array_length(v.sections) > 0
-   and not exists (select 1 from jsonb_array_elements(v.sections) e where e ? 'stand');
 
 -- 3. Ticket-site events get their venue, and their local day and time from
 --    the split of their title (extra.info), while that slot is free. A day or
@@ -3235,7 +3386,7 @@ create or replace view public.held_lots as
                select 1 from jsonb_array_elements_text(case when jsonb_typeof(o->'tickets') = 'array' then o->'tickets' else '[]'::jsonb end) x(id)
                where public.held_ticket(x.id))
                or (p.for_user = auth.uid() and jsonb_array_length(case when jsonb_typeof(o->'tickets') = 'array' then o->'tickets' else '[]'::jsonb end) = 0)), '[]'::jsonb)) as assigned,
-         p.for_user, p.for_name
+         p.for_user, p.for_name, p.fees
   from public.purchases p
   where public.is_member() and p.user_id <> auth.uid() and public.held_lot(p.id);
 
@@ -3401,7 +3552,7 @@ end $$;
 create or replace function public.accept_transfer(p_id text, p_account text, p_new_lot text) returns text
 language plpgsql security definer set search_path = public as $$
 declare v_me uuid := auth.uid(); t record; p record; v_n int; v_all text[]; v_pick text[]; v_whole boolean;
-  v_lot text; v_spent numeric; v_total int; v_serial text;
+  v_lot text; v_spent numeric; v_fees numeric; v_total int; v_serial text;
 begin
   if not public.is_member() then raise exception 'not_member: only the team'; end if;
   select * into t from public.transfers where id = p_id for update;
@@ -3423,7 +3574,12 @@ begin
   limit 1;
   if v_serial is not null then raise exception 'transfer_serial: you have a ticket numbered % already', v_serial; end if;
   delete from public.listing_tickets where ticket_id = any(v_pick);
+  -- expected payout (docs/plans/lot-review.md): the giver's own, so the new
+  -- owner starts without one; the part the giver keeps keeps its share, and
+  -- the time it was typed (it was not typed again)
+  perform set_config('sk.keep_expect_at', 'on', true);
   if v_whole then
+    update public.purchases set expect_payout = null where id = p.id;
     update public.purchases set user_id = v_me, account_id = p_account, request_id = null, for_user = null, for_name = '', notes = '',
       assigned = jsonb_build_object('listings', '{}'::jsonb, 'sales', '{}'::jsonb, 'other', '[]'::jsonb,
         'seats', case when jsonb_typeof(p.assigned->'seats') = 'string' then p.assigned->'seats' else '""'::jsonb end, 'notes', '{}'::jsonb)
@@ -3432,12 +3588,16 @@ begin
   else
     v_total := greatest(p.qty, cardinality(v_all));
     v_spent := case when p.spent_all is null then null else round(p.spent_all * v_n / v_total, 2) end;
+    -- the order's fees go with the tickets, as the Spent does (the face value is the same)
+    v_fees := round(coalesce(p.fees, 0) * v_n / v_total, 2);
     insert into public.purchases (id, user_id, account_id, event_key, request_id, sector_id, qty, price, currency, bought_on, order_ref, notes,
-      assigned, vg_event_id, event_title, section, spent_all, spent_auto, frozen, bought_from)
+      assigned, vg_event_id, event_title, section, spent_all, spent_auto, frozen, bought_from, fees)
     values (p_new_lot, v_me, p_account, p.event_key, null, p.sector_id, v_n, p.price, p.currency, p.bought_on, p.order_ref, '',
       '{"listings": {}, "sales": {}, "other": [], "seats": "", "notes": {}}'::jsonb, p.vg_event_id, p.event_title, p.section,
-      v_spent, p.spent_auto, false, p.bought_from);
-    update public.purchases set qty = greatest(1, qty - v_n), spent_all = case when spent_all is null then null else spent_all - v_spent end
+      v_spent, p.spent_auto, false, p.bought_from, v_fees);
+    update public.purchases set qty = greatest(1, qty - v_n), spent_all = case when spent_all is null then null else spent_all - v_spent end,
+      fees = greatest(coalesce(fees, 0) - v_fees, 0),
+      expect_payout = case when expect_payout is null then null else round(expect_payout * greatest(v_total - v_n, 0) / v_total, 2) end
     where id = p.id;
     v_lot := p_new_lot;
   end if;
@@ -3459,7 +3619,8 @@ create or replace view public.transfer_offers as
               else coalesce(t.qty, p.qty) end as tickets,
          coalesce((select string_agg(concat_ws(' ', nullif('row ' || k.row_label, 'row '), nullif('seat ' || k.seat, 'seat ')), ', ' order by k.page, k.id)
                    from public.tickets k
-                   where k.purchase_id = p.id and (cardinality(t.ticket_ids) = 0 or k.id = any(t.ticket_ids))), '') as seats
+                   where k.purchase_id = p.id and (cardinality(t.ticket_ids) = 0 or k.id = any(t.ticket_ids))), '') as seats,
+         p.fees, p.qty as lot_qty
   from public.transfers t join public.purchases p on p.id = t.purchase_id
   where public.is_member() and (t.user_id = auth.uid() or t.to_user = auth.uid());
 
@@ -3500,8 +3661,11 @@ end $$;
 -- only their own. A missing key = unticked, a missing number = its default.
 -- Rows go with their event (cascade) and move with it on Merge.
 --   features  { seats, sectorsOpen, scanFailing, inSummary, vgStale, lastSale,
---               vgSales, vgPrice }: true / false (SK.features.FEATURES)
---   numbers   { vgSalesMin: 1-999 tickets (default 4), vgPricePct: 1-100 % (default 10) }
+--               vgSales, vgPrice, priceWatch }: true / false (SK.features.FEATURES)
+--   numbers   { vgSalesMin: 1-999 tickets (default 4), vgPricePct: 1-100 % (default 10),
+--               priceWatchMin: 10-30 minutes (default: the person's Price watch setting) }
+-- priceWatch (docs/plans/price-watch.md T1) is the one box whose work is not
+-- the team's: only its owner's price watch PC scans for it.
 -- The run that creates the table ticks "Sectors on sale" for every member on
 -- every upcoming ticket-site event (that alert went to the whole team before);
 -- a later run finds the table there and ticks nothing, so an untick stays.
@@ -3528,17 +3692,17 @@ begin
 end $$;
 create index if not exists event_features_event on public.event_features (event_key);
 
--- keeps the eight boxes (each true / false: anything else is dropped) and the
--- two numbers (a whole number in range, else refused: bad_number); a null
+-- keeps the nine boxes (each true / false: anything else is dropped) and the
+-- three numbers (a whole number in range, else refused: bad_number); a null
 -- number goes back to its default. The key list is SK.features.FEATURES's
 -- (tests/db/schema.test.mjs checks they match).
 create or replace function public.check_event_features() returns trigger
 language plpgsql as $$
-declare k text; v jsonb; f jsonb := '{}'::jsonb; n jsonb := '{}'::jsonb; hi int; x numeric;
+declare k text; v jsonb; f jsonb := '{}'::jsonb; n jsonb := '{}'::jsonb; lo int; hi int; x numeric;
 begin
   if jsonb_typeof(new.features) = 'object' then
     for k, v in select * from jsonb_each(new.features) loop
-      if k = any(array['seats', 'sectorsOpen', 'scanFailing', 'inSummary', 'vgStale', 'lastSale', 'vgSales', 'vgPrice'])
+      if k = any(array['seats', 'sectorsOpen', 'scanFailing', 'inSummary', 'vgStale', 'lastSale', 'vgSales', 'vgPrice', 'priceWatch'])
          and jsonb_typeof(v) = 'boolean' then
         f := f || jsonb_build_object(k, v);
       end if;
@@ -3546,11 +3710,12 @@ begin
   end if;
   if jsonb_typeof(new.numbers) = 'object' then
     for k, v in select * from jsonb_each(new.numbers) loop
-      continue when k not in ('vgSalesMin', 'vgPricePct') or jsonb_typeof(v) = 'null';
-      hi := case k when 'vgSalesMin' then 999 else 100 end;
+      continue when k not in ('vgSalesMin', 'vgPricePct', 'priceWatchMin') or jsonb_typeof(v) = 'null';
+      lo := case k when 'priceWatchMin' then 10 else 1 end;
+      hi := case k when 'vgSalesMin' then 999 when 'priceWatchMin' then 30 else 100 end;
       x := case when jsonb_typeof(v) = 'number' then (v #>> '{}')::numeric end;
-      if x is null or x <> trunc(x) or x < 1 or x > hi then
-        raise exception 'bad_number: % must be a whole number from 1 to %', k, hi;
+      if x is null or x <> trunc(x) or x < lo or x > hi then
+        raise exception 'bad_number: % must be a whole number from % to %', k, lo, hi;
       end if;
       n := n || jsonb_build_object(k, x::int);
     end loop;
@@ -3587,6 +3752,519 @@ language sql stable as $$
      and s.vg_event_id = any(coalesce((p_ids)[1:500], '{}'::text[]))
    order by s.vg_event_id, s.scanned_at desc $$;
 
+-- ------------------------------------------------------------ price watch
+-- docs/plans/price-watch.md (2026-12-17, 7.18.0). A person's price watch PC
+-- compares each of their own active viagogo listings with the listings ahead
+-- of it in the same section (price_comparisons, T5), and a press on Update
+-- price (desktop, phone or app) asks that PC to change the price on viagogo
+-- (price_updates, T7). Both are their owner's alone, and change only through
+-- the functions below (no rule lets anyone write them straight).
+--   price_comparisons: one row per watched listing per comparison. A new row
+--     supersedes the listing's previous one (its Update button expires, PW26);
+--     rows older than 10 x the event's interval go (PW19), and none is kept
+--     past 5 hours (10 x 30 minutes, the longest interval).
+--     ahead / new_ahead: [{ id, shown, qty, mate }] (mate: a teammate's name,
+--     never an id); best: the cheapest of them.
+--   price_updates: one job per press, kept 30 days (the log). from / to are
+--     copied from the comparison: nobody can ask for a price of their own.
+--     status: queued -> running -> done | failed (reason: a word the PCs and
+--     the app turn into a sentence, SK.pricewatch.REASONS).
+create table if not exists public.price_comparisons (
+  id            bigint generated always as identity primary key,
+  user_id       uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  listing_id    text not null,
+  event_key     text references public.events (key) on delete cascade,
+  vg_event_id   text not null default '',
+  section       text not null default '',
+  device_id     text,
+  at            timestamptz not null default now(),
+  currency      text not null default 'USD',
+  tickets       int,
+  own_real      numeric,
+  own_shown     numeric,
+  r             numeric,
+  r_from        text,                                   -- 'scan' | 'last'
+  rank          int,
+  ahead_n       int not null default 0,
+  best          jsonb,
+  ahead         jsonb not null default '[]'::jsonb,
+  new_ahead     jsonb not null default '[]'::jsonb,
+  first         boolean not null default false,
+  suggest       numeric,
+  suggest_shown numeric,
+  profit_lek    numeric,
+  alerted       boolean not null default false,
+  superseded_at timestamptz
+);
+create index if not exists price_comparisons_listing on public.price_comparisons (user_id, listing_id, id desc);
+create index if not exists price_comparisons_event on public.price_comparisons (event_key);
+
+create table if not exists public.price_updates (
+  id            bigint generated always as identity primary key,
+  user_id       uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  comparison_id bigint references public.price_comparisons (id) on delete set null,
+  listing_id    text not null,
+  event_key     text,
+  device_id     text,
+  from_price    numeric not null,
+  to_price      numeric not null,
+  currency      text not null default 'USD',
+  via           text not null check (via in ('desktop', 'phone', 'app')),
+  status        text not null default 'queued' check (status in ('queued', 'running', 'done', 'failed')),
+  reason        text,
+  read_back     numeric,
+  created_at    timestamptz not null default now(),
+  started_at    timestamptz,
+  finished_at   timestamptz,
+  updated_at    timestamptz not null default now()
+);
+create index if not exists price_updates_user on public.price_updates (user_id, id desc);
+-- one open job per listing at a time
+create unique index if not exists price_updates_open on public.price_updates (listing_id) where status in ('queued', 'running');
+
+-- a number from a json value, or null (a string, a bool or nothing is not one)
+create or replace function public.json_num(p jsonb) returns numeric
+language sql immutable as $$
+  select case when jsonb_typeof(p) = 'number' then (p #>> '{}')::numeric end $$;
+
+-- the caller's Price watch settings (profiles.settings.priceWatch, T2):
+-- the PC (one of their own, else null) and the max drop (a share, 0.01-0.25,
+-- default 0.10: viagogo itself warns from 30 %)
+create or replace function public.price_watch_pc(p_user uuid) returns text
+language sql stable security definer set search_path = public as $$
+  select d.id from public.profiles p join public.devices d
+      on d.id = p.settings #>> '{priceWatch,device}' and d.user_id = p.user_id
+   where p.user_id = p_user $$;
+create or replace function public.price_watch_max_drop(p_user uuid) returns numeric
+language sql stable security definer set search_path = public as $$
+  select least(greatest(coalesce((select public.json_num(settings #> '{priceWatch,maxDrop}')
+                                    from public.profiles where user_id = p_user), 0.10), 0.01), 0.25) $$;
+
+-- the price watch PC saves one round's comparisons (T5) -> { listing id: row id }.
+-- Each listing must be the caller's own; each new row supersedes that
+-- listing's previous one; rows older than p_keep_min minutes (10 x the
+-- event's interval: 100-300) of these listings go, and anything past 5 hours.
+create or replace function public.save_price_comparisons(p_rows jsonb, p_keep_min int default 150)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare v_me uuid := auth.uid(); x jsonb; l public.listings; v_id bigint; v_out jsonb := '{}'::jsonb;
+  v_keep int := least(greatest(coalesce(p_keep_min, 150), 100), 300); v_event text;
+begin
+  if not public.is_member() then raise exception 'not_member: only the team'; end if;
+  if jsonb_typeof(p_rows) is distinct from 'array' then raise exception 'pw_rows: a list of comparisons'; end if;
+  if jsonb_array_length(p_rows) > 100 then raise exception 'pw_rows: at most 100 at a time'; end if;
+  for x in select * from jsonb_array_elements(p_rows) loop
+    select * into l from public.listings where listing_id = x ->> 'listing_id' and user_id = v_me and market = 'viagogo';
+    if not found then raise exception 'pw_not_yours: listing % is not one of your viagogo listings', x ->> 'listing_id'; end if;
+    select key into v_event from public.events where key = coalesce(nullif(x ->> 'event_key', ''), l.event_key);
+    insert into public.price_comparisons (user_id, listing_id, event_key, vg_event_id, section, device_id, currency,
+      tickets, own_real, own_shown, r, r_from, rank, ahead_n, best, ahead, new_ahead, first, suggest, suggest_shown,
+      profit_lek, alerted)
+    values (v_me, l.listing_id, v_event, coalesce(nullif(x ->> 'vg_event_id', ''), l.vg_event_id),
+      coalesce(x ->> 'section', l.section, ''), nullif(x ->> 'device_id', ''), coalesce(nullif(x ->> 'currency', ''), l.currency),
+      public.json_num(x -> 'tickets')::int, public.json_num(x -> 'own_real'), public.json_num(x -> 'own_shown'),
+      public.json_num(x -> 'r'), case when x ->> 'r_from' in ('scan', 'last') then x ->> 'r_from' end,
+      public.json_num(x -> 'rank')::int, coalesce(public.json_num(x -> 'ahead_n')::int, 0),
+      case when jsonb_typeof(x -> 'best') = 'object' then x -> 'best' end,
+      case when jsonb_typeof(x -> 'ahead') = 'array' then x -> 'ahead' else '[]'::jsonb end,
+      case when jsonb_typeof(x -> 'new_ahead') = 'array' then x -> 'new_ahead' else '[]'::jsonb end,
+      coalesce((x ->> 'first')::boolean, false),
+      case when public.json_num(x -> 'suggest') > 0 then public.json_num(x -> 'suggest') end,
+      public.json_num(x -> 'suggest_shown'), public.json_num(x -> 'profit_lek'),
+      coalesce((x ->> 'alerted')::boolean, false))
+    returning id into v_id;
+    update public.price_comparisons set superseded_at = now()
+     where user_id = v_me and listing_id = l.listing_id and superseded_at is null and id < v_id;
+    v_out := v_out || jsonb_build_object(l.listing_id, v_id);
+  end loop;
+  delete from public.price_comparisons
+   where user_id = v_me
+     and (at < now() - interval '5 hours'
+          or (at < now() - make_interval(mins => v_keep)
+              and listing_id in (select e ->> 'listing_id' from jsonb_array_elements(p_rows) e)));
+  return v_out;
+end $$;
+
+-- a press on Update price (T7, T9) -> the job's id. The only way a job starts:
+-- it refuses a comparison that is not the caller's (or is gone), one a newer
+-- comparison has replaced, one with no lower price to set, a drop over the
+-- caller's max drop, no price watch PC, a listing with a job already open,
+-- and a PC that has made 6 price changes in the last hour. A job left running
+-- for 5 minutes (its PC went away) is failed first, so it does not block.
+create or replace function public.request_price_update(p_comparison bigint, p_via text)
+returns bigint language plpgsql security definer set search_path = public as $$
+declare v_me uuid := auth.uid(); c public.price_comparisons; v_pc text; v_max numeric; v_id bigint;
+begin
+  if not public.is_member() then raise exception 'not_member: only the team'; end if;
+  if coalesce(p_via, '') not in ('desktop', 'phone', 'app') then raise exception 'pw_via: desktop, phone or app'; end if;
+  select * into c from public.price_comparisons where id = p_comparison and user_id = v_me;
+  if not found then raise exception 'pw_not_yours: comparison % is not yours, or is gone', p_comparison; end if;
+  if c.superseded_at is not null then raise exception 'pw_stale: listing % has a newer comparison', c.listing_id; end if;
+  if c.suggest is null or c.own_real is null or c.suggest >= c.own_real then
+    raise exception 'pw_no_suggestion: listing % has no lower price to set', c.listing_id;
+  end if;
+  v_max := public.price_watch_max_drop(v_me);
+  if (c.own_real - c.suggest) / c.own_real > v_max + 0.0000001 then
+    raise exception 'pw_max_drop: % to % is over your % %% max drop', c.own_real, c.suggest, round(v_max * 100);
+  end if;
+  v_pc := public.price_watch_pc(v_me);
+  if v_pc is null then raise exception 'pw_no_pc: no price watch PC set'; end if;
+  update public.price_updates set status = 'failed', reason = 'timeout', finished_at = now()
+   where user_id = v_me and status = 'running' and started_at < now() - interval '5 minutes';
+  if exists (select 1 from public.price_updates where listing_id = c.listing_id and status in ('queued', 'running')) then
+    raise exception 'pw_busy: listing % has an update under way', c.listing_id;
+  end if;
+  if (select count(*) from public.price_updates where device_id = v_pc and started_at > now() - interval '1 hour') >= 6 then
+    raise exception 'pw_limit: 6 price changes in the last hour on that PC';
+  end if;
+  insert into public.price_updates (user_id, comparison_id, listing_id, event_key, device_id, from_price, to_price, currency, via)
+  values (v_me, c.id, c.listing_id, c.event_key, v_pc, c.own_real, c.suggest, c.currency, p_via)
+  returning id into v_id;
+  delete from public.price_updates where user_id = v_me and created_at < now() - interval '30 days';
+  return v_id;
+end $$;
+
+-- the PC moves its own job on (T9-T11) -> true when it moved: queued ->
+-- running | failed, running -> done | failed; a finished job stays finished.
+-- done needs the price read back from viagogo, equal to the new one (PW25).
+create or replace function public.set_price_update(p_id bigint, p_status text, p_reason text default null, p_read_back numeric default null)
+returns boolean language plpgsql security definer set search_path = public as $$
+declare j public.price_updates;
+begin
+  if not public.is_member() then raise exception 'not_member: only the team'; end if;
+  select * into j from public.price_updates where id = p_id and user_id = auth.uid() for update;
+  if not found then raise exception 'pw_not_yours: job % is not yours', p_id; end if;
+  if p_status = 'done' and p_read_back is distinct from j.to_price then
+    raise exception 'pw_read_back: % read back, % asked', p_read_back, j.to_price;
+  end if;
+  if p_reason is not null and p_reason !~ '^[a-z_]{1,30}$' then raise exception 'pw_reason: a short word'; end if;
+  if not ((j.status = 'queued' and p_status in ('running', 'failed'))
+          or (j.status = 'running' and p_status in ('done', 'failed'))) then
+    return false;
+  end if;
+  update public.price_updates
+     set status = p_status,
+         reason = case when p_status = 'failed' then coalesce(p_reason, 'other') end,
+         read_back = coalesce(p_read_back, read_back),
+         started_at = case when p_status = 'running' then now() else started_at end,
+         finished_at = case when p_status in ('done', 'failed') then now() end
+   where id = p_id;
+  return true;
+end $$;
+
+-- ------------------------------------------- Get last sale now, from the app
+-- (2026-12-22) The phone cannot ask viagogo: only a PC's browser may, with its
+-- own viagogo cookies (bg/lastsalescan.js). So the app's Get last sale now
+-- queues an ask here, and a PC asks viagogo for it, as the drawer's button
+-- does: the PC doing the team's last-sales scan, else any PC that takes part
+-- (LastSaleScan.asks). The sale itself is saved to vg_last_sales as always.
+-- The whole team reads the asks; they change only through ask_last_sale,
+-- claim_last_sale_ask and finish_last_sale_ask. Kept a day.
+--   status: queued -> running -> done | failed
+--   result: the PC's answer, a word SK.lastSales.answerText turns into a
+--     sentence (sale, same, none, currency, blocked, signed-out, no-sell,
+--     error), or timeout: no PC took it within 3 minutes, or finished it in 5.
+create table if not exists public.last_sale_asks (
+  id            bigint generated always as identity primary key,
+  user_id       uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  vg_event_id   text not null check (vg_event_id ~ '^\d{5,}$'),
+  event_key     text,
+  title         text not null default '',
+  event_when    text not null default '',
+  device_id     text,
+  status        text not null default 'queued' check (status in ('queued', 'running', 'done', 'failed')),
+  result        text,
+  why           text,
+  sale          jsonb,
+  blocked_until timestamptz,
+  created_at    timestamptz not null default now(),
+  started_at    timestamptz,
+  finished_at   timestamptz,
+  updated_at    timestamptz not null default now()
+);
+create index if not exists last_sale_asks_event on public.last_sale_asks (vg_event_id, id desc);
+-- one open ask per viagogo event at a time
+create unique index if not exists last_sale_asks_open on public.last_sale_asks (vg_event_id) where status in ('queued', 'running');
+
+-- asks no PC took in 3 minutes, or did not finish in 5 (its PC went away), fail
+create or replace function public.expire_last_sale_asks()
+returns void language sql security definer set search_path = public as $$
+  update public.last_sale_asks set status = 'failed', result = 'timeout', finished_at = now()
+   where (status = 'queued' and created_at < now() - interval '3 minutes')
+      or (status = 'running' and started_at < now() - interval '5 minutes') $$;
+
+-- a press on Get last sale now -> the ask's id. An event already being asked
+-- about answers with that ask (one request to viagogo, whoever pressed); the
+-- team asks at most 30 times an hour. The title and day come from the event.
+create or replace function public.ask_last_sale(p_vg_event_id text, p_event_key text default null)
+returns bigint language plpgsql security definer set search_path = public as $$
+declare v_me uuid := auth.uid(); v_id text := regexp_replace(coalesce(p_vg_event_id, ''), '\D', '', 'g');
+  v_title text := ''; v_when text := ''; v_key text; v_ask bigint;
+begin
+  if not public.is_member() then raise exception 'not_member: only the team'; end if;
+  if length(v_id) < 5 then raise exception 'ls_event: that is not a viagogo event number'; end if;
+  perform public.expire_last_sale_asks();
+  select id into v_ask from public.last_sale_asks where vg_event_id = v_id and status in ('queued', 'running');
+  if found then return v_ask; end if;
+  if (select count(*) from public.last_sale_asks where created_at > now() - interval '1 hour') >= 30 then
+    raise exception 'ls_limit: 30 asks in the last hour for the team';
+  end if;
+  if p_event_key is not null then
+    select key, title, date into v_key, v_title, v_when from public.events where key = p_event_key;
+  end if;
+  begin
+    insert into public.last_sale_asks (user_id, vg_event_id, event_key, title, event_when)
+    values (v_me, v_id, v_key, coalesce(v_title, ''), coalesce(v_when, ''))
+    returning id into v_ask;
+  exception when unique_violation then
+    /* two presses at once: the other one's ask */
+    select id into v_ask from public.last_sale_asks where vg_event_id = v_id and status in ('queued', 'running');
+  end;
+  delete from public.last_sale_asks where created_at < now() - interval '1 day';
+  return v_ask;
+end $$;
+
+-- a PC takes an ask (queued -> running) -> true when it is this PC's to run.
+-- Only one of your own PCs, and never an ask older than 3 minutes.
+create or replace function public.claim_last_sale_ask(p_id bigint, p_device text)
+returns boolean language plpgsql security definer set search_path = public as $$
+begin
+  if not public.is_member() then raise exception 'not_member: only the team'; end if;
+  if not exists (select 1 from public.devices where id = p_device and user_id = auth.uid()) then
+    raise exception 'ls_device: % is not one of your PCs', p_device;
+  end if;
+  perform public.expire_last_sale_asks();
+  update public.last_sale_asks set status = 'running', device_id = p_device, started_at = now()
+   where id = p_id and status = 'queued';
+  return found;
+end $$;
+
+-- the PC that runs an ask gives viagogo's answer (running -> done | failed):
+-- a sale, the same sale or none is done; anything else failed
+create or replace function public.finish_last_sale_ask(p_id bigint, p_result text, p_why text default null,
+  p_sale jsonb default null, p_blocked_until timestamptz default null)
+returns boolean language plpgsql security definer set search_path = public as $$
+begin
+  if not public.is_member() then raise exception 'not_member: only the team'; end if;
+  if coalesce(p_result, '') !~ '^[a-z-]{1,20}$' then raise exception 'ls_result: a short word'; end if;
+  update public.last_sale_asks
+     set status = case when p_result in ('sale', 'same', 'none', 'currency') then 'done' else 'failed' end,
+         result = p_result, why = left(p_why, 300),
+         sale = case when jsonb_typeof(p_sale) = 'object' then p_sale end,
+         blocked_until = p_blocked_until, finished_at = now()
+   where id = p_id and status = 'running'
+     and device_id in (select id from public.devices where user_id = auth.uid());
+  return found;
+end $$;
+
+-- --------------------------------------------- Sync listings, from the app
+-- (2026-12-22, core/listingsync.js) A listing added or changed on the phone
+-- reaches Seat Tracker only when a PC reads My listings on viagogo. The app's
+-- Sync listings asks one PC of yours to read them now: your Listings sync PC
+-- (profiles.settings.listingSync.device), else your Price watch PC. Each job
+-- is its owner's alone, and changes only through request_listing_sync and
+-- set_listing_sync (no rule lets anyone write them straight). Kept 7 days.
+--   status: queued -> running -> done | failed (reason: a word
+--     SK.listingSync.REASONS turns into a sentence)
+--   result: { read, added, changed, unseen, complete }, once done
+create table if not exists public.listing_syncs (
+  id          bigint generated always as identity primary key,
+  user_id     uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  device_id   text not null,
+  via         text not null default 'app' check (via in ('app', 'desktop', 'phone')),
+  status      text not null default 'queued' check (status in ('queued', 'running', 'done', 'failed')),
+  reason      text,
+  result      jsonb,
+  created_at  timestamptz not null default now(),
+  started_at  timestamptz,
+  finished_at timestamptz,
+  updated_at  timestamptz not null default now()
+);
+create index if not exists listing_syncs_user on public.listing_syncs (user_id, id desc);
+-- one open job per person at a time
+create unique index if not exists listing_syncs_open on public.listing_syncs (user_id) where status in ('queued', 'running');
+
+-- a person's Listings sync PC: their own listingSync.device, else their Price
+-- watch PC; whichever comes first that is one of their own PCs, else null
+create or replace function public.listing_sync_pc(p_user uuid) returns text
+language sql stable security definer set search_path = public as $$
+  select coalesce(
+    (select d.id from public.devices d where d.id = p.settings #>> '{listingSync,device}' and d.user_id = p.user_id),
+    (select d.id from public.devices d where d.id = p.settings #>> '{priceWatch,device}' and d.user_id = p.user_id))
+    from public.profiles p
+   where p.user_id = p_user $$;
+
+-- a person's jobs no PC took in 3 minutes, or did not finish in 5 (its PC
+-- went away), fail
+create or replace function public.expire_listing_syncs(p_user uuid)
+returns void language sql security definer set search_path = public as $$
+  update public.listing_syncs set status = 'failed', reason = 'timeout', finished_at = now()
+   where user_id = p_user
+     and ((status = 'queued' and created_at < now() - interval '3 minutes')
+       or (status = 'running' and started_at < now() - interval '5 minutes')) $$;
+
+-- a press on Sync listings -> the job's id. It refuses: no PC (lsync_no_pc),
+-- a job already queued or running (lsync_busy), a run its PC ended less than
+-- 2 minutes ago (lsync_cooldown; a job that timed out is no run), and a PC
+-- not seen for 2 minutes (lsync_pc_offline: the press fails at once, it
+-- never waits for the PC).
+create or replace function public.request_listing_sync(p_via text default 'app')
+returns bigint language plpgsql security definer set search_path = public as $$
+declare v_me uuid := auth.uid(); v_pc text; v_seen timestamptz; v_end timestamptz; v_id bigint;
+begin
+  if not public.is_member() then raise exception 'not_member: only the team'; end if;
+  if coalesce(p_via, '') not in ('app', 'desktop', 'phone') then raise exception 'lsync_via: app, desktop or phone'; end if;
+  v_pc := public.listing_sync_pc(v_me);
+  if v_pc is null then raise exception 'lsync_no_pc: no Listings sync PC set'; end if;
+  perform public.expire_listing_syncs(v_me);
+  if exists (select 1 from public.listing_syncs where user_id = v_me and status in ('queued', 'running')) then
+    raise exception 'lsync_busy: a listing sync is under way';
+  end if;
+  select max(finished_at) into v_end from public.listing_syncs
+   where user_id = v_me and started_at is not null and status in ('done', 'failed') and reason is distinct from 'timeout';
+  if v_end > now() - interval '2 minutes' then
+    raise exception 'lsync_cooldown: % s to wait', ceil(extract(epoch from (v_end + interval '2 minutes' - now())));
+  end if;
+  select last_seen into v_seen from public.devices where id = v_pc;
+  if v_seen is null or v_seen < now() - interval '2 minutes' then
+    raise exception 'lsync_pc_offline: that PC was last seen %', coalesce(v_seen::text, 'never');
+  end if;
+  begin
+    insert into public.listing_syncs (user_id, device_id, via) values (v_me, v_pc, p_via) returning id into v_id;
+  exception when unique_violation then
+    /* two presses at once: the other one is under way */
+    raise exception 'lsync_busy: a listing sync is under way';
+  end;
+  delete from public.listing_syncs where user_id = v_me and created_at < now() - interval '7 days';
+  return v_id;
+end $$;
+
+-- a job moves on -> true when it moved: queued -> running (only on the job's
+-- own PC, p_device, and not once it waited 3 minutes) | failed; running ->
+-- done (with its result) | failed. A finished job stays finished. Its owner
+-- alone moves it: their PC runs it, any PC of theirs or the app times it out.
+create or replace function public.set_listing_sync(p_id bigint, p_status text, p_reason text default null,
+  p_result jsonb default null, p_device text default null)
+returns boolean language plpgsql security definer set search_path = public as $$
+declare j public.listing_syncs;
+begin
+  if not public.is_member() then raise exception 'not_member: only the team'; end if;
+  select * into j from public.listing_syncs where id = p_id and user_id = auth.uid() for update;
+  if not found then raise exception 'lsync_not_yours: job % is not yours', p_id; end if;
+  if p_reason is not null and p_reason !~ '^[a-z_]{1,30}$' then raise exception 'lsync_reason: a short word'; end if;
+  if p_status = 'done' and jsonb_typeof(p_result) is distinct from 'object' then
+    raise exception 'lsync_result: done needs what was read';
+  end if;
+  if not ((j.status = 'queued' and p_status in ('running', 'failed'))
+          or (j.status = 'running' and p_status in ('done', 'failed'))) then
+    return false;
+  end if;
+  if p_status = 'running' and (p_device is distinct from j.device_id or j.created_at < now() - interval '3 minutes') then
+    return false;
+  end if;
+  update public.listing_syncs
+     set status = p_status,
+         reason = case when p_status = 'failed' then coalesce(p_reason, 'other') end,
+         result = case when p_status = 'done' then p_result end,
+         started_at = case when p_status = 'running' then now() else started_at end,
+         finished_at = case when p_status in ('done', 'failed') then now() end
+   where id = p_id;
+  return true;
+end $$;
+
+-- --------------------------------------------------------- minimum profit
+-- docs/plans/min-profit.md (2026-12-18). The least profit per ticket, in lek,
+-- a person accepts on one of their requests or listings (M1, M4). Their own
+-- alone (M5): requests are read and written by the whole team, so the number,
+-- which gives away what the tickets cost, cannot be a column there. No row =
+-- x1.3 of the cost (C1, worked out in core/profit.js, not stored). The lock
+-- once the whole listing is sold or the event is over (M6) is the PCs' and
+-- the app's to keep: only its owner ever reads the row.
+--   kind 'request' -> ref is requests.id; 'listing' -> listings.listing_id.
+-- A row may only name its owner's own request or listing (check_min_profit),
+-- and goes with it when that request or listing is deleted.
+create table if not exists public.min_profits (
+  user_id    uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  kind       text not null check (kind in ('request', 'listing')),
+  ref        text not null,
+  lek        numeric not null check (lek >= 0),
+  updated_at timestamptz not null default now(),
+  primary key (user_id, kind, ref)
+);
+
+create or replace function public.check_min_profit() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if new.kind = 'request' and not exists (select 1 from public.requests where id = new.ref and user_id = new.user_id) then
+    raise exception 'min_not_yours: request % is not yours', new.ref;
+  end if;
+  if new.kind = 'listing' and not exists (select 1 from public.listings where listing_id = new.ref and user_id = new.user_id) then
+    raise exception 'min_not_yours: listing % is not yours', new.ref;
+  end if;
+  new.lek := round(new.lek, 2);
+  return new;
+end $$;
+
+drop trigger if exists min_profits_check on public.min_profits;
+create trigger min_profits_check before insert or update on public.min_profits
+  for each row execute function public.check_min_profit();
+
+-- a request or listing deleted (by hand, by a teammate, or with its event)
+-- takes its minimum with it; security definer, as the owner's row is theirs
+-- alone and a teammate may delete a request
+create or replace function public.drop_min_profit() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if tg_table_name = 'requests' then
+    delete from public.min_profits where kind = 'request' and ref = old.id and user_id = old.user_id;
+  else
+    delete from public.min_profits where kind = 'listing' and ref = old.listing_id and user_id = old.user_id;
+  end if;
+  return old;
+end $$;
+
+drop trigger if exists requests_drop_min on public.requests;
+create trigger requests_drop_min after delete on public.requests
+  for each row execute function public.drop_min_profit();
+drop trigger if exists listings_drop_min on public.listings;
+create trigger listings_drop_min after delete on public.listings
+  for each row execute function public.drop_min_profit();
+
+-- ---------------------------------------------------------- expected payout
+-- docs/plans/lot-review.md (2026-12-18). What the lot's owner expects the
+-- whole lot to pay out, typed after Spent, in the lot's currency (purchases
+-- .currency; the app turns it into lek at the rate of the day it was bought).
+-- The lot review (core/reviews.js) judges the lot against it. Owner-only like
+-- the rest of the lot (own_rows); the views that show a lot to a teammate
+-- never carry it.
+--   expect_payout  null: not typed; kept to the cent
+--   expect_at      when it was last typed or changed (this trigger). The app
+--                  locks the field at the lot's first sale (LR4, T1); a value
+--                  set after that is judged "set after selling" by its time.
+alter table public.purchases add column if not exists expect_payout numeric;
+alter table public.purchases add column if not exists expect_at timestamptz;
+do $$ begin
+  alter table public.purchases add constraint purchases_expect_payout_min check (expect_payout is null or expect_payout >= 0);
+exception when duplicate_object then null; end $$;
+
+create or replace function public.stamp_expect_payout() returns trigger
+language plpgsql set search_path = public as $$
+begin
+  if new.expect_payout is not null then new.expect_payout := round(new.expect_payout, 2); end if;
+  if new.expect_payout is null then
+    new.expect_at := null;
+  elsif tg_op = 'INSERT' then
+    new.expect_at := now();
+  elsif new.expect_payout is distinct from old.expect_payout
+        and coalesce(current_setting('sk.keep_expect_at', true), '') <> 'on' then
+    new.expect_at := now();
+  end if;
+  return new;
+end $$;
+
+drop trigger if exists purchases_expect on public.purchases;
+create trigger purchases_expect before insert or update of expect_payout on public.purchases
+  for each row execute function public.stamp_expect_payout();
+
 -- ---------------------------------------------------------- section names
 -- docs/plans/stubhub.md, phase 1 (2026-12-05). The names the marketplaces give
 -- a venue's sections (viagogo now, StubHub from phase 2) and what each one is
@@ -3600,7 +4278,6 @@ language sql stable as $$
 -- with that name are read again in the same step, everyone's (rematch_by).
 --   name_key    the name folded (name_key, SK.names.keyOf)
 --   label       the name as the platform first wrote it
---   platform_id the platform's own id of the section (viagogo's map sprite)
 --   codes       the sectors it covers, as the event's sectors or the venue's
 --               sections write them (folded when compared); {} = not mapped
 --   how         auto (today's rules matched it, or it is not mapped yet) |
@@ -3624,7 +4301,6 @@ begin
     market      text not null default 'viagogo',
     name_key    text not null,
     label       text not null default '',
-    platform_id text not null default '',
     codes       text[] not null default '{}',
     how         text not null default 'auto',
     first_seen  timestamptz not null default now(),
@@ -3661,6 +4337,8 @@ begin
     on conflict do nothing;
   end if;
 end $$;
+-- the platform's own id of each name (platform_id, 2026-12-05) was never read: gone (2026-12-22)
+alter table public.section_names drop column if exists platform_id;
 create index if not exists section_names_event on public.section_names (event_key) where event_key is not null;
 
 -- Every name is checked and tidied here (bad_name: …): the key is always the
@@ -3680,8 +4358,6 @@ begin
   if new.market not in ('viagogo', 'stubhub') then raise exception 'bad_name: unknown marketplace %', new.market; end if;
   new.how := coalesce(nullif(btrim(new.how), ''), 'auto');
   if new.how not in ('auto', 'picked', 'off') then raise exception 'bad_name: unknown kind %', new.how; end if;
-  new.platform_id := btrim(coalesce(new.platform_id, ''));
-  if char_length(new.platform_id) > 40 then raise exception 'bad_name: the platform id is too long (40 at most)'; end if;
   foreach v_c in array coalesce(new.codes, '{}'::text[]) loop
     v_c := btrim(coalesce(v_c, ''));
     if v_c = '' or public.norm_key(v_c) = '' or public.norm_key(v_c) = any(v_keys) then continue; end if;
@@ -3793,19 +4469,20 @@ end $$;
 -- mapped) or Not a section (how 'off'); made if it is not in the list yet
 -- (an event's override: p_event with p_venue null). Read again in the same
 -- step. -> { row, rematched }
+-- (it took the platform's id too, p_platform, until 2026-12-22)
+drop function if exists public.map_section_name(text, text, text, text, text[], text, text);
 create or replace function public.map_section_name(p_venue text, p_event text, p_market text, p_label text,
-  p_codes text[], p_how text default 'picked', p_platform text default '') returns jsonb
+  p_codes text[], p_how text default 'picked') returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare v_row public.section_names;
 begin
   if not public.is_member() then raise exception 'not_member: not on the team'; end if;
-  insert into public.section_names as s (venue_id, event_key, market, name_key, label, platform_id, codes, how)
+  insert into public.section_names as s (venue_id, event_key, market, name_key, label, codes, how)
   values (nullif(p_venue, ''), nullif(p_event, ''), coalesce(nullif(p_market, ''), 'viagogo'), public.name_key(p_label),
-          left(btrim(coalesce(p_label, '')), 120), coalesce(p_platform, ''), coalesce(p_codes, '{}'::text[]),
+          left(btrim(coalesce(p_label, '')), 120), coalesce(p_codes, '{}'::text[]),
           coalesce(nullif(p_how, ''), 'picked'))
   on conflict (coalesce(venue_id, ''), coalesce(event_key, ''), market, name_key) do update
-     set codes = excluded.codes, how = excluded.how,
-         platform_id = case when s.platform_id = '' then excluded.platform_id else s.platform_id end
+     set codes = excluded.codes, how = excluded.how
   returning * into v_row;
   return jsonb_build_object('row', to_jsonb(v_row),
     'rematched', public.rematch_by(public.name_events(v_row.venue_id, v_row.event_key), v_row.market, v_row.name_key));
@@ -3825,10 +4502,10 @@ begin
 end $$;
 
 -- The names a stored scan saw (D2, D3), from the PC that stored it (or the
--- one-time build): p_names [{ label, platform_id, codes }], codes only where
+-- one-time build): p_names [{ label, codes }], codes only where
 -- today's rules are certain (SK.names.addSeen). A new name is added (how
--- auto); one already there gets its last_seen (once a day), its platform id
--- if it had none, and its codes if it was still not mapped by itself (what
+-- auto); one already there gets its last_seen (once a day) and its codes if
+-- it was still not mapped by itself (what
 -- those cover is read again then). A name a person mapped is never changed,
 -- and nothing is removed. 500 names a call. -> { added, seen, filled }
 create or replace function public.add_section_names(p_venue text, p_event text, p_market text, p_names jsonb) returns jsonb
@@ -3845,15 +4522,12 @@ begin
     select s.how, s.codes into v_old from public.section_names s
      where coalesce(s.venue_id, '') = coalesce(nullif(p_venue, ''), '') and coalesce(s.event_key, '') = coalesce(nullif(p_event, ''), '')
        and s.market = v_market and s.name_key = public.name_key(v_label);
-    insert into public.section_names as s (venue_id, event_key, market, name_key, label, platform_id, codes, how)
-    values (nullif(p_venue, ''), nullif(p_event, ''), v_market, public.name_key(v_label), v_label,
-            left(coalesce(v ->> 'platform_id', ''), 40), v_codes, 'auto')
+    insert into public.section_names as s (venue_id, event_key, market, name_key, label, codes, how)
+    values (nullif(p_venue, ''), nullif(p_event, ''), v_market, public.name_key(v_label), v_label, v_codes, 'auto')
     on conflict (coalesce(venue_id, ''), coalesce(event_key, ''), market, name_key) do update
        set last_seen = greatest(s.last_seen, now()),
-           platform_id = case when s.platform_id = '' then excluded.platform_id else s.platform_id end,
            codes = case when s.how = 'auto' and cardinality(s.codes) = 0 then excluded.codes else s.codes end
      where s.last_seen < now() - interval '1 day'
-        or (s.platform_id = '' and excluded.platform_id <> '')
         or (s.how = 'auto' and cardinality(s.codes) = 0 and cardinality(excluded.codes) > 0)
     returning s.id, s.venue_id, s.event_key, s.name_key, s.codes into v_row;
     continue when not found;
@@ -4034,171 +4708,10 @@ begin
     'pairs', v_pairs, 'counts', v_counts);
 end $$;
 
--- ------------------------------------------------ Wembley Stadium, London
--- (2026-12-11) The venue the team added by hand for England vs Norway (Nations
--- League, 30 March 2027, StubHub event 107683069), filled from StubHub's own
--- venue configuration 1815837 of it: 154 sections, each with its StubHub ID,
--- in six zones. A block's code is its number (101-144, 201-252, 501-552:
--- Ticketmaster and viagogo write "Block 101"), its stand StubHub's zone
--- (docs/plans/listing-scans.md D31). Only what is still empty is filled, so
--- running this again changes nothing, and nothing the team set is changed:
---   the venue    found by its name (or another spelling) Wembley Stadium,
---                never made or brought back here; the app's drawing ('wembley',
---                src/lib/venues.js), London, GB and stadium where not set, and
---                Europe/London while the time zone is still the default
---                Europe/Tirane (owner 2026-12-11)
---   sections     the 148 blocks with their stands, while none of the venue's
---                sections has a stand yet; a code already there (also
---                "Block 101") keeps its place and takes its block's stand
---   names        the venue's StubHub names (section_names): a block's name is
---                that block ("Longside Lower 101" -> 101), a zone's own name its
---                stand's blocks ("Club Level" -> 201-252); "Away Fan Section"
---                is left to the team (StubHub does not say which blocks it is).
---                A name a PC added unmapped is filled; a mapped one stays
---   layout       StubHub's layout with its 154 IDs (platform_layouts, sorted
---                and signed as put_layout does it), the venue set when it has
---                none, and event 107683069 drawn with it. A PC on the page
---                writes it again as the page has it then.
-do $$
-declare
-  v_id text;
-  v_lid constant text := '1815837';
-  v_label constant text := 'Football - Lower, Upper, 6x Checkboxes, AWAY fan';
-  -- [[id, name, zone]] as StubHub gives them
-  v_raw constant jsonb := '[["3338124","Away Fan Section","Away Fan Section"],
-     ["3338228","Club Level","Club Level"], ["3338352","Club Level 201","Club Level"], ["3338262","Club Level 202","Club Level"],
-     ["3338225","Club Level 203","Club Level"], ["3338263","Club Level 204","Club Level"], ["3338359","Club Level 205","Club Level"],
-     ["3338261","Club Level 206","Club Level"], ["3338277","Club Level 207","Club Level"], ["3338308","Club Level 208","Club Level"],
-     ["3338230","Club Level 209","Club Level"], ["3338250","Club Level 210","Club Level"], ["3338283","Club Level 211","Club Level"],
-     ["3338235","Club Level 212","Club Level"], ["3338223","Club Level 213","Club Level"], ["3338330","Club Level 214","Club Level"],
-     ["3338307","Club Level 215","Club Level"], ["3338284","Club Level 216","Club Level"], ["3338271","Club Level 217","Club Level"],
-     ["3338335","Club Level 218","Club Level"], ["3338265","Club Level 219","Club Level"], ["3338375","Club Level 220","Club Level"],
-     ["3338243","Club Level 221","Club Level"], ["3338259","Club Level 222","Club Level"], ["3338303","Club Level 223","Club Level"],
-     ["3338247","Club Level 224","Club Level"], ["3338270","Club Level 225","Club Level"], ["3338312","Club Level 226","Club Level"],
-     ["3338342","Club Level 227","Club Level"], ["3338364","Club Level 228","Club Level"], ["3338305","Club Level 229","Club Level"],
-     ["3338257","Club Level 230","Club Level"], ["3338326","Club Level 231","Club Level"], ["3338320","Club Level 232","Club Level"],
-     ["3338356","Club Level 233","Club Level"], ["3338336","Club Level 234","Club Level"], ["3338234","Club Level 235","Club Level"],
-     ["3338370","Club Level 236","Club Level"], ["3338338","Club Level 237","Club Level"], ["3338278","Club Level 238","Club Level"],
-     ["3338321","Club Level 239","Club Level"], ["3338306","Club Level 240","Club Level"], ["3338244","Club Level 241","Club Level"],
-     ["3338275","Club Level 242","Club Level"], ["3338272","Club Level 243","Club Level"], ["3338301","Club Level 244","Club Level"],
-     ["3338324","Club Level 245","Club Level"], ["3338296","Club Level 246","Club Level"], ["3338349","Club Level 247","Club Level"],
-     ["3338372","Club Level 248","Club Level"], ["3338353","Club Level 249","Club Level"], ["3338256","Club Level 250","Club Level"],
-     ["3338295","Club Level 251","Club Level"], ["3338316","Club Level 252","Club Level"],
-     ["3338346","Longside Lower","Longside Lower"], ["3338279","Longside Lower 101","Longside Lower"], ["3338340","Longside Lower 102","Longside Lower"],
-     ["3338236","Longside Lower 103","Longside Lower"], ["3338238","Longside Lower 104","Longside Lower"], ["3338268","Longside Lower 105","Longside Lower"],
-     ["3338311","Longside Lower 118","Longside Lower"], ["3338309","Longside Lower 119","Longside Lower"], ["3338287","Longside Lower 120","Longside Lower"],
-     ["3338323","Longside Lower 121","Longside Lower"], ["3338302","Longside Lower 122","Longside Lower"], ["3338344","Longside Lower 123","Longside Lower"],
-     ["3338274","Longside Lower 124","Longside Lower"], ["3338310","Longside Lower 125","Longside Lower"], ["3338374","Longside Lower 126","Longside Lower"],
-     ["3338249","Longside Lower 127","Longside Lower"], ["3338371","Longside Lower 140","Longside Lower"], ["3338373","Longside Lower 141","Longside Lower"],
-     ["3338325","Longside Lower 142","Longside Lower"], ["3338313","Longside Lower 143","Longside Lower"], ["3338351","Longside Lower 144","Longside Lower"],
-     ["3338314","Longside Upper","Longside Upper"], ["3338260","Longside Upper 501","Longside Upper"], ["3338355","Longside Upper 502","Longside Upper"],
-     ["3338315","Longside Upper 503","Longside Upper"], ["3338360","Longside Upper 504","Longside Upper"], ["3338366","Longside Upper 505","Longside Upper"],
-     ["3338362","Longside Upper 522","Longside Upper"], ["3338285","Longside Upper 523","Longside Upper"], ["3338245","Longside Upper 524","Longside Upper"],
-     ["3338293","Longside Upper 525","Longside Upper"], ["3338300","Longside Upper 526","Longside Upper"], ["3338343","Longside Upper 527","Longside Upper"],
-     ["3338345","Longside Upper 528","Longside Upper"], ["3338246","Longside Upper 529","Longside Upper"], ["3338266","Longside Upper 530","Longside Upper"],
-     ["3338242","Longside Upper 531","Longside Upper"], ["3338350","Longside Upper 548","Longside Upper"], ["3338333","Longside Upper 549","Longside Upper"],
-     ["3338348","Longside Upper 550","Longside Upper"], ["3338231","Longside Upper 551","Longside Upper"], ["3338237","Longside Upper 552","Longside Upper"],
-     ["3338239","Shortside Lower","Shortside Lower"], ["3338332","Shortside Lower 106","Shortside Lower"],
-     ["3338322","Shortside Lower 107","Shortside Lower"], ["3338328","Shortside Lower 108","Shortside Lower"],
-     ["3338240","Shortside Lower 109","Shortside Lower"], ["3338248","Shortside Lower 110","Shortside Lower"],
-     ["3338290","Shortside Lower 111","Shortside Lower"], ["3338341","Shortside Lower 112","Shortside Lower"],
-     ["3338233","Shortside Lower 113","Shortside Lower"], ["3338232","Shortside Lower 114","Shortside Lower"],
-     ["3338226","Shortside Lower 115","Shortside Lower"], ["3338329","Shortside Lower 116","Shortside Lower"],
-     ["3338251","Shortside Lower 117","Shortside Lower"], ["3338339","Shortside Lower 128","Shortside Lower"],
-     ["3338291","Shortside Lower 129","Shortside Lower"], ["3338331","Shortside Lower 130","Shortside Lower"],
-     ["3338281","Shortside Lower 131","Shortside Lower"], ["3338292","Shortside Lower 132","Shortside Lower"],
-     ["3338255","Shortside Lower 133","Shortside Lower"], ["3338298","Shortside Lower 134","Shortside Lower"],
-     ["3338282","Shortside Lower 135","Shortside Lower"], ["3338267","Shortside Lower 136","Shortside Lower"],
-     ["3338365","Shortside Lower 137","Shortside Lower"], ["3338317","Shortside Lower 138","Shortside Lower"],
-     ["3338286","Shortside Lower 139","Shortside Lower"],
-     ["3338327","Shortside Upper","Shortside Upper"], ["3338361","Shortside Upper 506","Shortside Upper"],
-     ["3338241","Shortside Upper 507","Shortside Upper"], ["3338227","Shortside Upper 508","Shortside Upper"],
-     ["3338258","Shortside Upper 509","Shortside Upper"], ["3338264","Shortside Upper 510","Shortside Upper"],
-     ["3338304","Shortside Upper 511","Shortside Upper"], ["3338297","Shortside Upper 512","Shortside Upper"],
-     ["3338347","Shortside Upper 513","Shortside Upper"], ["3338354","Shortside Upper 514","Shortside Upper"],
-     ["3338334","Shortside Upper 515","Shortside Upper"], ["3338363","Shortside Upper 516","Shortside Upper"],
-     ["3338289","Shortside Upper 517","Shortside Upper"], ["3338224","Shortside Upper 518","Shortside Upper"],
-     ["3338319","Shortside Upper 519","Shortside Upper"], ["3338358","Shortside Upper 520","Shortside Upper"],
-     ["3338254","Shortside Upper 521","Shortside Upper"], ["3338318","Shortside Upper 532","Shortside Upper"],
-     ["3338299","Shortside Upper 533","Shortside Upper"], ["3338229","Shortside Upper 534","Shortside Upper"],
-     ["3338269","Shortside Upper 535","Shortside Upper"], ["3338357","Shortside Upper 536","Shortside Upper"],
-     ["3338294","Shortside Upper 537","Shortside Upper"], ["3338368","Shortside Upper 538","Shortside Upper"],
-     ["3338273","Shortside Upper 539","Shortside Upper"], ["3338253","Shortside Upper 540","Shortside Upper"],
-     ["3338280","Shortside Upper 541","Shortside Upper"], ["3338276","Shortside Upper 542","Shortside Upper"],
-     ["3338367","Shortside Upper 543","Shortside Upper"], ["3338288","Shortside Upper 544","Shortside Upper"],
-     ["3338252","Shortside Upper 545","Shortside Upper"], ["3338337","Shortside Upper 546","Shortside Upper"],
-     ["3338369","Shortside Upper 547","Shortside Upper"]]'::jsonb;
-  v_blocks jsonb; v_secs jsonb; v_codes text[]; v_hit bigint; r record;
-begin
-  select v.id into v_id from public.venues v
-   where public.norm_key(v.name) = 'WEMBLEYSTADIUM'
-      or 'WEMBLEYSTADIUM' = any (select public.norm_key(a) from unnest(v.aliases) a)
-   order by (lower(v.city) = 'london') desc, v.created_at, v.id
-   limit 1;
-  if v_id is null then return; end if;
-
-  update public.venues v set map_id = n.map_id, city = n.city, country = n.country, kind = n.kind, tz = n.tz
-    from (select case when o.map_id = '' then 'wembley' else o.map_id end map_id,
-                 case when o.city = '' and not exists (select 1 from public.venues t where t.id <> o.id
-                        and lower(btrim(t.name)) = lower(btrim(o.name)) and lower(btrim(t.city)) = 'london')
-                      then 'London' else o.city end city,
-                 case when o.country = '' then 'GB' else o.country end country,
-                 case when o.kind = 'other' then 'stadium' else o.kind end kind,
-                 case when o.tz = 'Europe/Tirane' then 'Europe/London' else o.tz end tz
-            from public.venues o where o.id = v_id) n
-   where v.id = v_id and (v.map_id, v.city, v.country, v.kind, v.tz) is distinct from (n.map_id, n.city, n.country, n.kind, n.tz);
-
-  -- the blocks in their order, each with its stand
-  select jsonb_agg(jsonb_build_object('code', b.code, 'name', '', 'stand', b.zone) order by b.code::int) into v_blocks
-    from (select substring(e ->> 1 from '(\d{3})$') code, btrim(e ->> 2) zone
-            from jsonb_array_elements(v_raw) e where e ->> 1 ~ ' \d{3}$') b;
-  update public.venues v set sections = (
-      select jsonb_agg(x.s order by x.n) from (
-        select case when b.s is null then o.s else o.s || jsonb_build_object('stand', b.s ->> 'stand') end s, o.n
-          from jsonb_array_elements(v.sections) with ordinality o(s, n)
-          left join jsonb_array_elements(v_blocks) b(s)
-            on public.norm_key(public.section_short(o.s ->> 'code')) = public.norm_key(b.s ->> 'code')
-        union all
-        select b.s, 100000 + (b.s ->> 'code')::int from jsonb_array_elements(v_blocks) b(s)
-         where not exists (select 1 from jsonb_array_elements(v.sections) o(s)
-                            where public.norm_key(public.section_short(o.s ->> 'code')) = public.norm_key(b.s ->> 'code'))) x)
-   where v.id = v_id and jsonb_typeof(v.sections) = 'array'
-     and not exists (select 1 from jsonb_array_elements(v.sections) e where btrim(coalesce(e ->> 'stand', '')) <> '');
-
-  -- the StubHub names: each one mapped by the venue's codes as they are now
-  for r in select btrim(e ->> 0) sid, btrim(e ->> 1) label, btrim(e ->> 2) zone from jsonb_array_elements(v_raw) e loop
-    if r.label ~ ' \d{3}$' then
-      v_codes := array(select s ->> 'code' from public.venues v, jsonb_array_elements(v.sections) s
-                        where v.id = v_id and public.norm_key(public.section_short(s ->> 'code')) = substring(r.label from '(\d{3})$')
-                        order by (s ->> 'code') = substring(r.label from '(\d{3})$') desc limit 1);
-    elsif r.label = r.zone and r.label <> 'Away Fan Section' then
-      v_codes := array(select s ->> 'code' from public.venues v, jsonb_array_elements(v.sections) with ordinality x(s, n)
-                        where v.id = v_id and btrim(coalesce(s ->> 'stand', '')) = r.zone order by n);
-    else
-      continue;
-    end if;
-    continue when cardinality(v_codes) = 0;
-    v_hit := null;
-    insert into public.section_names as s (venue_id, market, name_key, label, platform_id, codes, how)
-    values (v_id, 'stubhub', public.name_key(r.label), r.label, r.sid, v_codes, 'auto')
-    on conflict (coalesce(venue_id, ''), coalesce(event_key, ''), market, name_key) do update
-       set codes = excluded.codes,
-           platform_id = case when s.platform_id = '' then excluded.platform_id else s.platform_id end
-     where s.how = 'auto' and cardinality(s.codes) = 0
-    returning s.id into v_hit;
-    -- a name mapped now: what it covers is read again
-    if v_hit is not null then perform public.rematch_by(public.name_events(v_id, null), 'stubhub', public.name_key(r.label)); end if;
-  end loop;
-
-  select jsonb_agg(jsonb_build_array(x.id, x.name, x.zone, public.section_short(x.name)) order by length(x.id), x.id) into v_secs
-    from (select btrim(e ->> 0) id, btrim(coalesce(e ->> 1, '')) as name, btrim(coalesce(e ->> 2, '')) zone
-            from jsonb_array_elements(v_raw) e) x;
-  insert into public.platform_layouts as p (market, layout_id, venue_id, label, sections, sig)
-  values ('stubhub', v_lid, v_id, v_label, v_secs, md5(v_label || '|' || v_secs::text))
-  on conflict (market, layout_id) do update set venue_id = excluded.venue_id where p.venue_id is null;
-  insert into public.platform_event_layouts (market, event_id, layout_id) values ('stubhub', '107683069', v_lid)
-  on conflict do nothing;
-end $$;
+-- ---------------------------------------------- venues filled from sites
+-- Wembley Stadium, the Sphere and The O2 (2026-12-11 to 2026-12-17) were
+-- filled here from StubHub's and viagogo's maps of them; since 2026-12-23
+-- each is in supabase/maps/<id>.sql with its drawing (docs/plans/venue-maps.md).
 
 -- ------------------------------------------------------- the 24-hour clock
 -- The team reads every time on the 24-hour clock (2026-12-11), so a time a
@@ -4337,7 +4850,7 @@ create trigger event_features_check before insert or update on public.event_feat
 do $$
 declare t text;
 begin
-  foreach t in array array['team_settings', 'profiles', 'events', 'requests', 'request_state', 'event_health', 'catalog', 'leases', 'listings', 'sales', 'fx_rates', 'buy_accounts', 'purchases', 'sector_prices', 'vg_last_sales', 'tickets', 'listing_tickets', 'deposits', 'deposit_sales', 'reservations', 'shares', 'venues', 'handovers', 'transfers', 'event_features', 'section_names'] loop
+  foreach t in array array['team_settings', 'profiles', 'events', 'requests', 'request_state', 'event_health', 'catalog', 'leases', 'listings', 'sales', 'fx_rates', 'buy_accounts', 'purchases', 'sector_prices', 'vg_last_sales', 'tickets', 'listing_tickets', 'deposits', 'deposit_sales', 'reservations', 'shares', 'venues', 'handovers', 'transfers', 'event_features', 'section_names', 'price_updates', 'min_profits', 'last_sale_asks', 'listing_syncs'] loop
     execute format('drop trigger if exists touch on public.%I', t);
     execute format('create trigger touch before update on public.%I for each row execute function public.touch_updated_at()', t);
   end loop;
@@ -4506,6 +5019,7 @@ returns jsonb language sql stable as $$
     'profiles', (select concat(max(updated_at), '|', count(*)) from public.profiles),
     'events',   (select concat(max(updated_at), '|', count(*)) from public.events),
     'venues',   (select concat(max(updated_at), '|', count(*)) from public.venues),
+    'maps',     (select concat(max(updated_at), '|', count(*)) from public.venue_maps),
     'requests', (select concat(max(updated_at), '|', count(*)) from public.requests),
     'state',    (select concat(max(updated_at), '|', count(*)) from public.request_state),
     'scans',    (select concat(max(scanned_at), '|', count(*)) from public.scans),
@@ -4551,7 +5065,19 @@ returns jsonb language sql stable as $$
     -- features per event (2026-12-05): everyone's ticks, read by the team
     'eventFeatures', (select concat(max(updated_at), '|', count(*)) from public.event_features),
     -- section names (2026-12-05, docs/plans/stubhub.md phase 1): the team's
-    'sectionNames', (select concat(max(updated_at), '|', count(*)) from public.section_names),
+    'sectionNames', (select concat(max(updated_at), '|', count(*)) from public.section_names)
+  )
+  -- two objects: one jsonb_build_object takes at most 100 arguments (50 keys)
+  || jsonb_build_object(
+    -- price watch (2026-12-17): your comparisons and your price updates
+    'priceComparisons', (select concat(max(id), '|', count(*)) from public.price_comparisons where user_id = auth.uid()),
+    'priceUpdates', (select concat(max(updated_at), '|', count(*)) from public.price_updates where user_id = auth.uid()),
+    -- minimum profit (2026-12-18): yours
+    'minProfits', (select concat(max(updated_at), '|', count(*)) from public.min_profits where user_id = auth.uid()),
+    -- Get last sale now from the app (2026-12-22): the team's asks of the last day
+    'lastSaleAsks', (select concat(max(updated_at), '|', count(*)) from public.last_sale_asks),
+    -- Sync listings from the app (2026-12-22): your own jobs
+    'listingSyncs', (select concat(max(updated_at), '|', count(*)) from public.listing_syncs where user_id = auth.uid()),
     -- what's new and notes (docs/plans/whats-new-and-notes.md): sync_status runs as
     -- the caller, so a member's count never includes another member's personal notes
     'changelog', (select concat(max(added_at), '|', count(*)) from public.changelog),
@@ -4585,7 +5111,44 @@ returns void language sql as $$
   delete from public.vg_last_sales where last_seen < now() - interval '180 days';
   -- stored viagogo scans (vg_scans) are rolled up into vg_scan_days by the
   -- PCs (compact_vg_day); days are kept until further notice
+  -- (a past event's requests go by themselves: drop_past_requests, below)
 $$;
+
+-- Requests of a past event (2026-12-22). A request is for an event, so 3 days
+-- after the event's day has ended at its venue (the venue's time zone, none:
+-- Europe/Tirane, as SK.events.isOver) it is deleted, open or done, and with
+-- it its state (request_state) and its minimum profit (requests_drop_min).
+-- Its lots stay, unlinked (purchases.request_id: on delete set null); a
+-- listing keeps its own minimum. An event with no day yet keeps its requests,
+-- and so does a postponed one (its day may still be the old one). The PCs and
+-- the app see them go at their next sync (sync_status counts them). pg_cron
+-- runs it every hour (below); members cannot call it. -> how many went
+create or replace function public.drop_past_requests() returns int
+language sql security definer set search_path = public as $$
+  with gone as (
+    delete from public.requests r
+     using public.events e left join public.venues v on v.id = e.venue_id
+     where e.key = r.event_key and e.starts_on is not null and e.status <> 'postponed'
+       and now() >= ((e.starts_on + 1)::timestamp at time zone coalesce(v.tz, 'Europe/Tirane')) + interval '3 days'
+    returning 1)
+  select count(*)::int from gone
+$$;
+
+-- The database runs it by itself, at minute 7 of every hour, with pg_cron
+-- (Supabase has it: running this file turns it on). Running the file again
+-- keeps one job: cron.schedule replaces the one of the same name. A database
+-- without pg_cron (the tests' PGlite) skips this with a warning.
+do $$
+begin
+  if exists (select 1 from pg_available_extensions where name = 'pg_cron') then
+    create extension if not exists pg_cron;
+    perform cron.schedule('seat-tracker-past-requests', '7 * * * *', 'select public.drop_past_requests()');
+  else
+    raise warning 'pg_cron is not available here: a past event''s requests are not deleted by themselves';
+  end if;
+exception when others then
+  raise warning 'pg_cron could not be set up (%): a past event''s requests are not deleted by themselves', sqlerrm;
+end $$;
 
 -- ------------------------------------------------------- row level security
 do $$
@@ -4619,6 +5182,15 @@ alter table public.members enable row level security;
 drop policy if exists members_read on public.members;
 create policy members_read on public.members for select to authenticated using (public.is_member());
 
+-- venue maps: every member reads them, only an admin writes (VM3). The SQL
+-- editor, where supabase/maps/<id>.sql is pasted, is past these rules anyway.
+alter table public.venue_maps enable row level security;
+drop policy if exists venue_maps_read on public.venue_maps;
+drop policy if exists venue_maps_write on public.venue_maps;
+create policy venue_maps_read on public.venue_maps for select to authenticated using ((select public.is_member()));
+create policy venue_maps_write on public.venue_maps for all to authenticated
+  using ((select public.is_admin())) with check ((select public.is_admin()));
+
 -- a listing, with its payout, is only ever read or written by its owner
 alter table public.listings enable row level security;
 drop policy if exists own_listings on public.listings;
@@ -4634,12 +5206,12 @@ create policy own_sales on public.sales for all to authenticated
   with check (public.is_member() and user_id = auth.uid());
 
 -- buying accounts (names, birthdays), purchases, their tickets and the listings
--- those are on, deposits with the sales they paid, and reservations: their
--- owner's alone
+-- those are on, deposits with the sales they paid, reservations and the
+-- minimum profits (docs/plans/min-profit.md): their owner's alone
 do $$
 declare t text;
 begin
-  foreach t in array array['buy_accounts', 'purchases', 'tickets', 'listing_tickets', 'deposits', 'deposit_sales', 'reservations'] loop
+  foreach t in array array['buy_accounts', 'purchases', 'tickets', 'listing_tickets', 'deposits', 'deposit_sales', 'reservations', 'min_profits'] loop
     execute format('alter table public.%I enable row level security', t);
     execute format('drop policy if exists own_rows on public.%I', t);
     execute format('create policy own_rows on public.%I for all to authenticated using (public.is_member() and user_id = auth.uid()) with check (public.is_member() and user_id = auth.uid())', t);
@@ -4681,6 +5253,33 @@ create policy members_read on public.event_features for select to authenticated 
 create policy own_rows on public.event_features for all to authenticated
   using (public.is_member() and user_id = auth.uid())
   with check (public.is_member() and user_id = auth.uid());
+
+-- price watch: comparisons and price updates are read by their owner alone,
+-- and written only through save_price_comparisons, request_price_update and
+-- set_price_update (no rule for it, and the grants below take the right away)
+do $$
+declare t text;
+begin
+  foreach t in array array['price_comparisons', 'price_updates'] loop
+    execute format('alter table public.%I enable row level security', t);
+    execute format('drop policy if exists own_read on public.%I', t);
+    execute format('create policy own_read on public.%I for select to authenticated using (public.is_member() and user_id = auth.uid())', t);
+  end loop;
+end $$;
+
+-- Get last sale now from the app: the team reads the asks (a teammate's PC
+-- runs yours); only ask_last_sale, claim_last_sale_ask and
+-- finish_last_sale_ask change them (the grants below take the right away)
+alter table public.last_sale_asks enable row level security;
+drop policy if exists team_read on public.last_sale_asks;
+create policy team_read on public.last_sale_asks for select to authenticated using ((select public.is_member()));
+
+-- Sync listings from the app: each job read by its owner alone; only
+-- request_listing_sync and set_listing_sync change them (the grants below
+-- take the right away)
+alter table public.listing_syncs enable row level security;
+drop policy if exists own_read on public.listing_syncs;
+create policy own_read on public.listing_syncs for select to authenticated using (public.is_member() and user_id = auth.uid());
 
 -- viagogo stored scans (each person's own before 2026-12-01) and their daily
 -- records: the whole team reads them; nobody writes them straight (no policy
@@ -4731,6 +5330,12 @@ revoke insert, update, delete on public.held_lots, public.held_tickets, public.h
 -- and transfer offers only through theirs
 revoke insert, update, delete on public.transfers, public.transfer_offers from authenticated;
 revoke insert, update, delete on public.changelog from authenticated;
+-- price watch: through its functions only
+revoke insert, update, delete on public.price_comparisons, public.price_updates from authenticated;
+-- Get last sale now from the app: through its functions only
+revoke insert, update, delete on public.last_sale_asks from authenticated;
+-- Sync listings from the app: through its functions only
+revoke insert, update, delete on public.listing_syncs from authenticated;
 grant usage, select on all sequences in schema public to authenticated;
 grant execute on function public.version_key(text), public.required_update(), public.client_version(),
   public.client_outdated(), public.check_client() to authenticated;
@@ -4774,7 +5379,7 @@ grant execute on function public.changelog_add(text, jsonb) to authenticated;
 -- that reading is theirs alone
 grant execute on function public.name_key(text), public.check_section_name(), public.named_sector(text, text, text),
   public.name_events(text, text), public.rematch_names(bigint),
-  public.map_section_name(text, text, text, text, text[], text, text), public.drop_section_name(bigint),
+  public.map_section_name(text, text, text, text, text[], text), public.drop_section_name(bigint),
   public.add_section_names(text, text, text, jsonb) to authenticated;
 revoke execute on function public.rematch_by(text[], text, text) from authenticated, anon, public;
 -- short sector names (docs/plans/sector-short-names.md): the rule, for the
@@ -4783,6 +5388,25 @@ grant execute on function public.section_strip(text), public.section_rename(text
   public.map_codes(text[], jsonb), public.rename_venue_sections(text, boolean, text) to authenticated;
 -- the 24-hour clock: the rule (the app may read it too) and the trigger that keeps every write on it
 grant execute on function public.to_24h(text), public.clock_24h() to authenticated;
+-- venue maps (docs/plans/venue-maps.md): who is an admin, and the drawing's check
+grant execute on function public.is_admin(), public.check_venue_map() to authenticated;
+-- price watch (docs/plans/price-watch.md): saving a round, a press, the PC's
+-- step; the settings lookups answer for anyone, so they are the functions' alone
+grant execute on function public.json_num(jsonb), public.save_price_comparisons(jsonb, int),
+  public.request_price_update(bigint, text), public.set_price_update(bigint, text, text, numeric) to authenticated;
+-- Get last sale now from the app: a press, and the PC's two steps
+grant execute on function public.ask_last_sale(text, text), public.claim_last_sale_ask(bigint, text),
+  public.finish_last_sale_ask(bigint, text, text, jsonb, timestamptz) to authenticated;
+revoke execute on function public.expire_last_sale_asks() from authenticated, anon, public;
+-- Sync listings from the app: a press, and a job's step; the PC lookup and the
+-- time-out are the functions' own
+grant execute on function public.request_listing_sync(text), public.set_listing_sync(bigint, text, text, jsonb, text) to authenticated;
+revoke execute on function public.listing_sync_pc(uuid), public.expire_listing_syncs(uuid) from authenticated, anon, public;
+-- minimum profit (docs/plans/min-profit.md): its two triggers
+grant execute on function public.check_min_profit(), public.drop_min_profit() to authenticated;
+revoke execute on function public.price_watch_pc(uuid), public.price_watch_max_drop(uuid) from authenticated, anon, public;
+-- a past event's requests: pg_cron's alone (it runs as the database owner)
+revoke execute on function public.drop_past_requests() from authenticated, anon, public;
 
 -- ------------------------------------------------------------ the team
 -- Who is on the team lives in supabase/team.sql, kept off GitHub because it

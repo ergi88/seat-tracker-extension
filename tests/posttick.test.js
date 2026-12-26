@@ -436,3 +436,147 @@ test('Hamburg: a layout cached as no sectors (before floors were read) is built 
   assert.deepEqual(free('Rang Mitte'), ['Rang Mitte-30-25'], 'a sold seat on the upper floor is not free');
   assert.equal(res.results['Parkett Links'].seats[1].cat, 1, 're-priced for this event');
 });
+
+/* ---------------- Tonhalle Düsseldorf, 05.01.2027 --------------------- */
+
+const TONHALLE = 'https://posttick.com/events/c/abstraction_media/2027_01_05_max_amini_tonhalle_duesseldorf/en';
+const TONHALLE_ID = 'abstraction_media/2027_01_05_max_amini_tonhalle_duesseldorf';
+const TONHALLE_EV = '46a243fd-cced-4791-aff0-248736cb0d82';
+/* the parts of its page the adapter reads, as posttick writes them */
+const TONHALLE_PAGE = `<html><head><title>Max Amini - 01/05/2027 5:00 PM - Düsseldorf - Germany - posttick.com</title>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"Event","name":"Max Amini Live in Düsseldorf",
+"startDate":"2027-01-05T17:00:00+01:00","doorTime":"2027-01-05T16:00:00+01:00","eventStatus":"https://schema.org/EventScheduled",
+"location":{"@type":"Place","name":"Tonhalle Düsseldorf","address":{"@type":"PostalAddress","streetAddress":"Ehrenhof 1, 40479 Düsseldorf",
+"addressLocality":"Düsseldorf","addressCountry":"Germany"}},
+"offers":{"@type":"AggregateOffer","priceCurrency":"EUR","availability":"https://schema.org/InStock"}}</script>
+</head><body><script>
+  new seatsio.SeatingChart({ divId: 'chart', workspaceKey: "${WS}", event: "${TONHALLE_EV}",
+    pricing: { prices: [
+      { "category": "Roast Free", "price": 400 }, { "category": "CAT 3", "price": 125 },
+      { "category": "CAT 4", "price": 105 }, { "category": "CAT 5", "price": 80 }, { "category": "CAT RB", "price": 0 }
+    ], showSectionPricingOverlay: false } }).render();
+</script></body></html>`;
+
+test('Tonhalle: its link, 01/05/2027 is 5 January, and the hall is the page\'s, not the title\'s city', () => {
+  assert.equal(site.eventFromUrl(TONHALLE), TONHALLE_ID);
+  assert.equal(site.eventFromUrl(TONHALLE + '?_gl=1*cpjhix*_ga*MTU4'), TONHALLE_ID, 'a link with tracking still names it');
+  assert.deepEqual(site.extraFromUrl(TONHALLE), { path: 'events/c' });
+  const page = PT.parsePage(TONHALLE_PAGE);
+  assert.equal(page.title, 'Max Amini - 01/05/2027 5:00 PM - Düsseldorf - Germany');
+  assert.equal(page.date, '2027-01-05 17:00');
+  assert.equal(page.currency, '€');
+  assert.equal(page.workspaceKey, WS);
+  assert.equal(page.eventKey, TONHALLE_EV);
+  assert.deepEqual(page.prices, { 'Roast Free': 400, 'CAT 3': 125, 'CAT 4': 105, 'CAT 5': 80, 'CAT RB': 0 });
+  assert.equal(page.venue, 'Tonhalle Düsseldorf');
+  /* the title ends in the city alone, as the 4 January show's at Mitsubishi Electric Halle does */
+  assert.deepEqual(SK.util.splitEventTitle(page.title, { date: page.date }),
+    { name: 'Max Amini', date: '2027-01-05', time: '17:00', venue: 'Düsseldorf, Germany' });
+});
+
+test('the hall a posttick page names: its schema.org location, unescaped', () => {
+  assert.equal(PT.parseVenue('"location":{"@type":"Place","name":"Mitsubishi Electric Halle - D.LIVE","address":{"@type":"PostalAddress"}}'),
+    'Mitsubishi Electric Halle - D.LIVE');
+  assert.equal(PT.parseVenue('"location": { "@type": "Place", "name": "Tonhalle D\\u00fcsseldorf" }'), 'Tonhalle Düsseldorf');
+  assert.equal(PT.parseVenue('"location":{"name":"CCH - Congress Center Hamburg"}'), 'CCH - Congress Center Hamburg');
+  assert.equal(PT.parseVenue('"location":{"name":"Halle &amp; Saal"}'), 'Halle & Saal');
+  assert.equal(PT.parseVenue('"location":{"address":{"name":"Ehrenhof"}}'), '', 'a name inside the address is not the hall');
+  assert.equal(PT.parseVenue('<html>no event</html>'), '');
+  /* the Istanbul page says nothing of its hall */
+  assert.equal(PT.parsePage(PAGE).venue, '');
+});
+
+test('Tonhalle: a load keeps the hall; a page that names none leaves it empty, but set', async () => {
+  const ctx = fakeCtx({ [TONHALLE + '/']: TONHALLE_PAGE });
+  const got = await site.loadEvent({ siteId: TONHALLE_ID, extra: site.extraFromUrl(TONHALLE) }, ctx);
+  assert.equal(ctx.asked[0], TONHALLE + '/');
+  assert.equal(got.extra.hall, 'Tonhalle Düsseldorf');
+  assert.equal(got.extra.eventKey, TONHALLE_EV);
+  assert.equal(got.extra.currency, '€');
+  assert.equal(site.venueOnPage, true, 'the worker places the event by the hall, once loaded');
+  /* a page with no schema.org location: '', so the title's venue stands */
+  const old = await site.loadEvent({ siteId: 'maxamini2027/2026_11_27_max_amini_pallati_i_kongreseve_albania_930pm', extra: {} },
+    fakeCtx({ [TIRANA]: '<html><title>Max Amini - posttick.com</title></html>' }));
+  assert.equal(old.extra.hall, '');
+  /* a page that cannot be read keeps the hall of the last load */
+  const kept = await site.loadEvent({ siteId: TONHALLE_ID, extra: Object.assign({}, got.extra) }, fakeCtx({}));
+  assert.equal(kept.extra.hall, 'Tonhalle Düsseldorf');
+});
+
+/* Tonhalle draws a centre block as two halves under one name, odd seats left
+ * of the aisle and even ones right: "3 . Parkett D rechts" (posttick's own
+ * spelling) is both halves of 3. Parkett D, and "Rang D links" both of Rang
+ * D. Real positions from the chart, row 8, each from its own half's corner. */
+const AISLE = {
+  subChart: {
+    sections: [
+      { label: '3 . Parkett D rechts', topLeft: { x: 918.98, y: 1183.66 },
+        subChart: { rows: [{ label: '8', seats: [
+          { label: '2', x: 34.49, y: 102.77, categoryKey: 5 }, { label: '4', x: 55.55, y: 101.15, categoryKey: 5 }, { label: '6', x: 76.53, y: 98.75, categoryKey: 5 }] }] } },
+      { label: '3 . Parkett D rechts', topLeft: { x: 631.84, y: 1183.13 },
+        subChart: { rows: [{ label: '8', seats: [
+          { label: '1', x: 256.16, y: 102.77, categoryKey: 5 }, { label: '3', x: 235.1, y: 101.15, categoryKey: 5 }, { label: '5', x: 214.12, y: 98.75, categoryKey: 5 }] }] } },
+      /* seat 17 of row 1 is drawn NO FOR SALE (12) */
+      { label: '2. Parkett B links', topLeft: { x: 401.38, y: 400.31 },
+        subChart: { rows: [{ label: '1', seats: [
+          { label: '17', x: 170.32, y: 114.7, categoryKey: 12 }, { label: '15', x: 170.25, y: 135.7, categoryKey: 4 }, { label: '13', x: 169.44, y: 156.69, categoryKey: 4 }] }] } }
+    ]
+  }
+};
+
+test('Tonhalle: a block drawn as two halves is one sector, and seats together stop at its aisle', () => {
+  const layout = PT.buildLayout(AISLE);
+  assert.deepEqual(layout.map(s => s.label), ['3 . Parkett D rechts', '2. Parkett B links']);
+  const block = layout[0];
+  const seats = block.rows.flatMap(r => r.seats.map(s => ({ row: r.label, label: s.label, x: s.x, y: s.y, free: true, cat: s.cat, id: s.id })));
+  /* odd seats on one half, even on the other: no two seats share an id */
+  assert.equal(new Set(seats.map(s => s.id)).size, 6);
+  const scan = SK.rules.packScan(block.label, seats, site.rowOrder);
+  assert.equal(scan.rows.length, 1, 'one row 8 across the whole block');
+  /* along the row 5 3 1 | 2 4 6: the aisle breaks the run between 1 and 2 */
+  const row = scan.rows[0].s;
+  const order = row.map(p => p[0]);
+  assert.ok(['5,3,1,2,4,6', '6,4,2,1,3,5'].includes(order.join(',')), order.join(','));
+  assert.deepEqual(row.map(p => p[3]), [0, 0, 0, 1, 0, 0]);
+  assert.deepEqual(SK.rules.blocksFor(scan, null).blocks.map(b => b.len), [3, 3], 'three together on each side, never six');
+});
+
+test('Tonhalle: a seat of a category posttick sells no ticket for is not free, though seats.io leaves it open', async () => {
+  const sells = PT.onSale({ 4: { key: '4', price: 105 }, 10: { key: '10', price: 0 }, 12: { key: '12', price: null } });
+  assert.equal(sells(4), true);
+  assert.equal(sells('10'), true, 'a ticket at 0 € (CAT RB, the wheelchair companion) is still sold');
+  assert.equal(sells(12), false, 'NO FOR SALE has no ticket');
+  assert.equal(sells(99), false, 'nor has a category the page never named');
+  assert.equal(PT.onSale({ 1: { key: '1', price: null } })(1), true, 'no price known at all: seats.io decides, as before');
+  assert.equal(PT.onSale(null)(1), true);
+
+  const cache = { layout: { shape: 3, version: 1934, chartKey: 'chart-t', sectors: PT.buildLayout(AISLE) } };
+  const info = {
+    chartKey: 'chart-t', drawingVersion: 1934, format: 0, channels: [], forSaleConfigsPerEvent: {},
+    categories: [{ key: 3, label: 'CAT 3' }, { key: 4, label: 'CAT 4' }, { key: 5, label: 'CAT 5' }, { key: 12, label: 'NO FOR SALE', color: '#DDDDDD' }],
+    /* re-priced for this event, a number as Tonhalle's rendering-info sends it */
+    objectCategories: { '2. Parkett B links-1-13': 3 }
+  };
+  const ctx = {
+    net: {
+      async json() { return info; },
+      async buffer(url) {
+        assert.match(url, /object-statuses/);
+        return encode0({ a: { objectLabelOrUuid: '3 . Parkett D rechts-8-3', status: 'booked' } }, 'chart-t');
+      }
+    },
+    cacheGet: async name => cache[name],
+    cacheSet: async (name, value) => { cache[name] = value; }
+  };
+  const ev = { siteId: TONHALLE_ID, extra: { workspaceKey: WS, eventKey: TONHALLE_EV, region: 'eu', chartKey: 'chart-t', pagePrices: PT.parsePage(TONHALLE_PAGE).prices } };
+  const res = await site.scan(ev, ['2. Parkett B links', '3 . Parkett D rechts'], ctx);
+  assert.deepEqual(res.errors, []);
+  const free = id => res.results[id].seats.filter(s => s.free).map(s => s.label);
+  assert.deepEqual(free('2. Parkett B links'), ['15', '13'], 'seat 17 is NO FOR SALE: posttick\'s cart turns it away');
+  assert.deepEqual(free('3 . Parkett D rechts'), ['2', '4', '6', '1', '5'], 'a booked seat on either half is not free');
+  assert.equal(res.cats['12'].price, null);
+  assert.equal(res.cats['3'].price, 125);
+  /* what the sidebar, the price chips and the app's dots count */
+  assert.deepEqual(SK.rules.packScan('2. Parkett B links', res.results['2. Parkett B links'].seats, site.rowOrder).cats,
+    { 3: { total: 1, avail: 1 }, 4: { total: 1, avail: 1 }, 12: { total: 1, avail: 0 } });
+});

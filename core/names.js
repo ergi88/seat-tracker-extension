@@ -144,7 +144,6 @@
       venueId: r.venue_id || null, eventKey: r.event_key || null,
       market: MARKETS.includes(r.market) ? r.market : 'viagogo',
       key: r.name_key || keyOf(r.label), label: String(r.label || r.name_key || ''),
-      platformId: String(r.platform_id || ''),
       codes: how === 'off' ? [] : cleanCodes(r.codes), how,
       firstSeen: time(r.first_seen), lastSeen: time(r.last_seen),
       updatedBy: r.updated_by || null, updatedAt: time(r.updated_at)
@@ -330,7 +329,7 @@
   /* ---------------- names a scan saw -------------------------------- */
 
   /* the section names a stored scan's summary (SK.market.scanSummary) or a
-   * daily record's (SK.market.dayOf) holds -> [{ label, platformId, listings }] */
+   * daily record's (SK.market.dayOf) holds -> [{ label, listings }] */
   function namesOfSummary(summary) {
     const out = new Map();
     const add = (key, x) => {
@@ -339,9 +338,8 @@
       if (!k) return;
       const was = out.get(k);
       const listings = Number(x && (x.listings !== undefined ? x.listings : (x.last || [])[0])) || 0;
-      const platformId = /^\d+$/.test(String(key)) ? String(key) : '';
-      if (was) { was.listings = Math.max(was.listings, listings); if (!was.platformId) was.platformId = platformId; }
-      else out.set(k, { label, platformId, listings });
+      if (was) was.listings = Math.max(was.listings, listings);
+      else out.set(k, { label, listings });
     };
     if (summary && summary.sections) for (const [key, x] of Object.entries(summary.sections)) add(key, x);
     if (summary && summary.kinds) for (const k of Object.values(summary.kinds)) for (const [key, x] of Object.entries((k && k.sections) || {})) add(key, x);
@@ -352,7 +350,7 @@
    * not in it yet, matched by today's rules or left not mapped, plus each one
    * still not mapped by itself that today's rules now match certainly (its
    * sectors arrived). Nothing is removed, and a name a person mapped is never
-   * changed. seen: [{ label, platformId }] -> rows for add_section_names */
+   * changed. seen: [{ label }] -> rows for add_section_names */
   function addSeen(ev, seen, market, now) {
     const list = listFor(ev, undefined, market);
     const sectors = (ev && ev.sectors) || [];
@@ -367,8 +365,8 @@
       const m = match(label, sectors, ev && ev.site);
       const codes = m.how === 'matched' ? m.codes : [];
       const stale = was && now && now - (was.lastSeen || 0) > 24 * 3600e3;
-      if (was && !(was.how === 'auto' && !was.codes.length && codes.length) && !stale && !(x.platformId && !was.platformId)) continue;
-      out.push({ label, platform_id: String((x && x.platformId) || '').slice(0, 40), codes, how: 'auto' });
+      if (was && !(was.how === 'auto' && !was.codes.length && codes.length) && !stale) continue;
+      out.push({ label, codes, how: 'auto' });
     }
     return out;
   }

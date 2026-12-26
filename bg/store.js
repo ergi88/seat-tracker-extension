@@ -48,13 +48,20 @@ const EMPTY_MIRROR = {
   catalogSites: {},    // site -> last checked
   leases: {},          // name -> { deviceId, userId, expiresAt }
   devices: [],         // [{ id, userId, name, lastSeen, version }]
+  /* price watch (docs/plans/price-watch.md): this person's own, never a teammate's */
+  priceCmp: {},        // listingId -> its latest comparison, as stored (price_comparisons, snake_case)
+  priceJobs: {},       // id -> one of this person's newest 40 price updates (price_updates, snake_case)
+  lastSaleAsks: {},    // id -> the team's Get last sale now asks from the app, last day (last_sale_asks, snake_case)
+  listSyncs: {},       // id -> your own newest Sync listings jobs from the app (listing_syncs, snake_case)
+  /* minimum profit (docs/plans/min-profit.md): this person's own, lek per ticket */
+  minProfits: { request: {}, listing: {} },   // kind -> request id / listing id -> lek
   listings: {},        // listingId -> this person's viagogo listing (price, payout, tickets, …)
   sales: {},           // saleId -> this person's viagogo sale (payout, tickets, sale date, …)
   teamPrices: {},      // listingId -> { userId, eventKey, sectorId, price, currency, tickets, status } (no payout)
   fx: {},              // 'YYYY-MM-DD' -> { USD: lek per dollar, EUR, RSD, GBP }
   fxAt: {},            // 'YYYY-MM-DD' -> { source, ratesAt, fetchedAt }: where the day's rates came from, when the source last changed them, when the team read them (ms, 0 unknown)
   accounts: {},        // id -> this person's buying account { email, firstName, lastName, birthday, notes }
-  purchases: {},       // id -> this person's purchase { accountId, eventKey, requestId, sectorId, qty, price, spentAll, orderRef, … }
+  purchases: {},       // id -> this person's purchase { accountId, eventKey, requestId, sectorId, qty, price (face value), fees, spentAll, orderRef, … }
   deposits: {},        // id -> this person's payout that reached the bank { receivedOn, currency, amount, amountAll, rate, bank }
   depositSales: [],    // [{ depositId, saleId }]: the sales each deposit paid
   reservations: {},    // id -> this person's reservation on a listing { listingId, tickets, seats, confirmedAt } (a buyer viagogo is checking)
@@ -85,7 +92,7 @@ const EMPTY_MIRROR = {
   /* features per event (2026-12-05, core/features.js): each one's ticks, read by the team */
   features: {},        // '<userId>|<eventKey>' -> { userId, eventKey, features: { [key]: bool }, numbers }
   /* section names (2026-12-05, docs/plans/stubhub.md phase 1, core/names.js): the team's */
-  sectionNames: {},    // id -> { venueId | eventKey, market, key, label, platformId, codes, how, firstSeen, lastSeen, updatedBy }
+  sectionNames: {},    // id -> { venueId | eventKey, market, key, label, codes, how, firstSeen, lastSeen, updatedBy }
   changelog: {},       // 'extension 7.18.0' -> { product, version, released, items } (What's new)
   notes: {},           // id -> { id, userId, kind, text, status, fixedIn } (the app's notes, for What's new)
   fingerprints: {}

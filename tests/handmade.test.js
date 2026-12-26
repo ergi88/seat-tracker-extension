@@ -125,6 +125,19 @@ test('a lot on a hand-made event is saved, with where it was bought', async () =
   });
 });
 
+test('a lot from the checkout: its face value and its fees apart, its Spent typed or at the rate', async () => {
+  let rows = null;
+  await withWorker(fakeModel(), { insertPurchases: async r => { rows = r; return []; } }, async () => {
+    await W.savePurchases([{ accountId: 'a1', eventKey: SITE_EV.key, qty: 2, price: 1000, paid: 2096, currency: 'ALL' }], 'u1');
+    assert.deepEqual([rows[0].price, rows[0].fees, rows[0].spent_all, rows[0].spent_auto], [1000, 96, 2096, true], 'in lek: the Spent is what was paid');
+    await W.savePurchases([{ accountId: 'a1', eventKey: SITE_EV.key, qty: 2, price: 30, paid: 65.45, spentAll: 6400, currency: 'EUR' }], 'u1');
+    assert.deepEqual([rows[0].price, rows[0].fees, rows[0].spent_all, rows[0].spent_auto], [30, 5.45, 6400, false], 'what the bank took, typed, beats any rate');
+    await W.savePurchases([{ accountId: 'a1', eventKey: SITE_EV.key, qty: 1, price: 1048, currency: 'ALL' }], 'u1');
+    assert.deepEqual([rows[0].price, rows[0].fees], [1048, 0], 'no total: no fees');
+    await assert.rejects(W.savePurchases([{ accountId: 'a1', eventKey: SITE_EV.key, qty: 2, price: 30, paid: 50, currency: 'EUR' }], 'u1'), /less than the face value/);
+  });
+});
+
 test('Delete says what is still on the event, and offers Archive', async () => {
   const answer = { deleted: false, reason: 'in_use', counts: { requests: 0, lots: 2, listings: 3, sales: 0 }, by: ['Ardit', 'Ergi'] };
   await withWorker(fakeModel(), { deleteEvent: async () => answer }, async () => {
@@ -332,6 +345,66 @@ test('a ticket-site event gets its venue, and its day and time while the slot is
   });
 });
 
+/* posttick's newer titles end in the city alone: both Düsseldorf shows say
+ * "Düsseldorf - Germany", 4 January at Mitsubishi Electric Halle and 5
+ * January at Tonhalle. The page names the hall (extra.hall, from its
+ * schema.org location), and the event waits for it before it is placed. */
+test('a posttick event is placed at the hall its page names, once loaded, never at the city its title ends in', async () => {
+  const title = 'Max Amini - 01/05/2027 17:00 - Düsseldorf - Germany';
+  const date = '2027-01-05 17:00';
+  assert.equal(W.withInfo({}, title, date).info.venue, 'Düsseldorf, Germany', 'not loaded yet: the title\'s');
+  assert.equal(W.withInfo({ hall: 'Tonhalle Düsseldorf' }, title, date).info.venue, 'Tonhalle Düsseldorf');
+  assert.equal(W.withInfo({ hall: '' }, title, date).info.venue, 'Düsseldorf, Germany', 'a page that names no hall: the title\'s');
+  assert.equal(W.withInfo({ hall: 'Tonhalle Düsseldorf' }, title, date, 'Somewhere').info.venue, 'Tonhalle Düsseldorf', 'over a hint too');
+
+  const key = 'posttick:abstraction_media/2027_01_05_max_amini_tonhalle_duesseldorf';
+  const MITSU = { id: 'mitsubishi-electric-halle', name: 'Mitsubishi Electric Halle', city: 'Düsseldorf', tz: 'Europe/Berlin', aliases: ['Mitsubishi Electric Halle'], sections: [] };
+  /* the venue an older copy made from the 4 January show's title */
+  const CITY = { id: 'vcity', name: 'Düsseldorf, Germany', aliases: ['Düsseldorf, Germany'], sections: [] };
+  const m = fakeModel({ venues: { [MITSU.id]: MITSU, [CITY.id]: CITY } });
+  m.events[key] = {
+    key, num: 12, site: 'posttick', siteId: 'abstraction_media/2027_01_05_max_amini_tonhalle_duesseldorf', title, date,
+    sectors: [], extra: W.withInfo({ path: 'events/c' }, title, date), cats: {}, autoMin: null, venueId: null,
+    kind: 'other', details: {}, startsOn: '', startsTime: '', status: 'scheduled', links: []
+  };
+  SK.events.withVenues(m.events, m.venues);
+  const writes = [];
+  let added = null;
+  const apply = async (k, c) => {
+    writes.push(JSON.parse(JSON.stringify(c)));
+    const e = m.events[k];
+    if (c.title) e.title = c.title;
+    if (c.extra) e.extra = c.extra;
+    if (c.sectors) e.sectors = c.sectors;
+    if (c.venue_id) e.venueId = c.venue_id;
+    if (c.starts_on) { e.startsOn = c.starts_on; e.startsTime = c.starts_time || ''; }
+    return Object.assign({}, e);
+  };
+  const site = SK.site('posttick');
+  const load = site.loadEvent;
+  site.loadEvent = async () => ({
+    title, date, sectors: [{ id: '1. Parkett A', code: '1. Parkett A', name: '1. Parkett A', meta: { seats: 117 } }],
+    extra: { path: 'events/c', hall: 'Tonhalle Düsseldorf' }, cats: {}
+  });
+  try {
+    await withWorker(m, { patchEvent: apply, insertVenue: async r => { added = r; return { id: r.id }; }, pull: async () => ({}) }, async () => {
+      assert.equal(await W.placeSiteEvent(key), null, 'tracked, not loaded yet: not placed by the title\'s city');
+      assert.equal(writes.length, 0);
+      /* the load reads the hall and places the event there */
+      await W.ensureEvent(key, { force: true });
+    });
+  } finally { site.loadEvent = load; }
+  assert.equal(writes[0].extra.info.venue, 'Tonhalle Düsseldorf', 'what the lists show');
+  assert.equal(added && added.name, 'Tonhalle Düsseldorf', 'a venue of its own, not the city one the other show made');
+  const placed = writes[writes.length - 1];
+  assert.equal(placed.venue_id, added.id);
+  assert.equal(placed.starts_on, '2027-01-05');
+  assert.equal(placed.starts_time, '17:00');
+
+  /* the 4 January show's hall finds the drawn venue by its name */
+  assert.equal(SK.events.matchVenue('Mitsubishi Electric Halle - D.LIVE', [MITSU, CITY]).id, 'mitsubishi-electric-halle');
+});
+
 test('a venue is deleted only while no event is at it', async () => {
   await withWorker(fakeModel(), { pull: async () => ({}), deleteVenue: async () => { throw new Error('should not get here'); } }, async () => {
     await assert.rejects(W.deleteVenue('air-albania'), /1 event is at Air Albania Stadium: #31 Albania vs Serbia/);
@@ -357,6 +430,41 @@ test('Shorten names: the database\'s preview, then the change with its sig and a
     assert.deepEqual(calls, [['rename', 'air-albania', false, 's1'], ['pull', true]], 'done: a full pull brings everything that moved');
     await assert.rejects(W.shortenVenue('nowhere', true), /That venue no longer exists/);
   });
+});
+
+test('track <link>: a PC tracks the event and answers with its page\'s facts in one line (docs/plans/venue-maps.md §4a)', async () => {
+  const Commands = vm.runInContext('Commands', W);
+  const m = fakeModel();
+  const was = { registerFromUrl: W.registerFromUrl, ensureEvent: W.ensureEvent };
+  let asked = null, forced = null;
+  W.registerFromUrl = async url => {
+    asked = url;
+    m.events['posttick:org/show'] = {
+      key: 'posttick:org/show', num: 52, site: 'posttick', siteId: 'org/show', title: 'Max Amini - 05.01.2027 17:00 - Düsseldorf', date: '2027-01-05 17:00',
+      sectors: [{ id: 'Rang A', code: 'Rang A' }, { id: 'Rang B', code: 'Rang B' }],
+      extra: { path: 'events/c', workspaceKey: 'ws-1', eventKey: 'ev-1', region: 'eu', chartKey: 'ch-1', currency: '€', pagePrices: { 'CAT 1': 99 }, hall: 'Tonhalle Düsseldorf', sweepMin: 5 }
+    };
+    return m.events['posttick:org/show'];
+  };
+  W.ensureEvent = async (key, opts) => { forced = [key, !!(opts && opts.force)]; return m.events[key]; };
+  try {
+    await withWorker(m, {}, async () => {
+      const a = await Commands.run('track https://posttick.com/events/c/org/show/en?_gl=1*abc ref=k7', 'u1');
+      assert.equal(asked, 'https://posttick.com/events/c/org/show/en?_gl=1*abc', 'the link as sent, its own "?x=y" too');
+      assert.deepEqual(forced, ['posttick:org/show', true], 'its page read now');
+      assert.equal(a.title, 'Tracked · [52] Max Amini - 05.01.2027 17:00 - Düsseldorf');
+      const lines = a.message.split('\n');
+      assert.equal(lines[0], 'Tonhalle Düsseldorf · 2 sectors');
+      const facts = JSON.parse(lines[lines.length - 1].replace(/^seat-tracker:/, ''));
+      assert.deepEqual(facts, {
+        ref: 'k7', key: 'posttick:org/show', site: 'posttick', siteId: 'org/show', num: 52, title: 'Max Amini - 05.01.2027 17:00 - Düsseldorf',
+        date: '2027-01-05 17:00', sectors: 2,
+        extra: { path: 'events/c', workspaceKey: 'ws-1', eventKey: 'ev-1', region: 'eu', chartKey: 'ch-1', currency: '€', pagePrices: { 'CAT 1': 99 }, hall: 'Tonhalle Düsseldorf' }
+      }, 'only the page\'s facts, nothing of the team\'s own settings');
+      assert.match((await Commands.run('track', 'u1')).message, /track needs an event link/);
+      assert.match((await Commands.run('help', 'u1')).message, /track https:\/\/posttick\.com/);
+    });
+  } finally { Object.assign(W, was); }
 });
 
 test('the phone commands leave hand-made events out of scans and requests', () => {

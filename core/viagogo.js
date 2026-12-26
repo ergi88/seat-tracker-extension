@@ -312,6 +312,69 @@
     return null;
   }
 
+  /* The price step as viagogo draws it since 2026-12 (docs/plans/min-profit.md
+   * §6): the per-ticket box input[name="ticketPrice"] with its "US$" beside
+   * it, the "2x e-ticket" summary button under the event, the section only in
+   * the panel that button opens (not in the page until pressed by hand), and
+   * "If all of your tickets sell, you'll earn US$ 135.00". Nothing is pressed.
+   * -> { title, venue, when, qty, section, price, currency, share, box } | null */
+  function readPriceStep(doc) {
+    const body = doc && doc.body;
+    if (!body) return null;
+    const ours = e => !!e.closest('[data-sk-panel], [data-sk-line], script, style, noscript, template');
+    const box = [...doc.querySelectorAll('input[name="ticketPrice"]')].find(e => !ours(e)) || null;
+    const summary = [...doc.querySelectorAll('button, [role="button"]')]
+      .find(b => !ours(b) && textOf(b).length < 60 && QTY.test(textOf(b))) || null;
+    if (!box && !summary) return null;
+    const P = SK.profit;
+    const out = { title: '', venue: '', when: '', qty: 0, section: '', price: null, currency: null, share: null, box };
+    if (summary) {
+      out.qty = parseInt(QTY.exec(textOf(summary))[1], 10) || 0;
+      /* the event box: up from the summary to the smallest box with a date */
+      for (let e = summary.parentElement, depth = 0; e && e !== body && depth < 8; e = e.parentElement, depth++) {
+        if (!parseWhen(textOf(e)).day) continue;
+        const d = parseDetails(e);
+        Object.assign(out, { title: d.title, venue: d.venue, when: d.when });
+        break;
+      }
+      /* the open panel: a "Section 2" line next to the summary (its box, or the box around it) */
+      for (let e = summary.parentElement, depth = 0; e && e !== body && depth < 3 && !out.section; e = e.parentElement, depth++) {
+        for (const b of blocksOf(e)) {
+          if (ours(b.el) || b.el.closest('button, [role="button"]')) continue;
+          const m = SECTION.exec(b.text);
+          if (m) { out.section = m[1].trim(); break; }
+        }
+      }
+    }
+    if (box && P) {
+      out.price = P.parseNumber(box.value);
+      const wrap = box.closest('[data-testid="input-wrapper"]') || box.parentElement;
+      const sign = wrap ? [...wrap.querySelectorAll('[aria-hidden="true"]')].map(textOf).find(t => P.currencyOf(t)) : null;
+      out.currency = sign ? P.currencyOf(sign) : null;
+    }
+    /* the share viagogo hands over, from what it says you will earn */
+    const earn = /if all of your tickets sell,?\s*you(?:'|’)?ll earn\s*(.+)/i;
+    if (P && out.price > 0 && out.qty > 0) {
+      for (const b of blocksOf(body)) {
+        if (ours(b.el)) continue;
+        const m = earn.exec(b.text);
+        const got = m ? P.parseMoney(m[1]) : null;
+        if (!got || !(got.amount > 0)) continue;
+        const r = got.amount / (out.price * out.qty);
+        if (r > 0.5 && r <= 1) out.share = Math.round(r * 10000) / 10000;
+        if (!out.currency && got.currency) out.currency = got.currency;
+        break;
+      }
+    }
+    return out;
+  }
+
+  /* the sell flow's own number, on every step's address (?ID=…): what the
+   * section typed on SeatDetails is kept under, for this tab */
+  function sellFlowId(loc) {
+    try { return new URLSearchParams((loc && loc.search) || '').get('ID') || ''; } catch (e) { return ''; }
+  }
+
   function readListings(doc) {
     const body = doc && doc.body;
     if (!body) return [];
@@ -469,6 +532,20 @@
       if (data && !out.some(x => x.data.id === data.id)) out.push({ data, el: card });
     }
     return out;
+  }
+
+  /* A listing card's Adjust price: up from the card while the box holds this
+   * listing alone, exactly one such button (Price watch's link, used backwards
+   * by the minimum profit's line: docs/plans/min-profit.md S8) -> button | null */
+  function adjustOf(card) {
+    const body = card && card.ownerDocument && card.ownerDocument.body;
+    for (let e = card, depth = 0; e && e !== body && depth < 6; e = e.parentElement, depth++) {
+      if ((textOf(e).match(/listing\s*no\.?/gi) || []).length > 1) break;
+      const found = [...e.querySelectorAll('button, [role="button"]')].filter(b => /^adjust\s+price$/i.test(textOf(b).trim()));
+      if (found.length === 1) return found[0];
+      if (found.length > 1) return null;
+    }
+    return null;
   }
 
   /* ---------------- my.viagogo.com/listings: the pages ---------------- */
@@ -909,7 +986,7 @@
     listFilters,
     isListingsPage, isPricePage, readListingCards, parseListingCard, listingStatus, LISTING_STATUSES,
     paginationOf, currentPage, arrowDead, sweepUrl, sweepReady, SWEEP_TABS,
-    isConfirmedPage, readListings, parseCard, parseDetails, readSellDetails, parseWhen, titleWords,
+    isConfirmedPage, readListings, parseCard, parseDetails, readSellDetails, readPriceStep, sellFlowId, adjustOf, parseWhen, titleWords,
     listingKey, sectionKey, scoreEvent, eventOfVg, pickEvent, sectorFor,
     listingsApiUrl, apiList, apiTotal, listingFromApi, API_STATUSES, localeOf, pagePath
   };
